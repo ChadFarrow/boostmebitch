@@ -277,8 +277,9 @@ const sections = {
     await goSettings(js, 'general'); await wait(500);
     t.equal('General: light, no count on the tabs, spam folded', [await on('theme'), await on('new-badge'), await on('spam')], ['true', 'false', 'false']);
     await goSettings(js, 'wallet'); await wait(500);
-    t.equal('Wallet: streaming on, 250 a track, and the three amounts', [await on('streaming'), await js(`document.querySelector('[data-stream-settings] input').value`), await js(`document.querySelector('[data-stream-settings] select').value`),
-      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', '250', 'track', '21000,1000,2100']);
+    t.equal('Wallet: streaming on, 250 a track, 25 a minute off, and the three amounts', [await on('streaming'),
+      await js(`[...document.querySelectorAll('[data-stream-amount]')].map((r) => [r.dataset.streamAmount, r.querySelector('input').value, r.querySelector('[role="switch"]').getAttribute('aria-checked')].join(' ')).join()`),
+      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', 'rate 25 false,track 250 true', '21000,1000,2100']);
     t.ok('...streamed payments without a name', await js(`[...document.querySelectorAll('[data-stream-settings] button[aria-pressed="true"]')].some((b) => b.textContent.trim() === 'Anonymous')`));
     await goSettings(js, 'nostr'); await wait(500);
     t.equal('Nostr: boosts anonymous; mutes, settings and Spark backup off', [await js(`document.querySelector('[data-choice="boosts"] [aria-pressed="true"]').textContent.trim()`), await on('sync-mutes'), await on('sync-settings'), await on('spark-backup')], ['Anonymous', 'false', 'false', 'false']);

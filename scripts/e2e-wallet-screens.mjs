@@ -184,7 +184,7 @@ const COLLECT = (root) => `(() => {
   for (const el of d.querySelectorAll('button, input, select, textarea, a[href], [role="switch"]')) {
     if (!seen(el)) continue;
     if (!el.dataset.e2eId) el.dataset.e2eId = String(++window.__e2eN);
-    let name = el.getAttribute('aria-label') || '';
+    let name = el.getAttribute('aria-label') || document.getElementById(el.getAttribute('aria-labelledby') ?? '')?.textContent || '';
     if (!name && el.labels && el.labels[0]) name = el.labels[0].textContent;
     if (!name) name = el.getAttribute('placeholder') || el.textContent || el.getAttribute('type') || '';
     const kind = el.tagName === 'INPUT' ? 'input:' + el.type : el.getAttribute('role') === 'switch' ? 'switch' : el.tagName.toLowerCase();
@@ -311,6 +311,8 @@ const PARKED = RECEIPTS ? [] : ['switch Public record of my streaming payments',
 // 2026-12-06: the receipts and totals switches are named by their own titles
 // (all three switches said "Streaming payments" until then). Same controls,
 // right names: the second and third entries of each run were those two.
+// 2026-12-29: the unit menu went, on Chad's word ("Yes both and not the selector"): the
+// amount per track has its own field, and each of the two amounts its own switch.
 const EXPECTED = {
   "nwc signed out, streaming on, receipts on": [
     "button Close",
@@ -322,8 +324,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
     "switch Also publish a total per show or album",
@@ -338,8 +342,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -354,8 +360,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -370,8 +378,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -386,8 +396,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -402,8 +414,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -415,8 +429,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -429,8 +445,10 @@ const EXPECTED = {
     "input:text Boost",
     "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],

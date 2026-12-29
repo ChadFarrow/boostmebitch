@@ -69,7 +69,9 @@ export interface ValueTimeSplit {
    * lookup missed, failed or was never made. Not `remoteItem.medium`, which is what
    * the HOST declared and which streaming labels read; see `withFeedMediums`. A
    * track favorite falls back to it only when the host declared none
-   * (`trackFavoriteMedium`). **Nothing may pay by it.**
+   * (`trackFavoriteMedium`). **It never picks who is paid.** It is one proof that a
+   * window is a song, which picks between the listener's own two streaming amounts
+   * (`isProvenSong`).
    */
   feedMedium?: string;
   /**

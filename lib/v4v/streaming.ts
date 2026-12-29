@@ -43,13 +43,13 @@
 
 import type { Episode, Podcast, Boostagram, BoostResult, ValueBlock, ValueTimeSplit } from '@/lib/types';
 import { useApp } from '@/lib/store';
-import { storage, subscribeStreamRate as onStoredRateChange, type StreamMode } from '@/lib/storage';
+import { storage, subscribeStreamRate as onStoredRateChange } from '@/lib/storage';
 import { createObservable } from '@/lib/pubsub';
 import { createBoundedCache } from '@/lib/bounded-cache';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, needsKeysend, payableValue, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, randomId, streamAction, knownWindows, valueNotRead, windowsKey } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, isProvenSong, needsKeysend, payableValue, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, randomId, streamAction, knownWindows, valueNotRead, windowsKey } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -61,34 +61,29 @@ import { subscribeSpark } from './spark';
 import { subscribeWebln } from './webln';
 import { liveEndedGuid, liveTargetSnapshot, subscribeLiveTarget, type LiveTarget } from './live-value';
 import {
-  accrue,
   accruedSats,
-  advanceTrackRun,
   allocationTrackBucket,
   balanceWaits,
   createLedger,
   failedRunIsRefundable,
   fundedBuckets,
-  hideWaiting,
   HOST_BUCKET,
   isStaleLedger,
   mergeBalances,
   songGone,
   msUntilSettle,
-  clearCreditedRun,
-  creditFixed,
   settleBatch,
   splitRetryDelayMs,
   splitRetryDue,
   STREAM_OWNER_SILENT_MS,
-  STREAM_TRACK_CREDIT_DEBOUNCE_MS,
-  STREAM_TRACK_MIN_PLAY_MS,
+  streamTick,
   trackBucket,
   type BalancePayee,
   type SplitLoadState,
   type StreamAllocation,
   type StreamBalance,
   type StreamLedger,
+  type StreamMode,
   type TrackRun,
 } from './stream-ledger';
 
@@ -175,24 +170,27 @@ interface StreamContext {
    * live at settle time would label each song with the kind of the song that
    * replaced it.
    *
-   * Read only by `actionFor`, to choose the boostagram's `action` word. It does
-   * not gate payment: every kind of block earns, unchanged.
+   * Read by `actionFor`, to choose the boostagram's `action` word, and by
+   * `isProvenSong`, to choose between the listener's two amounts when both are
+   * on. It does not gate payment: every kind of block earns.
    */
   liveBlockTypes?: Map<string, string>;
-  /** What the number means: sats per minute, or a fixed sum per track. */
+  /** Which of the two amounts are on. */
   mode: StreamMode;
-  /** Sats credited per track when `mode === 'track'`. */
+  /** The fixed sum per track, when the mode has one. */
   amountPerTrack: number;
   /**
-   * The current uninterrupted run of one bucket being the credited target,
-   * counted in time PLAYED (`advanceTrackRun`).
+   * The current uninterrupted run of one target that earns the fixed amount,
+   * counted in time PLAYED (`streamTick`).
    *
-   * Per-track mode fires 30 s in, not on the change itself, so "has this run
+   * The credit fires 30 s in, not on the change itself, so "has this run
    * already paid?" cannot be answered by a time window — a five-minute song
    * would clear any window and be credited again. It needs an explicit
    * once-per-run flag, which is what `credited` is.
    */
   run?: TrackRun;
+  /** What played at the last tick is a song (`playsSong`), for the meter. */
+  song?: boolean;
   /**
    * Opaque id grouping every settle of ONE listen, for the `session` tag on a
    * kind:3369 receipt. Stamped by openContext rather than by the caller: `next`
@@ -451,88 +449,23 @@ function adoptLiveTarget(c: StreamContext, t: LiveTarget | null) {
   c.liveBucket = bucket;
 }
 
+/** Is what plays now a song, as far as the code can prove it (`isProvenSong`)? */
+function playsSong(c: StreamContext, redirect: string | null): boolean {
+  const split = redirect ? c.splits.get(redirect) : undefined;
+  return isProvenSong(c.podcast, c.episode.liveStatus === 'live', split && { blockType: c.liveBlockTypes?.get(redirect!), split });
+}
+
 /**
- * Per-track mode: the current target earns the fixed amount, once, after it has
- * actually PLAYED for `STREAM_TRACK_MIN_PLAY_MS`. `elapsedMs` is the time
- * `accrue` counted for this tick, so a pause adds nothing.
- *
- * **Every kind of block earns** — songs and the host's own segments alike. The
- * listener chose an amount for this show, and a promo or a shoutout is the show.
- * (A filter on Split Kit's `type` was built and removed; the kind is still
- * carried for diagnostics but does not gate payment.) What the minimum stops is
- * a target nobody spent any time on: a real broadcast flicked through two shared
- * photos 16 seconds apart and fired two full payments.
- *
- * Because the credit fires MID-RUN rather than on the change, "has this already
- * paid?" needs an explicit per-run marker — a time window alone would let a
- * five-minute song clear it and be credited twice. There are two markers and
- * they do different jobs:
- *
- * - `ledger.creditedRun` — paid for the run in progress. Cleared the moment a
- *   different target is current, so a genuine replay later earns again.
- * - `ledger.creditedAt` — when each bucket last paid, across runs. Catches a
- *   *slow* socket flap, which legitimately ends the run.
- *
- * **Both live on the LEDGER, not this context**, because the ledger is what
- * survives a reload. They started here, and a refresh mid-song therefore wiped
- * "already paid" while the balance was restored — charging the same track again
- * thirty seconds later.
- *
- * A no-op outside track mode, so `tick()` calls it unconditionally.
+ * Does anybody know yet what this second pays? Not while a song window is open here and its
+ * payee is still being read, nor before the watcher has said what a live show plays. The
+ * second goes to the show then, as ever, but it does not end the run of a song
+ * (`streamTick`, `known`).
  */
-function applyTrackCredit(
-  c: StreamContext,
-  l: StreamLedger,
-  args: { track: string | null; allocation: StreamAllocation[]; nowMs: number; playing: boolean; elapsedMs: number; anonymous: boolean },
-): StreamLedger {
-  const { track, allocation, nowMs, playing, elapsedMs, anonymous } = args;
-  if (c.mode !== 'track') return l;
-
-  // Drop the credited marker as soon as a different target is current.
-  let ledgerNext = clearCreditedRun(l, track);
-
-  if (!track) {
-    // Back to the host block with nothing current — end the run rather than
-    // letting it resume its clock if the same bucket returns later.
-    c.run = undefined;
-    return ledgerNext;
-  }
-  if (!playing) return ledgerNext;
-
-  const run = advanceTrackRun(c.run, track, elapsedMs, anonymous);
-  c.run = run;
-  // The sum is for the whole song, so a second of it heard as Anonymous hides all of it, also
-  // after the credit, while its payment waits for the song to end.
-  if (anonymous && elapsedMs > 0 && ledgerNext.creditedRun === track) {
-    const hidden = hideWaiting(ledgerNext, allocation);
-    // The disk has those sats since the credit. Without the mark, an app that is killed now
-    // leaves them to go out with the name.
-    if (hidden !== ledgerNext) persist(c, hidden);
-    ledgerNext = hidden;
-  }
-  const lastPaidMs = ledgerNext.creditedAt?.[track] ?? -Infinity;
-  const due =
-    !run.credited
-    && ledgerNext.creditedRun !== track
-    && run.playedMs >= STREAM_TRACK_MIN_PLAY_MS
-    && nowMs - lastPaidMs >= STREAM_TRACK_CREDIT_DEBOUNCE_MS;
-  if (!due) return ledgerNext;
-
-  run.credited = true;
-  // Through the same allocation a tick uses, so a block with remotePercentage
-  // below 100 splits the fixed sum between track and host on exactly the rate
-  // path's rule.
-  ledgerNext = creditFixed(ledgerNext, {
-    msat: c.amountPerTrack * 1000,
-    allocation,
-    bucket: track,
-    nowMs,
-    anonymous: !!run.anonymous,
-  });
-  // The credit is money; don't wait for the 10 s persist cadence to record that
-  // it happened, or a reload inside that gap pays it twice.
-  persist(c, ledgerNext);
-  return ledgerNext;
+function targetKnown(c: StreamContext, live: LiveTarget | null, positionSec: number): boolean {
+  if (c.episode.liveStatus === 'live') return live?.guid === c.episode.guid;
+  if (!c.splitsLoading && !c.splitRetry) return true;
+  const open = splitAtPosition(c.episode.valueTimeSplits, positionSec);
+  return !open || c.splits.has(trackBucket(open));
 }
 
 /**
@@ -696,13 +629,15 @@ export interface StreamingStatus {
    * now; this says what the user asked for.
    */
   ratePerMin: number;
-  /** What the number means. */
+  /** Which of the two amounts are on. `'none'` = the switch is on and both are off. */
   mode: StreamMode;
-  /** Sats per track, meaningful only when `mode === 'track'`. */
+  /** Sats per track, when the mode has them. */
   amountPerTrack: number;
+  /** With both amounts on: what plays now is a song, so it pays the fixed amount. */
+  songNow: boolean;
   /**
-   * True when this item is in track mode but has no tracks to pay for, so
-   * nothing will ever be sent.
+   * True when only the amount per track is on and this item has no tracks to
+   * pay for, so nothing will ever be sent.
    *
    * Surfaced rather than left implicit because it is the same obligation the
    * global streaming switch carries: a readout that lets a user believe money
@@ -781,6 +716,7 @@ export function streamingStatus(): StreamingStatus {
     ratePerMin: ctx?.ratePerMin ?? plan?.ratePerMin ?? 0,
     mode: ctx?.mode ?? plan?.mode ?? 'rate',
     amountPerTrack: ctx?.amountPerTrack ?? plan?.amountPerTrack ?? 0,
+    songNow: ctx?.mode === 'both' && !!ctx.song,
     // No live block and no resolved valueTimeSplits means no track will ever
     // become current, so the fixed amount has nothing to attach to.
     trackModeIdle: ctx?.mode === 'track' && !ctx.liveBucket && ctx.splits.size === 0,
@@ -832,9 +768,9 @@ function notifyIfChanged() {
     // particular changes on its own schedule: two blocks can share a title
     // (a re-run interstitial) while carrying different covers.
     s.settlesOnBlockChange, s.blockImage,
-    // The unit and the amount are both rendered, and `trackModeIdle` is the
-    // "nothing will ever be sent" warning — none of them may go stale.
-    s.mode, s.amountPerTrack, s.trackModeIdle,
+    // Which amounts are on, the one that counts now, and `trackModeIdle`, the
+    // "nothing will ever be sent" warning, are rendered: none may go stale.
+    s.mode, s.amountPerTrack, s.songNow, s.trackModeIdle,
     // Both qualify the error line's copy, and neither is implied by
     // `s.lastError`: a batch can fail twice with the identical message while
     // the sats-already-sent figure changes underneath it.
@@ -871,31 +807,32 @@ function resolveStreamRate(podcast: Podcast | null | undefined): number {
 }
 
 /**
- * What a show is streaming, and in which unit.
+ * What a show is streaming: which amounts, and how much.
  *
  * `ratePerMin` keeps its existing meaning throughout — including as the ON
  * signal (`> 0` means streaming is enabled for this show, `0` means off, and an
- * explicit per-show 0 still outranks a global rate). That stays true in track
- * mode: the rate is seeded and remembered independently of the unit, so it is
- * still a valid non-zero number, it just isn't what gets charged.
+ * explicit per-show 0 still outranks a global rate). That stays true with the
+ * amount per track alone: the rate is seeded and remembered independently of
+ * its switch, so it is still a valid non-zero number, it just isn't what gets
+ * charged. With BOTH amounts off nothing can ever be due, so the signal is 0.
  *
- * Keeping one on/off signal rather than a per-mode one is deliberate — two
- * switches that could disagree about whether a show is streaming is precisely
- * the ambiguity the tri-state rules in `lib/storage.ts` exist to prevent.
+ * One signal for "does this show stream" is deliberate: two that could disagree
+ * are precisely the ambiguity the tri-state rules in `lib/storage.ts` exist to
+ * prevent.
  */
 export interface StreamPlan {
   ratePerMin: number;
   mode: StreamMode;
-  /** Sats per track, meaningful only when `mode === 'track'`. */
+  /** Sats per track, when the mode has them. */
   amountPerTrack: number;
 }
 
 export function resolveStreamPlan(podcast: Podcast | null | undefined): StreamPlan {
-  const ratePerMin = resolveStreamRate(podcast);
   const showKey = podcast ? streamShowKey(podcast) : null;
+  const mode = storage.streaming.getEffectiveMode(showKey);
   return {
-    ratePerMin,
-    mode: storage.streaming.getEffectiveMode(showKey),
+    ratePerMin: mode === 'none' ? 0 : resolveStreamRate(podcast),
+    mode,
     amountPerTrack: storage.streaming.getEffectiveAmount(showKey),
   };
 }
@@ -976,7 +913,7 @@ function leave(c: StreamContext, l: StreamLedger, itemOnly = false) {
 }
 
 /** A ledger's money, gone: every field that says how much, for how long, and heard how. */
-const NO_SATS: Pick<StreamLedger, 'buckets' | 'anonMsat' | 'billedMs'> = { buckets: {}, anonMsat: {}, billedMs: 0 };
+const NO_SATS: Pick<StreamLedger, 'buckets' | 'anonMsat' | 'billedMs' | 'timed'> = { buckets: {}, anonMsat: {}, billedMs: 0, timed: {} };
 
 /** This page's own ledger, unless another page took its record (this one was silent for so
  *  long that it read as gone). Then those sats are that page's to send. */
@@ -984,7 +921,8 @@ function stillOurs(l: StreamLedger): StreamLedger {
   if (!recordId || storage.streamPending.has(recordId)) return l;
   recordId = null;
   if (ctx) ctx.savedMsat = undefined;
-  return { ...l, ...NO_SATS };
+  // `timed` stays: that page sends those minutes, and the song still costs one fixed amount.
+  return { ...l, ...NO_SATS, timed: l.timed };
 }
 
 /** The records that this page may take now, its own open one left out. */
@@ -1908,7 +1846,7 @@ function tick() {
   // Item changed, or streaming was turned off — settle the old item under its
   // OWN metadata before anything else happens.
   if (ctx && (!next || next.key !== ctx.key)) releaseContext(true);
-  // Rate, unit and amount can all change mid-listen; keep the context's copies
+  // Rate, mode and amount can all change mid-listen; keep the context's copies
   // live so the meter and the accrual agree.
   if (ctx && next) {
     // Not from a live show to its recording under one guid: the songs of the show did play.
@@ -1957,37 +1895,33 @@ function tick() {
     startSplitLoad(ctx, ctx.splitRetry.retries + 1);
   }
   const allocation = allocationAt(ctx, st.positionSec);
-  // In per-track mode nothing accrues by time — but `accrue` still runs, with a
-  // rate of 0, because it is what stamps `lastTickMs`/`lastPositionSec` and
-  // clears the carry. Skipping it would leave the clock fields stale, and
-  // switching the unit back to per-minute mid-show would bill one enormous
-  // catch-up tick for every minute spent in track mode.
-  const billedBeforeMs = ledger.billedMs;
-  ledger = accrue(ledger, {
+  const track = allocationTrackBucket(allocation);
+  ctx.song = playsSong(ctx, track);
+  const counted = streamTick(ledger, ctx.run, {
     nowMs: now,
     positionSec: st.positionSec,
     playing,
-    ratePerMin: ctx.mode === 'track' ? 0 : ctx.ratePerMin,
+    mode: ctx.mode,
+    ratePerMin: ctx.ratePerMin,
+    amountPerTrack: ctx.amountPerTrack,
     allocation,
     anonymous,
+    song: ctx.song,
+    known: targetKnown(ctx, liveTarget, st.positionSec),
   });
+  ledger = counted.ledger;
+  ctx.run = counted.run;
+  // A fixed amount is money, and so is the mark that hides it: don't wait for the 10 s
+  // cadence, or a reload inside that gap pays it twice, or with the name.
+  if (counted.save) persist(ctx, ledger);
 
   // A valueTimeSplit boundary is a settle edge too: the track the money was
   // accruing for has ended, and holding its bucket until an unrelated ten-minute
-  // mark is what splits one track's payment into two. Evaluated AFTER accrue, so
-  // the straddling tick lands on the incoming track first (the pinned boundary
-  // rule) and the outgoing bucket is complete when it pays.
-  const track = allocationTrackBucket(allocation);
+  // mark is what splits one track's payment into two. Evaluated AFTER the tick is
+  // counted, so the straddling second lands on the incoming track first (the pinned
+  // boundary rule) and the outgoing bucket is complete when it pays.
   const trackChanged = ctx.lastTrack !== undefined && ctx.lastTrack !== track;
 
-  ledger = applyTrackCredit(ctx, ledger, {
-    track,
-    allocation,
-    nowMs: now,
-    playing,
-    elapsedMs: ledger.billedMs - billedBeforeMs,
-    anonymous,
-  });
   // Kept through a wait, so a seek made in it still settles the song it left.
   if (!st.signalWait) ctx.lastTrack = track;
 

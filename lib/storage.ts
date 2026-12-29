@@ -20,7 +20,7 @@ import type { Heard, HeardHere } from './now-sync';
 import { keepNotes, readLog, type Change, type OpenedNote, type RelayWord } from './queue-sync';
 import type { Event as NostrEvent } from 'nostr-tools';
 // An import-free leaf (`check:stream` runs it under plain Node).
-import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
+import { parseStreamBalance, readStreamMode, readStreamName, type StreamBalance, type StreamMode, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
@@ -256,7 +256,7 @@ const KEYS = {
   // switching streaming off doesn't destroy the number the user typed. Also the
   // prefixes for the per-show overrides `…:<podcastGuid|feedId>`.
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
-  streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
+  streamMode: 'bmb:stream_mode',      // which of the two amounts are on: 'rate' (per minute), 'track', 'both', 'none'; absent = 'rate'. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   streamName: 'bmb:stream_name',      // 'name' | 'anonymous': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -341,8 +341,6 @@ export interface NewSeen {
 }
 
 export type RailPref = 'nwc' | 'spark' | 'webln';
-/** What the streaming number means: sats per minute, or sats per track. */
-export type StreamMode = 'rate' | 'track';
 /** The surfaces that save their own default amount — see `storage.amountDefault`. */
 export type AmountDefaultKind = 'boost' | 'boostAll' | 'zap';
 export type ShareNostrAs = 'self' | 'site';
@@ -942,12 +940,8 @@ function clampAmount(sats: number): number {
   return Math.min(STREAM_AMOUNT_MAX_SATS, Math.max(STREAM_AMOUNT_MIN_SATS, Math.floor(sats)));
 }
 
-/** Anything that isn't an explicit `'track'` reads as per-minute — the mode that
- *  existed before this key, so an absent or corrupt value keeps old behaviour. */
 function readMode(key: string): StreamMode | null {
-  const raw = safeGet(key);
-  if (raw === null) return null;
-  return raw === 'track' ? 'track' : 'rate';
+  return readStreamMode(safeGet(key));
 }
 
 /** Read an on/off flag: true, false, or null for "no opinion recorded". */
@@ -2718,11 +2712,13 @@ export const storage = {
      * global control reading OFF while a show streams in the background is
      * telling the user something false about their own money. This is what
      * lets it say so instead. Counts only explicit `'1'`; a show following the
-     * global rate is already covered by the switch itself.
+     * global rate is already covered by the switch itself. One with both amounts
+     * off is not counted: it streams nothing.
      */
     showsExplicitlyOn: (): number => {
       const prefix = `${KEYS.streamOn}:`;
-      return safeKeys().filter((k) => k.startsWith(prefix) && safeGet(k) === '1').length;
+      return safeKeys().filter((k) => k.startsWith(prefix) && safeGet(k) === '1'
+        && storage.streaming.getEffectiveMode(k.slice(prefix.length)) !== 'none').length;
     },
     /**
      * Flip the global switch. Turning it on with nothing remembered seeds the
@@ -2800,33 +2796,34 @@ export const storage = {
       streamRateObservable.notify();
     },
     /**
-     * True when this scope's switch is only held in memory, so a reload loses
-     * it. Same soft-hint role as `nwcUri.isEphemeral`, and it matters more
+     * True when a switch or an amount of this scope is only held in memory, so a
+     * reload loses it. Same soft-hint role as `nwcUri.isEphemeral`, and it matters more
      * here: the switch reads straight back out of storage with no local state,
      * so before the memory mirror existed a failed write left the control
      * visibly inert — the user tapped ON and it stayed OFF, with no error.
      */
     isEphemeral: (showKey?: string | null): boolean =>
-      isMemoryOnly(showKey ? `${KEYS.streamOn}:${showKey}` : KEYS.streamOn),
+      [KEYS.streamOn, KEYS.streamMode, KEYS.streamRate, KEYS.streamAmount].some((k) => isMemoryOnly(showKey ? `${k}:${showKey}` : k)),
 
-    // --- Unit: per minute, or a fixed amount per track ---------------------
+    // --- The two amounts: per minute, and a fixed one per track -------------
     //
     // The rate path pays `rate × time`, so a six-minute song earns three times
     // what a two-minute one does. Per-track pays both the same, which is how a
-    // listener thinks about what a song is worth.
+    // listener thinks about what a song is worth. The mode says which of the
+    // two are ON: either, both or neither (`streamTick` has the rule for both).
     //
     // Mode and amount are their own keys, and the amount is deliberately NOT
-    // stored in `streamRate`: the two numbers mean different things and both
-    // have to survive switching the unit back and forth, exactly as the rate
-    // survives the on/off switch. Precedence mirrors the rate's — a per-show
-    // value overrides the global one, absent means "follow the default".
+    // stored in `streamRate`: the two numbers mean different things and each
+    // has to survive its own switch, exactly as the rate survives the main one.
+    // Precedence mirrors the rate's — a per-show value overrides the global
+    // one, absent means "follow the default".
 
-    /** The global unit. Absent reads as 'rate', the behaviour before this key. */
+    /** The global mode. Absent reads as 'rate', the behaviour before this key. */
     getMode: (): StreamMode => readMode(KEYS.streamMode) ?? 'rate',
-    /** null = this show has no opinion, follow the global unit. */
+    /** null = this show has no opinion, follow the global mode. */
     getShowMode: (showKey: string): StreamMode | null =>
       showKey ? readMode(`${KEYS.streamMode}:${showKey}`) : null,
-    /** The unit actually in force for a scope. */
+    /** The mode actually in force for a scope. */
     getEffectiveMode: (showKey?: string | null): StreamMode =>
       (showKey ? readMode(`${KEYS.streamMode}:${showKey}`) : null)
       ?? readMode(KEYS.streamMode)
@@ -2843,7 +2840,7 @@ export const storage = {
       streamRateObservable.notify();
     },
 
-    /** The remembered per-track amount the input shows, regardless of unit. */
+    /** The remembered per-track amount the input shows, on or off. */
     getAmountRemembered: (): number =>
       saneAmount(safeGet(KEYS.streamAmount)) ?? DEFAULT_STREAM_AMOUNT_PER_TRACK,
     /** null = nothing remembered for this show. */

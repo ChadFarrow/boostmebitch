@@ -22,6 +22,34 @@
 export const HOST_BUCKET = '';
 
 /**
+ * Which amounts stream: per minute, per track, both, or neither. One value and not two flags,
+ * so the pair is written in one step and a stored `'rate'` or `'track'` keeps its meaning.
+ */
+export type StreamMode = 'rate' | 'track' | 'both' | 'none';
+
+export function modeParts(mode: StreamMode): { perMinute: boolean; perTrack: boolean } {
+  return { perMinute: mode === 'rate' || mode === 'both', perTrack: mode === 'track' || mode === 'both' };
+}
+
+export function modeOf(perMinute: boolean, perTrack: boolean): StreamMode {
+  return perMinute ? (perTrack ? 'both' : 'rate') : perTrack ? 'track' : 'none';
+}
+
+/** What is on the disk. Absent = no opinion (null). Any other text is per minute, the way it
+ *  was before the key existed. */
+export function readStreamMode(raw: string | null): StreamMode | null {
+  if (raw === null) return null;
+  return raw === 'track' || raw === 'both' || raw === 'none' ? raw : 'rate';
+}
+
+/**
+ * The song that an album's or a playlist's item IS, in `creditedRun`, `creditedAt` and
+ * `timed`. Its sats are in `HOST_BUCKET` like the show's own, and that key is empty text,
+ * which reads as "nothing" in all three.
+ */
+export const ITEM_SONG = 'item';
+
+/**
  * Where one tick's sats go, as fractions of the tick. Supplied by the caller
  * because *which* recipient is owed is a Podcasting 2.0 question (which
  * valueTimeSplit covers the current position, and its `remotePercentage`), not
@@ -87,6 +115,16 @@ export interface StreamLedger {
    * pay the same song twice. Persisted for the same reason as `creditedRun`.
    */
   creditedAt?: Record<string, number>;
+  /**
+   * What the MINUTE amount has counted for each target since its last fixed amount, msat. A
+   * part of `buckets` when it was counted, and still here when it was paid since.
+   *
+   * It is what keeps one moment from being paid two ways: the fixed amount for a song is
+   * this much smaller (`creditFixed`), and with both amounts on a song never counts more
+   * minutes than its fixed amount (`streamTick`). On the ledger for the reason that
+   * `creditedRun` is: a reload in the first 30 seconds must not forget it.
+   */
+  timed?: Record<string, number>;
   /**
    * Playback time (ms) that advanced but hasn't been billed yet — see accrue().
    *
@@ -415,9 +453,11 @@ export function accrue(
     allocation?: StreamAllocation[];
     /** This tick was heard as Anonymous — see `anonMsat`. */
     anonymous: boolean;
+    /** What plays, for `timed`, and the most that its minutes may come to, msat. */
+    counted?: { target: string; maxMsat: number };
   },
 ): StreamLedger {
-  const { nowMs, positionSec, playing, ratePerMin, allocation, anonymous } = args;
+  const { nowMs, positionSec, playing, ratePerMin, allocation, anonymous, counted } = args;
   const finite = Number.isFinite(positionSec);
   const pos = finite ? positionSec : ledger.lastPositionSec;
   const wallMs = nowMs - ledger.lastTickMs;
@@ -466,8 +506,12 @@ export function accrue(
   // would hand a unit switch a free head start.
   if (!(ratePerMin > 0)) return { ...stamped, billedMs };
 
-  const msat = (elapsedMs / 60_000) * ratePerMin * 1000;
-  return { ...stamped, posCarryMs, billedMs, ...earn(ledger, msat, allocation, anonymous) };
+  const before = counted ? ledger.timed?.[counted.target] ?? 0 : 0;
+  const msat = Math.min((elapsedMs / 60_000) * ratePerMin * 1000, counted ? Math.max(0, counted.maxMsat - before) : Infinity);
+  return {
+    ...stamped, posCarryMs, billedMs, ...earn(ledger, msat, allocation, anonymous),
+    ...(counted && msat > 0 ? { timed: { ...ledger.timed, [counted.target]: before + msat } } : {}),
+  };
 }
 
 /** Add `msat` to the buckets, and its anonymous part on the very same allocation. */
@@ -506,6 +550,10 @@ function earn(
  *
  * A non-finite or non-positive `msat` returns the ledger untouched rather than
  * poisoning a bucket with NaN — a bucket that can never be settled or cleared.
+ *
+ * **The fixed amount REPLACES the minutes that this target already counted** (`timed`), so
+ * the song costs `msat` and not `msat` plus its first 30 seconds. Those minutes stay where
+ * they are, paid or not, and only the rest is added.
  */
 export function creditFixed(
   ledger: StreamLedger,
@@ -523,7 +571,9 @@ export function creditFixed(
 ): StreamLedger {
   const { msat, allocation, bucket, nowMs, anonymous } = args;
   if (!Number.isFinite(msat) || msat <= 0) return ledger;
-  const next: StreamLedger = { ...ledger, ...earn(ledger, msat, allocation, anonymous) };
+  const { [bucket ?? '']: minutes = 0, ...timed } = ledger.timed ?? {};
+  const next: StreamLedger = { ...ledger, ...earn(ledger, Math.max(0, msat - minutes), allocation, anonymous) };
+  if (minutes) next.timed = timed;
   if (bucket && typeof nowMs === 'number' && Number.isFinite(nowMs)) {
     next.creditedRun = bucket;
     next.creditedAt = { ...ledger.creditedAt, [bucket]: nowMs };
@@ -531,10 +581,11 @@ export function creditFixed(
   return next;
 }
 
-/** All that waits in the buckets of this allocation now counts as heard as Anonymous. The same
- *  ledger comes back when it does already: the caller writes a new one to the disk. */
+/** All that waits in the buckets of this allocation now counts as heard as Anonymous. A bucket
+ *  with a share of 0 has nothing of it: a song at 100 % must not hide the talk before it. The
+ *  same ledger comes back when it does already: the caller writes a new one to the disk. */
 export function hideWaiting(ledger: StreamLedger, allocation: StreamAllocation[]): StreamLedger {
-  const shown = allocation.filter(({ bucket }) => ledger.buckets[bucket] > 0 && ledger.anonMsat[bucket] !== ledger.buckets[bucket]);
+  const shown = allocation.filter(({ bucket, fraction }) => fraction > 0 && ledger.buckets[bucket] > 0 && ledger.anonMsat[bucket] !== ledger.buckets[bucket]);
   if (!shown.length) return ledger;
   const anonMsat = { ...ledger.anonMsat };
   for (const { bucket } of shown) anonMsat[bucket] = ledger.buckets[bucket];
@@ -554,6 +605,96 @@ export function clearCreditedRun(ledger: StreamLedger, currentBucket: string | n
   const next = { ...ledger };
   delete next.creditedRun;
   return next;
+}
+
+/**
+ * Has the fixed amount for this target been counted, so that nothing more is due for it now?
+ *
+ * The run that earned it, or one that starts again within the debounce. An album's own song
+ * has no end but the end of the item, so for that one it stays true as long as the ledger does.
+ */
+function paidFixed(ledger: StreamLedger, target: string, nowMs: number): boolean {
+  const at = ledger.creditedAt?.[target];
+  return ledger.creditedRun === target
+    || (at !== undefined && (target === ITEM_SONG || nowMs - at < STREAM_TRACK_CREDIT_DEBOUNCE_MS));
+}
+
+/**
+ * One second of listening, counted ONE way. The whole policy of the amounts is here, pure, so
+ * `check:stream` can play a show against it; the engine only says what plays.
+ *
+ * - **Per minute only:** every second counts by the clock.
+ * - **Per track only:** every redirect earns the fixed amount, once per run, after
+ *   `STREAM_TRACK_MIN_PLAY_MS` of play. A host's own segment is one too. The show itself earns
+ *   nothing, and an album has no redirect.
+ * - **Both** (Chad, 2026-12-29: "Yes both and not the selector"): a target that the code can
+ *   PROVE is a song (`isProvenSong`, lib/util.ts) earns the fixed amount, an album's or a
+ *   playlist's own item too. All else counts by the clock. Until a song has played its 30
+ *   seconds it counts by the clock as well, and never more than its fixed amount; then the
+ *   fixed amount takes the place of those minutes (`creditFixed`) and its clock stops. So a
+ *   song costs its fixed amount, and one that is left early costs its minutes.
+ *
+ * A target that has earned its fixed amount counts no minutes in ANY mode, so a change of the
+ * amounts in the middle of a song does not pay the rest of it a second way.
+ *
+ * `known: false` = a song window is open here, or a live show is on, and nobody has said yet
+ * what it pays. That is no answer, so it does not end a run: a reload in the middle of a song
+ * reads the windows a moment later, and forgetting `creditedRun` meanwhile paid it twice.
+ *
+ * `save` = write the ledger to the disk now. A fixed amount that a reload forgets is counted again.
+ */
+export function streamTick(
+  ledger: StreamLedger,
+  run: TrackRun | undefined,
+  args: {
+    nowMs: number;
+    positionSec: number;
+    playing: boolean;
+    mode: StreamMode;
+    ratePerMin: number;
+    amountPerTrack: number;
+    allocation: StreamAllocation[];
+    anonymous: boolean;
+    song: boolean;
+    known: boolean;
+  },
+): { ledger: StreamLedger; run: TrackRun | undefined; save: boolean } {
+  const { nowMs, positionSec, playing, mode, amountPerTrack, allocation, anonymous, song, known } = args;
+  const { perMinute, perTrack } = modeParts(mode);
+  const redirect = allocationTrackBucket(allocation);
+  const target = redirect ?? (song && known ? ITEM_SONG : null);
+  /** What earns the fixed amount here. */
+  const fixed = perTrack && (perMinute ? song : redirect !== null) ? target : null;
+
+  const before = target !== null || known ? clearCreditedRun(ledger, target) : ledger;
+  const paid = target !== null && paidFixed(before, target, nowMs);
+  let next = accrue(before, {
+    nowMs, positionSec, playing, allocation, anonymous,
+    ratePerMin: perMinute && !paid ? args.ratePerMin : 0,
+    ...(target !== null ? { counted: { target, maxMsat: fixed !== null ? amountPerTrack * 1000 : Infinity } } : {}),
+  });
+  // Back to the show, or no fixed amount for this: the run is over, and does not go on with
+  // its clock if the same target comes back.
+  if (fixed === null) return { ledger: next, run: undefined, save: false };
+  if (!playing) return { ledger: next, run, save: false };
+
+  const elapsedMs = next.billedMs - before.billedMs;
+  const ran = advanceTrackRun(run, fixed, elapsedMs, anonymous);
+  let save = false;
+  // The sum is for the whole song, so a second of it heard as Anonymous hides all of it, also
+  // after the credit, while its payment waits for the song to end. The disk has those sats
+  // since the credit: without the mark, an app that is killed now leaves them to go out with
+  // the name.
+  if (anonymous && elapsedMs > 0 && next.creditedRun === fixed) {
+    const hidden = hideWaiting(next, allocation);
+    save = hidden !== next;
+    next = hidden;
+  }
+  if (ran.credited || ran.playedMs < STREAM_TRACK_MIN_PLAY_MS || paidFixed(next, fixed, nowMs)) return { ledger: next, run: ran, save };
+  // Through the same allocation a second uses, so a block with remotePercentage below 100
+  // splits the fixed sum between track and host on exactly the rate path's rule.
+  next = creditFixed(next, { msat: amountPerTrack * 1000, allocation, bucket: fixed, nowMs, anonymous: !!ran.anonymous });
+  return { ledger: next, run: { ...ran, credited: true }, save: true };
 }
 
 /**
@@ -728,14 +869,16 @@ export function fundedBuckets(ledger: StreamLedger): string[] {
  * - **per minute** it is time that was heard, so it moves to the show's own bucket;
  * - **per track** it is the amount for that song, which nobody earned. It is not sent: the
  *   song that did play earns its own, and the listener would pay two amounts for one song.
+ * - **both:** the second one when its fixed amount was counted, else the first.
  *
  * Sats heard as Anonymous keep that on both sides.
  */
-export function songGone(ledger: StreamLedger, bucket: string, keepMsat: number, mode: 'rate' | 'track'): StreamLedger {
+export function songGone(ledger: StreamLedger, bucket: string, keepMsat: number, mode: StreamMode): StreamLedger {
   const held = ledger.buckets[bucket] ?? 0;
   const keep = Math.min(held, Math.max(0, keepMsat));
   if (bucket === HOST_BUCKET || held <= keep) return ledger;
-  const moved = mode === 'track' ? 0 : held - keep;
+  const fixed = mode === 'track' || (mode === 'both' && ledger.creditedAt?.[bucket] !== undefined);
+  const moved = fixed ? 0 : held - keep;
   const anon = ledger.anonMsat[bucket] ?? 0;
   const put = (from: Record<string, number>, kept: number, more: number) => {
     const next = { ...from };
@@ -1026,6 +1169,7 @@ export function mergeBalances(list: StreamBalance[]): StreamBalance {
     for (const [k, ms] of Object.entries(b.creditedAt ?? {})) creditedAt[k] = Math.max(creditedAt[k] ?? 0, ms);
     return {
       ...m, creditedAt,
+      timed: sum(m.timed ?? {}, b.timed ?? {}),
       buckets: sum(m.buckets, b.buckets),
       anonMsat: sum(m.anonMsat, b.anonMsat),
       billedMs: Math.max(m.billedMs, b.billedMs),
@@ -1107,10 +1251,10 @@ export function parseStreamBalance(raw: string | null): StreamBalance | null {
     // The clocks and the per-track double-pay guards are put right rather than refused: a
     // record from before a field existed must not lose the sats in `buckets`.
     const orZero = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
-    const creditedAt: Record<string, number> = {};
-    if (isObject(v.creditedAt)) {
-      for (const [bucket, ms] of Object.entries(v.creditedAt)) if (typeof ms === 'number' && Number.isFinite(ms)) creditedAt[bucket] = ms;
-    }
+    const numbersOf = (o: unknown, min = -Infinity) => Object.fromEntries(
+      Object.entries(isObject(o) ? o : {}).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]) && e[1] >= min));
+    const creditedAt = numbersOf(v.creditedAt);
+    const timed = numbersOf(v.timed, 0);
     const lastTickMs = requireNumber(v.lastTickMs);
     const payees = v.item === undefined ? undefined
       : Object.fromEntries(Object.entries(isObject(v.payees) ? v.payees : {}).map(([bucket, p]) => [bucket, readPayee(p)]));
@@ -1120,6 +1264,7 @@ export function parseStreamBalance(raw: string | null): StreamBalance | null {
       lastPositionSec: requireNumber(v.lastPositionSec), lastSettleMs: requireNumber(v.lastSettleMs),
       posCarryMs: orZero(v.posCarryMs), billedMs: orZero(v.billedMs),
       ...(isText(v.creditedRun) ? { creditedRun: v.creditedRun } : {}), creditedAt,
+      ...(Object.keys(timed).length ? { timed } : {}),
       ...(v.open === true ? { open: true } : {}),
       ...(v.itemOnly === true ? { itemOnly: true } : {}),
       ...texts(v, ['tab', 'npub']),

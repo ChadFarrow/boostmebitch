@@ -75,6 +75,12 @@ import {
   SPLIT_RETRY_STEADY_MS,
   trackBucket,
   createLedger,
+  ITEM_SONG,
+  modeOf,
+  modeParts,
+  readStreamMode,
+  songGone,
+  streamTick,
   DEFAULT_STREAM_AMOUNT_PER_TRACK,
   DEFAULT_STREAM_RATE_PER_MIN,
   fundedBuckets,
@@ -867,7 +873,7 @@ console.log('\nadvanceTrackRun — a pause is not play time');
     pos += posSec;
     const before = l.billedMs;
     l = accrue(l, { nowMs: now, positionSec: pos, playing, ratePerMin: 0 });
-    // `applyTrackCredit` returns before the run while paused.
+    // `streamTick` does not advance the run while paused.
     if (playing) run = advanceTrackRun(run, bucket, l.billedMs - before);
   };
   tick(1, 1, true);
@@ -1499,6 +1505,164 @@ console.log('\nanonMsat — time heard as Anonymous never carries a name');
 }
 
 // ---------------------------------------------------------------------------
+// streamTick — an amount per minute AND one per track, both on.
+//
+// Chad, 2026-12-29: "Let's add a setting for per minute and per track here", and "Yes both
+// and not the selector". One moment of listening is paid ONE way: a song costs its fixed
+// amount and no minutes, all else costs minutes. `twoWays` is the build that adds the two
+// up, and every vector marked with it must come out higher there.
+// ---------------------------------------------------------------------------
+console.log('\nstreamTick — both amounts on, and each moment is paid one way');
+{
+  const HOST = [{ bucket: HOST_BUCKET, fraction: 1 }];
+  const at = (bucket, share = 1) => [{ bucket, fraction: share }, { bucket: HOST_BUCKET, fraction: 1 - share }];
+  // 1 sat a second and 200 a song, so a wrong second shows as a whole sat.
+  const BOTH = { mode: 'both', ratePerMin: 60, amountPerTrack: 200 };
+  const talk = (seconds, o) => ({ seconds, allocation: HOST, song: false, ...o });
+  const song = (seconds, bucket, o) => ({ seconds, allocation: at(bucket), song: true, ...o });
+
+  /** Play a script, one tick a second. `reload` = the page is loaded again before the part:
+   *  the ledger comes from the disk, and what lives in memory is gone. */
+  const play = (parts, base = BOTH, tick = streamTick, start = createLedger('k', T0)) => {
+    let [l, run, now, pos] = [start, undefined, start.lastTickMs, start.lastPositionSec];
+    for (const { seconds, reload, settle, playing = true, ...part } of parts) {
+      if (reload) { l = parseStreamBalance(JSON.stringify({ ...l, savedMs: now })); run = undefined; }
+      if (settle) l = settle(l);
+      for (let i = 0; i < seconds; i += 1) {
+        now += 1000; if (playing) pos += 1;
+        ({ ledger: l, run } = tick(l, run, { nowMs: now, positionSec: pos, playing, anonymous: false, known: true, ...base, ...part }));
+      }
+    }
+    return l;
+  };
+  /** Whole sats per bucket, to a thousandth. */
+  const sats = (l) => Object.keys(l.buckets).sort().map((b) => `${b || 'show'}=${Math.round(l.buckets[b]) / 1000}`).join(' ');
+  /** The clock runs for everything, and each song gets its fixed amount on top. */
+  const twoWays = (l, run, a) => streamTick(accrue(l, a), run, { ...a, ratePerMin: 0 });
+  const vector = (why, parts, want, { base, naive = true } = {}) => {
+    check(why, sats(play(parts, { ...BOTH, ...base })), want);
+    if (naive) check('     …and a build that pays both ways does not say that', sats(play(parts, { ...BOTH, ...base }, twoWays)) === want, false);
+  };
+
+  vector('a talk show with two songs: the talk by the minute, 200 for each song, whatever its length',
+    [talk(120), song(180, 't:a'), talk(60), song(400, 't:b'), talk(30)], 'show=210 t:a=200 t:b=200');
+  vector('a song at 95 %: the show gets its 5 % of the fixed amount, and its minutes of talk',
+    [talk(100), { ...song(180, 't:a'), allocation: at('t:a', 0.95) }], 'show=110 t:a=190');
+  vector('a song that is left after 20 seconds costs its 20 seconds', [song(20, 't:a'), talk(60)], 'show=60 t:a=20', { naive: false });
+  vector('…after 30 played seconds it is a song', [song(31, 't:a'), talk(60)], 'show=60 t:a=200');
+  vector('a host segment is no song: it is paid by the minute, however long', [{ ...song(90, 't:promo'), song: false }], 't:promo=90', { naive: false });
+  vector('minutes that would cost more than the song stop at its amount',
+    [song(29, 't:a')], 't:a=100', { base: { ratePerMin: 600, amountPerTrack: 100 } });
+  vector('…and the song is not dearer for it when it stays', [song(300, 't:a')], 't:a=100', { base: { ratePerMin: 600, amountPerTrack: 100 } });
+  vector('a pause in the first 30 seconds counts for nothing', [song(15, 't:a'), { ...song(300, 't:a'), playing: false }, song(10, 't:a')], 't:a=25', { naive: false });
+
+  // An album: the item is the song, and its sats are in the show's bucket.
+  const album = (seconds, o) => talk(seconds, { song: true, ...o });
+  vector('a song of an album or a playlist costs the fixed amount', [album(240)], 'show=200');
+  vector('…once, also with a redirect in the middle of it', [album(100), song(100, 't:a'), album(200)], 'show=200 t:a=200');
+  vector('…and 20 seconds of it cost 20 seconds', [album(20)], 'show=20', { naive: false });
+  check('an album song that starts again after a reload is paid already', sats(play([album(100), album(200, { reload: true })])), 'show=200');
+
+  // One amount alone is what it was before there were two.
+  check('per track alone: an album pays nothing, as before', sats(play([album(240)], { ...BOTH, mode: 'track' })), '');
+  check('both off: nothing, whatever plays', sats(play([talk(100), song(100, 't:a'), album(100)], { ...BOTH, mode: 'none' })), '');
+
+  // The markers are on the ledger, because a reload keeps nothing else.
+  vector('a reload after 20 seconds of a song: still 200', [song(20, 't:a'), song(200, 't:a', { reload: true })], 't:a=200');
+  const unread = (n, o) => talk(n, { known: false, ...o });
+  vector('a reload after the song was paid, and its windows are read three seconds later: not paid again',
+    [song(200, 't:a'), unread(3, { reload: true }), song(100, 't:a')], 'show=3 t:a=200');
+  check('…nor per track alone, where forgetting it paid the song twice',
+    sats(play([song(200, 't:a'), unread(3, { reload: true }), song(100, 't:a')], { ...BOTH, mode: 'track' })), 't:a=200');
+  check('…but a song that plays again after another one earns again',
+    sats(play([song(200, 't:a'), song(200, 't:b'), song(200, 't:a')])), 't:a=400 t:b=200');
+  check('a socket that drops for five seconds in a song that is paid: no minutes for that song',
+    sats(play([song(40, 't:a'), talk(5), song(20, 't:a')])), 'show=5 t:a=200');
+
+  // What went out during the first 30 seconds is a part of the fixed amount too.
+  const pay = (l) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => 1 });
+  const early = play([song(20, 't:a')]);
+  check('20 seconds are paid at a press', pay(early).runs.map((r) => r.sats).join(), '20');
+  check('…so the song still owes 180', sats(play([song(200, 't:a')], BOTH, streamTick, pay(early).nextLedger)), 't:a=180');
+
+  // The amounts change in the middle of a song.
+  for (const [from, to, want] of [['rate', 'both', 200], ['rate', 'track', 200], ['both', 'rate', 200], ['track', 'rate', 200], ['track', 'both', 200], ['both', 'track', 200], ['both', 'none', 200]]) {
+    check(`${from} becomes ${to} after 60 seconds of a song: the song costs its amount and no more`,
+      sats(play([song(60, 't:a', { mode: from }), song(120, 't:a', { mode: to })])), `t:a=${want}`);
+  }
+  check('per track goes on after more minutes than its amount: nothing more is due', sats(play([song(300, 't:a', { mode: 'rate' }), song(100, 't:a')])), 't:a=300');
+  check('the amount goes down in the first 30 seconds: no sat is asked back', sats(play([song(25, 't:a'), song(100, 't:a', { amountPerTrack: 20 })])), 't:a=25');
+
+  // "Nobody's spending changes": with one amount alone, tick for tick what the engine did
+  // before there were two (`applyTrackCredit`, lib/v4v/streaming.ts at 9afcf9ef).
+  const before = (l0, run, a) => {
+    const track = allocationTrackBucket(a.allocation);
+    let l = accrue(l0, { ...a, ratePerMin: a.mode === 'track' ? 0 : a.ratePerMin });
+    if (a.mode !== 'track') return { ledger: l, run };
+    l = clearCreditedRun(l, track);
+    if (!track) return { ledger: l, run: undefined };
+    if (!a.playing) return { ledger: l, run };
+    const next = { ...advanceTrackRun(run, track, l.billedMs - l0.billedMs, a.anonymous) };
+    if (a.anonymous && l.billedMs > l0.billedMs && l.creditedRun === track) l = hideWaiting(l, a.allocation);
+    if (next.credited || l.creditedRun === track || next.playedMs < STREAM_TRACK_MIN_PLAY_MS || a.nowMs - (l.creditedAt?.[track] ?? -Infinity) < STREAM_TRACK_CREDIT_DEBOUNCE_MS) return { ledger: l, run: next };
+    next.credited = true;
+    return { ledger: creditFixed(l, { msat: a.amountPerTrack * 1000, allocation: a.allocation, bucket: track, nowMs: a.nowMs, anonymous: !!next.anonymous }), run: next };
+  };
+  check('…and that engine did pay a song twice after a reload in the middle of it',
+    sats(play([song(200, 't:a'), unread(3, { reload: true }), song(100, 't:a')], { ...BOTH, mode: 'track' }, before)), 't:a=400');
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const differs = { rate: 0, track: 0 };
+  const paidIn = { rate: 0, track: 0 };
+  for (let show = 0; show < 300; show += 1) {
+    const mode = show % 2 ? 'track' : 'rate';
+    const parts = Array.from({ length: 12 }, () => {
+      const what = rnd(5);
+      return { seconds: 1 + rnd(90), allocation: what ? at(`t:${what}`, [1, 0.95, 0.33][rnd(3)]) : HOST, song: rnd(2) === 0, playing: rnd(6) !== 0, anonymous: rnd(4) === 0 };
+    });
+    const [is, was] = [streamTick, before].map((tick) => play(parts, { mode, ratePerMin: 37, amountPerTrack: 150 }, tick));
+    paidIn[mode] += accruedSats(was);
+    if (sats(is) !== sats(was) || JSON.stringify(is.anonMsat) !== JSON.stringify(was.anonMsat) || is.billedMs !== was.billedMs) differs[mode] += 1;
+  }
+  check('300 random shows with one amount alone cost what they did, by bucket and by name', `${differs.rate},${differs.track}`, '0,0');
+  check('…and those shows did cost something, in both', paidIn.rate > 0 && paidIn.track > 0, true);
+
+  // Time heard as Anonymous.
+  const marks = (l) => pay(l).runs.map((r) => `${r.bucket || 'show'}=${r.sats}:${r.anonMsat > 0}`).join(' ');
+  check('one second of a song as Anonymous hides the whole song, and not the talk before it',
+    marks(play([talk(60), song(10, 't:a'), song(1, 't:a', { anonymous: true }), song(100, 't:a')])), 'show=60:false t:a=200:true');
+  check('…also when the second comes after the fixed amount', marks(play([talk(60), song(100, 't:a'), song(1, 't:a', { anonymous: true })])), 'show=60:false t:a=200:true');
+
+  // `save`: the engine writes the disk at the tick that counted a fixed amount, not up to 10 s later.
+  let [l, run, saves] = [createLedger('k', T0), undefined, []];
+  for (let i = 1; i <= 60; i += 1) {
+    const r = streamTick(l, run, { ...BOTH, nowMs: T0 + i * 1000, positionSec: i, playing: true, anonymous: false, known: true, allocation: at('t:a'), song: true });
+    ({ ledger: l, run } = r); if (r.save) saves.push(i);
+  }
+  check('the disk is written once in a song, at second 31', saves.join(), '31');
+
+  // A song that the podcaster took out: it never played.
+  const gone = (o, mode) => sats(songGone(play([song(20, 't:a')].concat(o)), 't:a', 0, mode));
+  check('a song that is taken out after 20 seconds: those are the show\'s', gone([], 'both'), 'show=20');
+  check('…after its fixed amount: that is not sent', gone([song(60, 't:a')], 'both'), '');
+  check('…as it always was with one amount', [gone([], 'rate'), gone([], 'track')].join(), 'show=20,');
+
+  // Two records of one item.
+  const half = (seconds, savedMs) => ({ ...play([song(seconds, 't:a')]), savedMs });
+  check('two tabs heard 10 and 15 seconds of one song: the song still costs 200',
+    sats(play([song(100, 't:a')], BOTH, streamTick, { ...mergeBalances([half(10, 1), half(15, 2)]), lastTickMs: T0, lastPositionSec: 0 })), 't:a=200');
+  for (const [why, timed] of [['a text', 'x'], ['a negative number', { 't:a': -5 }], ['a number that is text', { 't:a': '5' }]]) {
+    check(`the disk says ${why} for the minutes: dropped, and the sats stay`, JSON.stringify(parseStreamBalance(JSON.stringify({ ...createLedger('k', T0), buckets: { 't:a': 5000 }, timed })), ['buckets', 't:a', 'timed']), '{"buckets":{"t:a":5000}}');
+  }
+
+  // What is stored.
+  check('each stored word, and what an older or a broken one means',
+    ['rate', 'track', 'both', 'none', '', 'hour', null].map((v) => String(readStreamMode(v))).join(), 'rate,track,both,none,rate,rate,null');
+  check('two switches, one word, and back', ['rate', 'track', 'both', 'none'].map((m) => modeOf(...Object.values(modeParts(m)))).join(), 'rate,track,both,none');
+  check('an album\'s song never has the key of a bucket', [ITEM_SONG === HOST_BUCKET, ITEM_SONG.startsWith('t:')].join(), 'false,false');
+}
+
+// ---------------------------------------------------------------------------
 // splitRetryDelayMs / splitRetryDue — asking for the splits again.
 //
 // Full-code review 2026-11-19, finding 8 (Chad: option A, 2026-11-26). The
@@ -1557,6 +1721,11 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // was never streamed to from Spark, while a boost to it was paid.
   check('the Spark refusal asks needsKeysend, never the declared type',
     /rail === 'spark' && value\.recipients\.every\(needsKeysend\)/.test(engine) && !/\.type === 'node'/.test(engine), true);
+  // One place counts, so no second is counted twice: the engine never adds to a bucket itself.
+  check('the engine counts a second in one call only',
+    [engine.match(/\bstreamTick\(/g)?.length, /\b(?:accrue|creditFixed|advanceTrackRun)\(/.test(engine)].join(), '1,false');
+  check('…and writes the disk at once when that call says so', /if \(counted\.save\) persist\(ctx, ledger\);/.test(engine), true);
+  check('both amounts off is "off" for every reader of the plan', /ratePerMin: mode === 'none' \? 0 : resolveStreamRate\(podcast\),/.test(engine), true);
   check('tick() runs a due retry', /splitRetryDue\(ctx\.splitRetry\.nextAtMs, now, st\.isPlaying, !!ctx\.splitsLoading\)/.test(engine), true);
   // `isPlaying` stays true while the player waits for a lost signal, so an engine that
   // reads it alone bills silence. The behaviour is `e2e:signalwait` section 8.

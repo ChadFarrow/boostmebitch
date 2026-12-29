@@ -744,12 +744,14 @@ section('boostallfail', 'BOOST ALL is open, and the list cannot be read again af
   t.equal('it does not say that the episode has none, and nothing can be sent', await L.js(`[/No resolvable value blocks/.test(document.body.innerText), !!(${ALL})]`), [false, false]);
 });
 
-section('pertrack', 'Sats per track: the correction comes after Song A earned its amount', async (t) => {
+// With both amounts on, the fixed one needs the proof that Song A is music: the medium that the
+// app's own server read out of the song's feed. By the minute alone Song A gets some 28 here.
+for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) section(name, `Sats per track${mode === 'both' ? ' and per minute' : ''}: the correction comes after Song A earned its amount`, async (t) => {
   const S = makeShow();
   S.publish(FIRST);
   const L = await listener(t, S);
   await L.start();
-  await L.js(`(localStorage.setItem('bmb:stream_mode', 'track'), localStorage.setItem('bmb:stream_amount', '200'), 1)`);
+  await L.js(`(localStorage.setItem('bmb:stream_mode', '${mode}'), localStorage.setItem('bmb:stream_amount', '200'), localStorage.setItem('bmb:stream_rate', '60'), 1)`);
   await L.openEpisode();
   await L.playAt(100);
   await L.sees('A');
@@ -764,7 +766,12 @@ section('pertrack', 'Sats per track: the correction comes after Song A earned it
     }
     return s;
   };
-  t.equal('Song A earns its amount', sorted(await hears('A')), { A: 180, show: 20 });
+  const earned = sorted(await hears('A'));
+  if (mode === 'both') {
+    t.ok('Song A earns its amount, and no minutes beside it', earned.A === 180 && earned.show >= 20, JSON.stringify(earned));
+    return;
+  }
+  t.equal('Song A earns its amount', earned, { A: 180, show: 20 });
   await L.seek(100);
   S.correct();
   await L.later(6 * MIN);
