@@ -1,7 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { getErrorMessage } from '@/lib/util';
 import { clipFileWords, makeClipFile } from '@/lib/clip-video/clip-file';
 import { LOOKS, MAKE_MAX_SEC, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
@@ -17,7 +16,7 @@ import { useStepFocus } from './use-step-focus';
 
 const PROBLEMS: Record<MakeProblem, string> = {
   'no-codecs': 'This browser cannot make videos. Update the browser or the phone, then try again.',
-  'no-h264': 'This device cannot make a video of this size. Try another look.',
+  'no-h264': 'This device cannot make a video of this size. Try another browser or device.',
   // A host that refuses the browser (CORS) and a lost connection look the same to a page.
   host: 'The podcast host did not send the file. Some hosts do not let a browser read their files. Check the connection, then try again.',
   'no-video': 'This file has no picture.',
@@ -32,8 +31,8 @@ const fileName = (title: string) => `${title.toLowerCase().replace(/[^\p{L}\p{N}
 
 type Made = { clip: MadeClip; src: string; file: File; look: LookId };
 
-/** `url` is the file that the clip's times belong to, as the page plays it. */
-export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
+/** `url` is the file that the clip's times belong to, as the page plays it. `shown`: the panel is open. */
+export function SaveVideo({ clip, url, shown }: { clip: StoredClip; url: string; shown: boolean }) {
   const { video } = clip.snapshot;
   // A sound clip has no picture of its own, so it has one look and nothing to choose.
   const looks = video ? LOOKS : LOOKS.filter((l) => l.soundOnly);
@@ -55,6 +54,11 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
     result.current?.scrollIntoView({ block: 'start' });
     return () => URL.revokeObjectURL(made.src);
   }, [made]);
+
+  /** The made video is silent when nobody can see it, and when the player starts. */
+  const playing = useApp((s) => s.isPlaying);
+  const player = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => { if (!shown || playing) player.current?.pause(); }, [shown, playing]);
 
   const whole = clip.endSec - clip.startSec;
   const seconds = Math.min(whole, MAKE_MAX_SEC);
@@ -78,7 +82,8 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
     } catch (e) {
       const problem = (e as { problem?: MakeProblem }).problem;
       if (problem !== 'cancelled') console.warn('[clip-video] not made', e);
-      setMessage(problem ? PROBLEMS[problem] : `It did not work: ${getErrorMessage(e, 'unknown error')}`);
+      setMessage(!problem ? 'No video was made. Check the connection and try again, or try another browser.'
+        : problem === 'no-h264' && looks.length > 1 ? 'This device cannot make a video of this size. Try another look.' : PROBLEMS[problem]);
     } finally {
       setPart(null);
     }
@@ -132,6 +137,7 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
       {made && (
         <section ref={(el) => { result.current = el; if (el) step.current = el; }} tabIndex={-1} className="flex flex-col gap-3 scroll-mt-20" data-save-result aria-label="Your video">
           <video
+            ref={player}
             src={made.src}
             controls
             playsInline

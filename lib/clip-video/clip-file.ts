@@ -6,7 +6,7 @@ import { artCandidates } from '@/lib/util';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
-import type { ClipFile } from '@/lib/nostr/clip-event';
+import { plainLine, type ClipFile } from '@/lib/nostr/clip-event';
 import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
 import { MAKE_MAX_SEC, type LookId, type Picture } from './looks';
 import type { MadeClip, MakeProblem } from './make';
@@ -53,9 +53,9 @@ async function loadCover(clip: StoredClip): Promise<Picture> {
   return { image: plain, w: 64, h: 64 };
 }
 
-/** The names that are drawn into the picture. */
+/** The names that are drawn into the picture. The clip's maker can be anybody. */
 export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: StoredClip): { title: string; show: string } {
-  return { title: clipTitleShows(title) ? title : episodeTitle, show: [showTitle, episodeTitle].filter(Boolean).join(' · ') };
+  return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: [showTitle, episodeTitle].filter(Boolean).join(' · ') };
 }
 
 /** `url` is the file that the clip's times belong to, as the page plays it. */

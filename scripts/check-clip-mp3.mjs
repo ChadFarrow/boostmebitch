@@ -9,9 +9,10 @@
 //   - the frame that `atSec` names is the frame that `bytes` starts with, at 44.1 kHz (frames of
 //     two sizes), 48 kHz and MPEG 2 mono, with a small, a large and no ID3 tag, with an `Info` header;
 //   - the whole clip is inside, and little more than it is read;
-//   - a clip at second 0, at the end, and after the end (`'past-end'`, never an empty video);
+//   - a clip at second 0 and at the end; after the end it is `null`, and never "the file ends here":
+//     a file that starts at a higher bitrate looks the same, and its clip was refused (review of #1118);
 //   - `null`, so the caller reads the file whole: more than one bitrate (`Xing`, `VBRI`, or found on
-//     the way), a file of joined parts, no MP3 at all, a host with no ranges;
+//     the way), a file of joined parts, no MP3 at all, a host with no ranges, one that sends less than asked;
 //   - a hostile or broken file: at most three reads, none longer than the clip can need, and an end.
 import { readMp3Window } from '../lib/clip-video/mp3.ts';
 
@@ -77,8 +78,8 @@ for (const [name, v, hz, kbps, o, before] of [
     equal(`${what}: the clip is inside`, [r.atSec <= start, r.atSec + lasts >= Math.min(end, HOUR) - 0.1], [true, true]);
     equal(`${what}: little more is read`, read < (end - start + 4) * kbps * 125 + 70_000, true);
   }
-  equal(`${name}: after the end`, (await run(file, HOUR + 60, HOUR + 90)).r, 'past-end');
-  equal(`${name}: just after the end`, (await run(file, HOUR + 0.5, HOUR + 30)).r, 'past-end');
+  equal(`${name}: after the end`, (await run(file, HOUR + 60, HOUR + 90)).r, null);
+  equal(`${name}: just after the end`, (await run(file, HOUR + 0.5, HOUR + 30)).r, null);
 }
 
 const plain = frames(V1, 44100, 128, 20000);
@@ -95,6 +96,9 @@ for (const [name, file] of [
   ['an MP4', Buffer.concat([Buffer.from('\0\0\0\x20ftypisom'), Buffer.alloc(100_000)])],
   ['a page of HTML', Buffer.from('<!doctype html>'.repeat(5000))],
 ]) equal(`read whole: ${name}`, (await run(file, 200, 230)).r, null);
+const higherFirst = Buffer.concat([frames(V1, 44100, 128, 3000), frames(V1, 44100, 64, 17000, { from: 3000 })]);
+equal('read whole: a clip that is in the file, but past its end by the first bitrate', (await run(higherFirst, 400, 430)).r, null);
+equal('read whole: a host that sends half of what was asked', await readMp3Window(async (a, b) => new Uint8Array(plain.subarray(a, a === 0 ? b + 1 : a + Math.floor((b - a) / 2))), 200, 230), null);
 equal('read whole: a host with no ranges', (await run(plain, 200, 230, false)).r, null);
 equal('an empty file', (await run(Buffer.alloc(0), 0, 10)).r, null);
 
@@ -126,14 +130,14 @@ for (const [name, file] of [
     return a >= file.length ? 'end' : new Uint8Array(file.subarray(a, b + 1));
   }, 100, 220).then((r) => (r?.bytes ? 'window' : r), (e) => `threw ${e}`);
   const ms = performance.now() - from;
-  equal(`hostile: ${name}: an answer`, [null, 'past-end', 'window'].includes(got), true);
+  equal(`hostile: ${name}: an answer`, [null, 'window'].includes(got), true);
   equal(`hostile: ${name}: few and small reads`, [asked.length <= 3, asked.every((n) => Number.isSafeInteger(n) && n > 0 && n <= Math.max(32 * 1024, 123 * 40_000))], [true, true]);
   equal(`hostile: ${name}: no long loop`, ms < 2000, true);
 }
 // A host that answers a range with other bytes than the ones asked for.
 for (const [name, answer] of [['nothing', () => new Uint8Array(0)], ['one byte', () => new Uint8Array([0xff])], ['the start each time', () => new Uint8Array(plain.subarray(0, 32 * 1024))]]) {
   const r = await readMp3Window(async () => answer(), 100, 130).then((x) => (x?.bytes ? 'window' : x), (e) => `threw ${e}`);
-  equal(`hostile: a host that always sends ${name}`, [null, 'past-end', 'window'].includes(r), true);
+  equal(`hostile: a host that always sends ${name}`, [null, 'window'].includes(r), true);
 }
 
 console.log(`${count - fails}/${count} passed`);

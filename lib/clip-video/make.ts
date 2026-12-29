@@ -26,7 +26,7 @@ const FPS = 30;
 /** A picture larger than 8K is no podcast: it would only fill the memory. */
 const PICTURE_MAX = 8192 * 4320;
 /** Values of sound in a second, all channels: 5.1 at 48 kHz. Two minutes of it are 138 MB unpacked,
- *  however small the file is. */
+ *  however small the file is. Counted too, because a broken file can give one second many times. */
 const SOUND_MAX = 6 * 48_000;
 const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
@@ -49,8 +49,6 @@ export interface MadeClip {
   /** Seconds the work took, and the bytes that came from the podcast host. */
   tookSec: number;
   readBytes: number;
-  /** True when the browser has no AAC encoder of its own and the WASM one ran. */
-  wasmAac: boolean;
 }
 
 export interface MakeOptions {
@@ -120,6 +118,9 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const res = await fetch(url, { headers: { Range: `bytes=${from}-${to}` }, signal: o.signal });
       // A 200 is the whole episode: it is not read here.
       if (res.status !== 206) { void res.body?.cancel().catch(() => {}); return res.status === 416 ? 'end' : null; }
+      // Not every host shows this header to a page. One that does must have sent the right bytes.
+      const sent = /^bytes (\d+)-/.exec(res.headers.get('content-range') ?? '');
+      if (sent && Number(sent[1]) !== from) { void res.body?.cancel().catch(() => {}); return null; }
       const b = await readCappedBytes(res, to - from + 1);
       readBytes += b?.length ?? 0;
       return b;
@@ -127,7 +128,6 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
     // A failure here is told by the library's own read below, which tries again.
     const found = await readMp3Window(read, o.startSec, o.startSec + length).catch(() => null);
     if (o.signal?.aborted) throw new MakeError('cancelled');
-    if (found === 'past-end') throw new MakeError('past-end');
     if (found) {
       part = new Blob([found.bytes as BlobPart], { type: 'audio/mpeg' });
       startSec -= found.atSec;
@@ -164,8 +164,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   o.signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    const wasmAac = wasmRegistered || !(await canEncodeAudio('aac'));
-    if (wasmAac && !wasmRegistered) {
+    if (!wasmRegistered && !(await canEncodeAudio('aac'))) {
       (await import('@mediabunny/aac-encoder')).registerAacEncoder();
       wasmRegistered = true;
     }
@@ -188,8 +187,11 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       height = look.size!.h * FILE_SCALE;
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const buffers: AudioBuffer[] = [];
+      let values = 0;
       for await (const b of new AudioBufferSink(sound).buffers(startSec, endSec)) {
         if (stopped()) throw new MakeError('cancelled');
+        values += b.buffer.length * b.buffer.numberOfChannels;
+        if (values > SOUND_MAX * (length + 5)) throw new MakeError('format', 'too much sound');
         buffers.push(b.buffer);
       }
       const peaks = peaksOf(buffers);
@@ -283,7 +285,6 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       height,
       tookSec: (performance.now() - began) / 1000,
       readBytes,
-      wasmAac,
     };
   } catch (e) {
     if (stopped()) throw new MakeError('cancelled');

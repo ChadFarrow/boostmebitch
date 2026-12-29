@@ -44,10 +44,10 @@ export interface Look {
 }
 
 export const LOOKS: readonly Look[] = [
-  { id: 'original', name: 'Original', note: 'The wide picture, with nothing added.', size: null },
+  { id: 'original', name: 'Original', note: 'The picture of the episode, with nothing added.', size: null },
   { id: 'vertical', name: 'Vertical 9:16', note: 'The whole picture in the middle, names above it.', size: { w: 1080, h: 1920 } },
   { id: 'square', name: 'Square 1:1', note: 'The picture on top, names under it.', size: { w: 1080, h: 1080 } },
-  { id: 'sound', name: 'Cover + waveform', note: 'For a clip with sound only.', size: { w: 1080, h: 1920 }, soundOnly: true },
+  { id: 'sound', name: 'Cover + waveform', note: 'The cover and the sound, without the picture.', size: { w: 1080, h: 1920 }, soundOnly: true },
 ];
 
 export interface LookWords {

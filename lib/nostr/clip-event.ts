@@ -250,7 +250,7 @@ export interface ClipFile { url: string; sha256: string; size: number; width: nu
 
 /** The words of the note, before its links. A person may write others (`words`). */
 export function clipNoteWords(c: Pick<ClipNoteDraft, 'title' | 'from' | 'range'>): string {
-  return `${oneLine(c.title)}\n\n${c.from}\n${c.range}`;
+  return `${plainLine(c.title)}\n\n${c.from}\n${c.range}`;
 }
 
 const hinted = (id: string, url: string): string[] => (url && url.length <= HINT_MAX ? ['i', id, url] : ['i', id]);
@@ -289,11 +289,14 @@ export function buildClipNote(c: ClipNoteDraft, maker: string | null, createdAt:
   };
 }
 
+/** One line of somebody else's words, without the marks that show as nothing. */
+export const plainLine = (v: string): string => oneLine(v.replace(HIDDEN_MARKS, '')).replace(/\s+/g, ' ');
+
 /** "Clip from <show>: <episode>". Both names are the feed's own words: one line, cut, and with
  *  no mark that turns the text after them backwards. */
 export function clipNoteFrom(show: string, episode: string): string {
   const name = (v: string) => {
-    const flat = [...oneLine(v.replace(HIDDEN_MARKS, '')).replace(/\s+/g, ' ')];
+    const flat = [...plainLine(v)];
     return flat.length > NAME_MAX ? `${flat.slice(0, NAME_MAX - 1).join('').trimEnd()}…` : flat.join('');
   };
   return `Clip from ${[name(show), name(episode)].filter(Boolean).join(': ') || 'a podcast'}`;

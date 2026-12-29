@@ -166,19 +166,18 @@ export function ClipSheet({
     return () => clearTimeout(t);
   }, [flash]);
 
+  /** The video is made and uploaded by this sheet, so the post ends with it. */
+  const mayLeave = async () => !nostr.step || confirm({
+    title: 'Stop the post to Nostr?',
+    body: 'The clip is saved. Its video is not ready yet, so nothing is posted if you go on. You can post it later on My clips.',
+    confirmLabel: 'Stop the post',
+    cancelLabel: 'Keep it going',
+    danger: true,
+  });
+
   const close = async () => {
     if (saving) return;
-    // The video is made and uploaded by this sheet, so the post ends with it.
-    if (nostr.step) {
-      if (await confirm({
-        title: 'Stop the post to Nostr?',
-        body: 'The clip is saved. Its video is not ready yet, so nothing is posted if you close this now. You can post it later on My clips.',
-        confirmLabel: 'Stop and close',
-        cancelLabel: 'Keep it going',
-        danger: true,
-      })) onClose();
-      return;
-    }
+    if (!(await mayLeave())) return;
     if (dirty && !(await confirm({
       title: 'Discard this clip?',
       body: 'The start, the end and the title you set are not saved.',
@@ -321,7 +320,7 @@ export function ClipSheet({
           )}
           <h2 className="font-display text-lg">{saved ? 'Clip saved' : linesView ? 'Transcript' : 'Make a clip'}</h2>
           {saved ? (
-            <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={onClose} data-clip-done>Done</button>
+            <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={() => { void close(); }} data-clip-done>Done</button>
           ) : (
             <button type="button" className="btn-inline min-h-11 px-3 text-bolt font-bold" onPointerDown={() => { pressedOnBad.current = !!typed && !typedGood; }}
               onClick={() => { void save(); }} disabled={saving} aria-busy={saving} data-clip-save>
@@ -331,7 +330,7 @@ export function ClipSheet({
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} onLeave={onClose}>
+          <SavedView url={saved.url} mayLeave={mayLeave} onLeave={onClose}>
             {saved.lostVideo && (
               <p className="text-sm" role="status" data-clip-lost-video>
                 Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
@@ -883,7 +882,7 @@ function TranscriptPick({
 
 const MY_CLIPS = '/podcasts/clips';
 
-function SavedView({ url, onLeave, children }: { url: string; onLeave: () => void; children?: React.ReactNode }) {
+function SavedView({ url, mayLeave, onLeave, children }: { url: string; mayLeave: () => Promise<boolean>; onLeave: () => void; children?: React.ReactNode }) {
   const [copied, setCopied] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -901,9 +900,10 @@ function SavedView({ url, onLeave, children }: { url: string; onLeave: () => voi
       leave();
     }
   }); // every render: `leave` reads the current `onLeave`
-  const toMyClips = (e: React.MouseEvent<HTMLAnchorElement>) => {
+  const toMyClips = async (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
+    if (!(await mayLeave())) return;
     if (pathname === MY_CLIPS) { leave(); return; }
     leaveOnArrival.current = true;
     router.push(MY_CLIPS);

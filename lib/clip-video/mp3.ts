@@ -77,8 +77,11 @@ export interface Mp3Window {
   atSec: number;
 }
 
-/** The frames around `startSec`..`endSec`, `'past-end'` when the file ends before them, or null. */
-export async function readMp3Window(read: ReadRange, startSec: number, endSec: number): Promise<Mp3Window | 'past-end' | null> {
+/**
+ * The frames around `startSec`..`endSec`, or null. It never says that a file ends before a clip: a
+ * file that starts at a higher bitrate than the rest looks just so from here, and the clip is in it.
+ */
+export async function readMp3Window(read: ReadRange, startSec: number, endSec: number): Promise<Mp3Window | null> {
   let head = await read(0, HEAD_BYTES - 1);
   if (!head || head === 'end') return null;
   let base = 0;
@@ -104,10 +107,9 @@ export async function readMp3Window(read: ReadRange, startSec: number, endSec: n
   const from = soundAt + Math.floor(Math.max(0, Math.floor((startSec - LEAD_SEC) / frameSec)) * frameBytes);
   const to = soundAt + Math.ceil(((endSec + TAIL_SEC) / frameSec) * frameBytes);
   const b = await read(from, to);
-  if (b === 'end') return 'past-end';
-  if (!b) return null;
+  if (!b || b === 'end') return null;
   const start = firstFrame(b, 0, like);
-  if (!start) return b.length < frameBytes * IN_A_ROW * 2 ? 'past-end' : null;
+  if (!start) return null;
   let end = start.at;
   while (end + 4 <= b.length) {
     const f = frameAt(b, end);
@@ -117,10 +119,14 @@ export async function readMp3Window(read: ReadRange, startSec: number, endSec: n
       return null;
     }
     if (!alike(f, like)) return null;
-    if (end + f.size > b.length) break;
+    if (end + f.size > b.length) {
+      // Fewer bytes than asked for, and they stop inside a frame: the host cut its answer short.
+      if (b.length < to - from + 1) return null;
+      break;
+    }
     end += f.size;
   }
   const atSec = Math.round((from + start.at - soundAt) / frameBytes) * frameSec;
-  if (atSec + Math.round((end - start.at) / frameBytes) * frameSec <= startSec) return 'past-end';
+  if (atSec + Math.round((end - start.at) / frameBytes) * frameSec <= startSec) return null;
   return { bytes: b.slice(start.at, end), atSec };
 }

@@ -61,7 +61,7 @@ export function PostVideo({ clip, made, look, nostr }: { clip: StoredClip; made:
       </label>
       <p className="text-xs text-muted" data-post-hint>
         Under these words come the link to this clip and the video. {clipPostHint(clip.endSec - clip.startSec, true, made.blob.size)}
-        {' '}It goes to your own Blossom server, or to Primal&apos;s if none is found or yours does not take it. Your signer asks for each step.
+        {' '}It goes to your own upload server (Blossom), or to Primal&apos;s if none is found or yours does not take it. Your signer asks for each step.
       </p>
       {secret && <p className="text-stop" role="alert">These words hold a secret key or a wallet connection. Take it out.</p>}
       {busy ? <ClipSendStep nostr={nostr} /> : (
