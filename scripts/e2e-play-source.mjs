@@ -17,11 +17,10 @@
 // 6. No horizontal overflow and no change in the bar's height, at 390×844 and
 //    320×568 under CDP device emulation (`mobile: true`, never `--window-size`).
 //
-// Nothing here downloads a real episode. Three items of Homegrown Hits are
-// rewritten in the browser: two plain episodes and one live item, each with an
-// enclosure on `e2e-audio.invalid` that CDP `Fetch` answers with a 60-second
-// silent WAV generated below — for the <audio> element AND for the download's
-// own `fetch`, which is the real DOWNLOAD tile of the fullscreen ⋯ menu.
+// Nothing here reads a real show. The show is invented and answered in the browser: two
+// plain episodes and one live item, each with an enclosure on `e2e-audio.invalid` that CDP
+// `Fetch` answers with a 60-second silent WAV generated below — for the <audio> element AND
+// for the download's own `fetch`, which is the real DOWNLOAD tile of the fullscreen ⋯ menu.
 //
 // Needs the app: `npm run build && npm start` (or `npm run dev`) in another
 // terminal, `APP_URL` if it is not on :3000. `SHOTS=<dir>` saves screenshots.
@@ -35,8 +34,7 @@ await requireApp(`${APP}/privacy`,
   `Nothing is serving ${APP}. Start it with \`npm run build && npm start\` (or \`npm run dev\`) in another terminal.`);
 
 const t = checker();
-/** Homegrown Hits — any feed would do: three of its items are rewritten. */
-const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f';
+const SHOW = { id: 900701, podcastGuid: 'bada5700-0000-4000-8000-000000000001', title: 'E2E Source Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.e2e.invalid/source.xml' };
 const HOST = 'https://e2e-audio.invalid/';
 const EP = {
   A: { guid: 'e2e-src-a', title: 'E2E source A', id: -990011, url: `${HOST}a.wav` },
@@ -91,13 +89,14 @@ const phone = async (width, height) => {
 await phone(390, 844);
 
 await send('Fetch.enable', { patterns: [
-  { urlPattern: '*/api/feed?*', requestStage: 'Response' },
+  { urlPattern: '*/api/feed?*', requestStage: 'Request' },
+  { urlPattern: '*/api/by-guid?*', requestStage: 'Request' },
   { urlPattern: '*/api/live-status?*', requestStage: 'Request' },
   { urlPattern: `${HOST}*`, requestStage: 'Request' },
 ] });
 on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
-  const { requestId, request, resourceType, responseStatusCode, responseHeaders } = m.params;
+  const { requestId, request, resourceType } = m.params;
   const fulfill = (body, code, headers) =>
     send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: headers, body: Buffer.from(body).toString('base64') });
   try {
@@ -123,34 +122,17 @@ on(async (m) => {
       }
       return;
     }
-    if (request.url.includes('/api/live-status')) {
-      await fulfill(JSON.stringify({ ok: true, items: [{ guid: EP.L.guid, status: 'live' }] }), 200,
-        [{ name: 'content-type', value: 'application/json' }]);
-      return;
-    }
-    const r = await send('Fetch.getResponseBody', { requestId });
-    const raw = r.result.base64Encoded ? Buffer.from(r.result.body, 'base64').toString('utf8') : r.result.body;
-    const data = JSON.parse(raw);
-    if (Array.isArray(data.episodes) && data.episodes.length) {
-      const now = Math.floor(Date.now() / 1000);
-      const base = data.episodes.find((e) => !e.liveStatus) ?? data.episodes[0];
-      const item = (e, extra = {}) => {
-        const out = { ...base, id: e.id, guid: e.guid, title: e.title, enclosureUrl: e.url,
-          enclosureType: 'audio/wav', enclosureLength: WAV.length, duration: 60, ...extra };
-        // Nothing that would fetch or redirect: no chapters, transcript, track
-        // windows or live value socket for an item that is not real.
-        for (const k of ['chaptersUrl', 'transcriptUrl', 'transcriptType', 'valueTimeSplits', 'liveValue', 'alternateEnclosures']) delete out[k];
-        return { ...out, ...extra };
-      };
-      data.episodes = [
-        item(EP.L, { liveStatus: 'live', liveStartTime: now - 600, liveEndTime: now + 3600 }),
-        item(EP.A, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: VIDEO }] }),
-        item(EP.B),
-        ...data.episodes.filter((e) => !e.liveStatus),
-      ];
-    }
-    await fulfill(JSON.stringify(data), responseStatusCode,
-      (responseHeaders ?? []).filter((h) => !/^content-(length|encoding)$/i.test(h.name)));
+    const json = (o) => fulfill(JSON.stringify(o), 200, [{ name: 'content-type', value: 'application/json' }]);
+    if (request.url.includes('/api/live-status')) { await json({ ok: true, items: [{ guid: EP.L.guid, status: 'live' }] }); return; }
+    if (request.url.includes('/api/by-guid')) { await json({ podcast: SHOW }); return; }
+    const now = Math.floor(Date.now() / 1000);
+    const item = (e, extra = {}) => ({ id: e.id, guid: e.guid, title: e.title, podcastGuid: SHOW.podcastGuid, feedId: SHOW.id, datePublished: now - 86_400,
+      enclosureUrl: e.url, enclosureType: 'audio/wav', enclosureLength: WAV.length, duration: 60, ...extra });
+    await json({ podcast: SHOW, episodes: [
+      item(EP.L, { liveStatus: 'live', liveStartTime: now - 600, liveEndTime: now + 3600 }),
+      item(EP.A, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: VIDEO }] }),
+      item(EP.B),
+    ] });
   } catch (e) {
     console.log(`  (interception of ${request.url} failed: ${e.message})`);
     await send('Fetch.continueRequest', { requestId }).catch(() => {});
@@ -191,9 +173,7 @@ const clockRow = () => js(`(() => {
 })()`);
 const src = () => js(`(() => { const a = ${AUDIO}; return a ? { blob: a.src.startsWith('blob:'), src: a.src.slice(0, 60), paused: a.paused, rs: a.readyState } : null; })()`);
 
-const rowButton = (title, labels = ['Play', 'Resume']) => `[...document.querySelectorAll('li')]
-  .find((li) => li.textContent.includes(${JSON.stringify(title)}))
-  ?.querySelector(${JSON.stringify(labels.map((l) => `button[aria-label="${l}"]`).join(', '))})`;
+const rowButton = (title) => `document.querySelector(${JSON.stringify(['Play', 'Resume'].map((verb) => `li button[data-row-play][aria-label="${verb} ${title}"]`).join(', '))})`;
 const playRow = async (e) => js(`(() => { const b = ${rowButton(e.title)}; if (!b) return false; b.click(); return true; })()`);
 const playingFrom = (test) => until(`(() => { const a = ${AUDIO}; return !!a && ${test} && !a.paused && a.readyState >= 2; })()`, 15000);
 const openFull = async () => {
@@ -217,9 +197,9 @@ const checkMiniMark = (label, info, vw) => {
 // ---------------------------------------------------------------------------
 console.log('1. A streamed episode says network, in both players');
 // ---------------------------------------------------------------------------
-await send('Page.navigate', { url: `${APP}/?podcast=${HGH}` });
+await send('Page.navigate', { url: `${APP}/?podcast=${SHOW.podcastGuid}` });
 if (!await until(`!!${rowButton(EP.A.title)}`, 30000)) {
-  t.fail('the rewritten episode rows render', await js(`document.body.innerText.slice(0, 300)`));
+  t.fail('the rows of the show render', await js(`document.body.innerText.slice(0, 300)`));
   await finish();
 }
 await playRow(EP.A);
@@ -281,19 +261,28 @@ await playRow(EP.B);
 t.ok('B plays from the network', await playingFrom(`a.src === ${JSON.stringify(EP.B.url)}`), JSON.stringify(await src()));
 t.equal('B: network', await mark('mini'), 'network');
 const bB = await bar();
-// The local read is 10–300 ms for real; 1.5 s makes "pending" observable.
+// The local read is 10–300 ms for real; 1.5 s makes "pending" observable. A download's bytes are
+// parts in IndexedDB since PR 3 of #821 (docs/downloads.md), and `inTx` answers when the read
+// COMMITS: so that is what comes late here, for a read of the parts and nothing else.
 await js(`(() => {
-  const match = Cache.prototype.match;
-  Cache.prototype.match = function (req, opts) {
-    const u = typeof req === 'string' ? req : req.url;
-    const hit = match.call(this, req, opts);
-    return u && u.endsWith('/a.wav') ? new Promise((r) => setTimeout(() => r(hit), 1500)) : hit;
+  const { getAll } = IDBObjectStore.prototype;
+  window.__partReads = 0;
+  IDBObjectStore.prototype.getAll = function (...args) {
+    const { transaction: tx } = this;
+    if (tx.db.name === 'BmbDownloadPartsDB' && this.name === 'parts' && tx.mode === 'readonly') {
+      window.__partReads += 1;
+      let done = null;
+      Object.defineProperty(tx, 'oncomplete', { configurable: true, set: (f) => { done = f; } });
+      tx.addEventListener('complete', (e) => setTimeout(() => done?.call(tx, e), 1500));
+    }
+    return getAll.apply(this, args);
   };
   return true;
 })()`);
 await playRow(EP.A);
 await wait(250);
 const during = await mark('mini');
+t.ok('A is read from its parts, late', (await js('window.__partReads')) > 0);
 const bPending = await bar();
 t.equal('A, read in flight: the slot is held, not B\'s answer', during, 'pending');
 t.equal('A, read in flight: fullscreen shows no answer either', await mark('full'), 'pending');
@@ -366,7 +355,7 @@ await closeFull();
 // ---------------------------------------------------------------------------
 console.log('\n7. A cold load of a downloaded episode says local');
 // ---------------------------------------------------------------------------
-await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${EP.A.guid}&t=0` });
+await send('Page.navigate', { url: `${APP}/?podcast=${SHOW.podcastGuid}&episode=${EP.A.guid}&t=0` });
 t.ok('A plays from local bytes after a reload', await until(`(() => { const a = ${AUDIO}; return !!a && a.src.startsWith('blob:') && a.readyState >= 1; })()`, 30000), JSON.stringify(await src()));
 t.equal('after a reload: local', await mark('mini'), 'local');
 checkBar('390, reload', await bar());
