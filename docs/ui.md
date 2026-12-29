@@ -1949,7 +1949,7 @@ Chad, 2026-12-29: "if you hear something that you might want to clip later, you 
 - **A bookmark of a video brings the address of its file, and the feed's list wins over it** (`broughtVideo` in `lib/store.ts`, as for a video clip): both readers of the feed ask it, or the maker plays an old file.
 - **The maker loads a file at that moment, over the player's own lines**, so the sheet says them itself: the error, and "waiting for signal".
 - **An episode that is gone, one that cannot be read now, and a file with another length are three different lines.** Podcast Index can be hours behind a new episode, so an episode that it does not know is looked for in the feed (`loadEpisodeFromFeed`), and only when that was read too is it "not found". A length more than 2 seconds off says that the place can be wrong: most hosts put other ads in.
-- **On this device only.** Each bookmark has a stable id and the time it was made, and a removed one leaves its id and the time of that (500 at most), so a sync can come later. Whether it does is Chad's decision.
+- **On this device only, until the person turns "Sync my bookmarks" on** (docs/nostr.md, "Clip bookmarks on your other devices"). The line above the list says where they are in each state (`bookmarkPlaceLine`, `lib/bookmark-sync-run.ts`); a new state needs its own words there. One that came from another device has no address: its cover is that of its show, and MAKE A CLIP takes the video from the feed.
 
 ## Chapters (Podcasting 2.0 `<podcast:chapters>`)
 
