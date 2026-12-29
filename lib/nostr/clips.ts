@@ -114,7 +114,7 @@ const notBoostRelay = (u: string): boolean => {
   try { return new URL(u).hostname.toLowerCase().replace(/\.$/, '') !== new URL(BOOST_NOTE_RELAY).hostname; } catch { return false; }
 };
 
-async function clipRelays(identity: NostrIdentity): Promise<string[]> {
+export async function clipRelays(identity: NostrIdentity): Promise<string[]> {
   const writeRelays = identity.writeRelays
     ?? (await fetchRelayList(identity.pubkey).catch(() => null))?.write;
   return resolvePublishRelays(writeRelays ? { ...identity, writeRelays } : identity)

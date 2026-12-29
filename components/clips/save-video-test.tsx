@@ -5,6 +5,8 @@ import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { getErrorMessage } from '@/lib/util';
 import { LOOKS, type LookId, type Picture } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
+import { clipNoteFrom } from '@/lib/nostr/clip-event';
+import { PostVideo } from './post-video';
 
 // The screen of `/clips/save-test` (app/clips/save-test/page.tsx says what it is for). One
 // fixed episode, so every phone does the same work and the times can be compared.
@@ -15,6 +17,7 @@ const SOURCE = {
   url: 'https://feed.homegrownhits.xyz/assets/episodes/mp4/HoHoHH26.mp4',
   cover: 'https://feed.homegrownhits.xyz/assets/images/episode-54.JPG',
   durationSec: 9786,
+  guids: { feedGuid: 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f', itemGuid: 'b9f7f045-8d74-40d9-9a01-6816fa78067c' },
 };
 const LENGTHS = [10, 30, 60, 120];
 
@@ -52,7 +55,7 @@ async function loadCover(url: string): Promise<Picture> {
   return { image: img, w: img.naturalWidth, h: img.naturalHeight };
 }
 
-type Made = MadeClip & { src: string; file: File; look: string; seconds: number };
+type Made = MadeClip & { src: string; file: File; look: string; seconds: number; title: string };
 
 export function SaveVideoTest() {
   const [look, setLook] = useState<LookId>('vertical');
@@ -108,7 +111,7 @@ export function SaveVideoTest() {
       });
       if (control.signal.aborted) return;
       const file = new File([out.blob], `homegrown-hits-164-${look}.mp4`, { type: 'video/mp4' });
-      setMade({ ...out, file, src: URL.createObjectURL(out.blob), look: LOOKS.find((l) => l.id === look)!.name, seconds: length });
+      setMade({ ...out, file, src: URL.createObjectURL(out.blob), look: LOOKS.find((l) => l.id === look)!.name, seconds: length, title: title.trim() });
     } catch (e) {
       const problem = (e as { problem?: MakeProblem }).problem;
       setMessage(problem ? PROBLEMS[problem] : `It did not work: ${getErrorMessage(e, 'unknown error')}`);
@@ -125,8 +128,8 @@ export function SaveVideoTest() {
       <div>
         <h1 className="headline text-3xl sm:text-4xl mb-1">save video test<span className="text-bolt">.</span></h1>
         <p className="text-sm text-muted">
-          Your device makes this video by itself, from {SOURCE.show} {SOURCE.episode}. Nothing is uploaded.
-          Keep this page open while it works.
+          Your device makes this video by itself, from {SOURCE.show} {SOURCE.episode}. Nothing is
+          uploaded unless you post it. Keep this page open while it works.
         </p>
       </div>
 
@@ -197,6 +200,7 @@ export function SaveVideoTest() {
             )}
             <a className="btn-ghost min-h-11" href={made.src} download={made.file.name}>DOWNLOAD</a>
           </div>
+          <PostVideo key={made.src} made={made} seconds={made.seconds} title={made.title} from={clipNoteFrom(SOURCE.show, SOURCE.episode)} guids={SOURCE.guids} />
           <p className="text-xs text-muted" data-save-report>
             {made.look}, {made.seconds} s, {made.width}×{made.height}, {mb(made.blob.size)}. Made in {made.tookSec.toFixed(1)} s.
             Read {mb(made.readBytes)} from the podcast host. Sound: {made.wasmAac ? 'made by our own encoder' : 'made by the browser'}.
