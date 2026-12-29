@@ -185,22 +185,20 @@ export interface ClipSendResult {
   /** Undefined: this press was not about that event. */
   clip?: ClipPartResult;
   note?: ClipPartResult;
-  /** With a note that went out: the video in it, or why it is only a link. */
+  /** The video in the note. Without one, the note is a link only. */
   file?: ClipFile;
-  linkOnly?: string;
 }
 
 /**
- * Makes the clip's video and puts it on the person's upload server, or says in one word why the
- * note is a link only (`lib/clip-video/clip-file.ts`). A throw means that NOTHING goes out: STOP,
- * or a signer that did not sign the upload.
+ * Puts the video that the person made on their upload server (`lib/clip-video/clip-file.ts`). A
+ * throw means that NOTHING goes out: a post never turns into a link with no video by itself.
  */
-export type Attach = (stored: StoredClip, mayUpload: () => Promise<void>) => Promise<{ file: ClipFile } | { linkOnly: string }>;
+export type Attach = (stored: StoredClip, mayUpload: () => Promise<void>) => Promise<ClipFile>;
 
 export interface ClipSendOptions {
   fresh?: boolean;
   wait?: () => AbortSignal;
-  /** Not given: the note is a link, and nothing is said about a video. */
+  /** Not given: the note is a link with no video, which a person must have chosen. */
   attach?: Attach;
   /** The person's own words in place of the clip's names. */
   words?: string;
@@ -228,12 +226,13 @@ function noteAgain(t: ClipEventTemplate, pubkey: string): { note: ClipEventTempl
  * `fresh`: the clip was saved by this press, so nothing about it can be on a relay yet.
  * `wait`: a signal for each request to the signer, which may be a person with a second app.
  *
- * The saved clip goes first. When no relay takes it the note still goes out, because many
- * relays take a kind 1 and refuse a kind they do not know; when the SIGNER does not sign it,
- * nothing more is asked of the signer.
+ * BOTH ARE SIGNED BEFORE ONE GOES OUT, so a STOP at the signer leaves nothing on Nostr. The saved
+ * clip goes first. When no relay takes it the note still goes out, because many relays take a kind 1
+ * and refuse a kind they do not know. When the SIGNER does not sign the saved clip, nothing more is
+ * asked of it; when it does not sign the note, the saved clip goes out alone.
  *
- * THE VIDEO COMES BEFORE BOTH, and only when a note will go out: a STOP while it is made or
- * uploaded then leaves nothing on Nostr.
+ * THE VIDEO COMES BEFORE BOTH, and only when a note will go out: a STOP while it is uploaded then
+ * leaves nothing on Nostr.
  */
 export async function sendClip(id: string, identity: NostrIdentity, parts: readonly ClipPart[],
   { fresh = false, wait, attach, words, shared = false, still = () => true }: ClipSendOptions = {}): Promise<ClipSendResult> {
@@ -260,43 +259,54 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
     if (was.title !== draft.title || was.startSec !== draft.startSec || was.endSec !== draft.endSec) throw new ClipNotOursError('changed');
     here();
   };
-  const go = async (t: ClipEventTemplate): Promise<ClipPartResult> => {
+  const go = async (t: ClipEventTemplate, before = again): Promise<ClipPartResult> => {
     here();
-    const n = await send(t, relays, identity, wait?.(), again);
+    const n = await send(t, relays, identity, wait?.(), before);
     return { did: 'sent', event: n.event, nevent: n.nevent, accepted: n.acceptedRelays.length, refused: n.refused };
   };
   const out: ClipSendResult = { stored };
   // The names come from a feed and from the clip's maker, and `words` from a box to type in.
   if (textHoldsSecret(words ?? clipNoteWords(draft))) throw new ClipNotOursError('secret');
   if (parts.includes('note') && at.note === 'none' && attach) {
-    Object.assign(out, await attach(stored, again));
+    out.file = await attach(stored, again);
     // That can take minutes. Another tab or device may have posted it by now, and the clip may be hidden.
     const now = await look();
     if (clipStateIn(now, stored).note === 'there') { read = now; at = clipStateIn(now, stored); }
     await again();
   }
+  /** `signed` is called once the note is signed or was refused, and it goes out after `may`. */
+  const postNote = async (signed = () => {}, may?: Promise<void>): Promise<ClipPartResult> => {
+    const t = noteAgain(buildClipNote(draft, owner, nowSec(), clientTag(), { file: out.file, words }), pubkey);
+    const did = await go(t.note, async () => { signed(); await may; await again(); }).catch((error: unknown): ClipPartResult => {
+      if (error instanceof ClipNotTakenError) signedAt.set(t.key, t.note.created_at);
+      return { did: 'failed', error };
+    });
+    signed();
+    // Out: a note after a removal is a new one, with a time of its own.
+    if (did.did === 'sent') signedAt.delete(t.key);
+    return did;
+  };
+  const noteGoes = parts.includes('note') && at.note === 'none';
+  let note: Promise<ClipPartResult> | null = null;
   if (parts.includes('clip') && !shared) {
     if (at.clip === 'saved') out.clip = { did: 'kept' };
     else {
       const after = read.own.get(id)?.at ?? null;
-      out.clip = await go(buildClipTemplate(draft, nextCreatedAt(nowSec(), after), clientTag())).catch((error: unknown): ClipPartResult => {
+      let mayPost = () => {};
+      out.clip = await go(buildClipTemplate(draft, nextCreatedAt(nowSec(), after), clientTag()), async () => {
+        if (noteGoes) await new Promise<void>((signed) => { note = postNote(signed, new Promise((r) => { mayPost = r; })); });
+        await again();
+      }).catch((error: unknown): ClipPartResult => {
         if (!(error instanceof ClipNotTakenError)) throw error;
         return { did: 'failed', error };
       });
+      mayPost();
     }
   }
   if (parts.includes('note')) {
     if (at.note === 'there') out.note = { did: 'kept', noFile: !read.notes.get(id)?.some((n) => noteFiles(n.tags).length) };
     else if (at.note === 'unknown') out.note = { did: 'unsure' };
-    else {
-      const t = noteAgain(buildClipNote(draft, owner, nowSec(), clientTag(), { file: out.file, words }), pubkey);
-      out.note = await go(t.note).catch((error: unknown): ClipPartResult => {
-        if (error instanceof ClipNotTakenError) signedAt.set(t.key, t.note.created_at);
-        return { did: 'failed', error };
-      });
-      // Out: a note after a removal is a new one, with a time of its own.
-      if (out.note.did === 'sent') signedAt.delete(t.key);
-    }
+    else out.note = await (note ?? postNote());
   }
   return out;
 }

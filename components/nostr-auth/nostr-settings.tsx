@@ -15,7 +15,6 @@ import { placeChosen, siteSigner, siteSwitched } from '@/lib/nostr/site-settings
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { DEVICE_ONLY, SiteSettingsHead, SWITCH_ONLY, usePlaceElsewhere, useSiteState } from './site-settings';
-import { ScissorsIcon } from '../icons';
 import { SparkBackupSwitch } from '../spark-backup-switch';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
@@ -129,21 +128,17 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 const Rows = ({ children }: { children: ReactNode }) => <div className="border-t border-bone/15">{children}</div>;
 
-// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
-// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clipvideos: <ScissorsIcon /> };
-
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
   return (
     <SwitchRow
       id={`send-${type.id}`}
       data={{ 'data-nostr-send': type.id }}
-      glyph={SEND_ICONS[type.id] ?? type.glyph}
+      glyph={type.glyph}
       label={type.label}
       on={on}
       onChange={setOn}
-      text={on ? `On: ${type.sends}` : `Off: saved on this site only.${type.ifOn ? ` ${type.ifOn}` : ''}`}
+      text={on ? `On: ${type.sends}` : 'Off: saved on this site only.'}
       visitOnly={visitOnly}
       dflt="off"
     />
