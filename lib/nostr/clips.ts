@@ -20,10 +20,11 @@ import { siteLandingUrl } from './boost-notes';
 import { BOOST_NOTE_RELAY } from './boost-relay';
 import {
   CLIP_EVENT_KIND, buildClipDelete, buildClipNote, buildClipTemplate, buildClipTombstone, clipNostrState, clipNoteFrom,
-  clipNoteState, ownClipEvents, ownClipNotes, relayRefusal,
-  type ClipEventDraft, type ClipEventTemplate, type ClipNoteDraft, type ClipNoteState, type ClipNostrState, type OwnClipEvent,
+  clipNoteWords,  clipNoteState, ownClipEvents, ownClipNotes, relayRefusal, sharedClipNotes,
+  type ClipEventDraft, type ClipEventTemplate, type ClipFile, type ClipNoteDraft, type ClipNoteState, type ClipNostrState, type OwnClipEvent,
 } from './clip-event';
 import { collectEventsDetailed } from './event-queries';
+import { textHoldsSecret } from './npub-input';
 import { deletedByKind5, newerThan, nextCreatedAt } from './playlist-event';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import { signAndPublish, type PublishedNote } from './publish';
@@ -48,7 +49,7 @@ export type ClipPart = 'clip' | 'note';
 
 /** What one press did with one of the two events. */
 export type ClipPartResult =
-  | ({ did: 'sent'; event: Event } & ClipSent)
+  | ({ did: 'sent'; event: Event; nevent: string } & ClipSent)
   /** It was there already, as it should be: nothing was signed. */
   | { did: 'kept' }
   /** Not posted: a relay did not answer, so a note could be out already. */
@@ -57,7 +58,7 @@ export type ClipPartResult =
 
 /** The site does not give this clip as this account's own, shown with its name. Nothing was sent. */
 export class ClipNotOursError extends Error {
-  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable') {
+  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable' | 'secret') {
     super(`clip not sent: ${why}`);
     this.name = 'ClipNotOursError';
   }
@@ -86,7 +87,7 @@ export function clipEventDraft(c: StoredClip): ClipEventDraft {
   };
 }
 
-function clipNoteDraft(c: StoredClip): ClipNoteDraft {
+export function clipNoteDraft(c: StoredClip): ClipNoteDraft {
   return {
     ...clipEventDraft(c),
     from: clipNoteFrom(c.snapshot.showTitle, c.snapshot.episodeTitle),
@@ -142,6 +143,16 @@ async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead>
   };
 }
 
+/** The person's own notes about a clip that somebody else made. */
+async function readShared(relays: string[], pubkey: string, url: string): Promise<{ notes: Event[]; complete: boolean }> {
+  const ask = (filter: Filter & { kinds: number[] }) =>
+    collectEventsDetailed(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds });
+  const posts = await ask({ kinds: [1], '#r': [url] });
+  const ids = posts.events.map((e) => e.id).slice(0, IDS_PER_QUERY);
+  const dels = ids.length ? await ask({ kinds: [5], '#e': ids }) : { events: [], complete: true };
+  return { notes: sharedClipNotes(posts.events, dels.events, pubkey, url), complete: posts.complete && dels.complete };
+}
+
 /** What the signed-in maker has on Nostr. Reads only: it asks no signer. */
 export async function readClipEvents(identity: NostrIdentity): Promise<ClipEventsRead> {
   if (!CLIP_EVENTS_ON) return { own: new Map(), notes: new Map(), complete: true };
@@ -159,13 +170,13 @@ async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdent
 /**
  * The SITE's copy of a clip, read after the maker's press as anyone sees it: a clip deleted,
  * or with its name hidden, in another tab or on another device since this list was read is
- * not sent. (`publicClip` gives no owner key for a hidden name.)
+ * not sent. (`publicClip` gives no owner key for a hidden name.) `pubkey` null: anybody's clip.
  */
-async function siteClip(id: string, pubkey: string): Promise<StoredClip> {
+async function siteClip(id: string, pubkey: string | null): Promise<StoredClip> {
   const stored = await fetchClip(id);
   if (stored === 'gone') throw new ClipNotOursError('gone');
   if (!stored) throw new ClipNotOursError('unreadable');
-  if (stored.ownerPubkey !== pubkey) throw new ClipNotOursError('hidden');
+  if (pubkey !== null && stored.ownerPubkey !== pubkey) throw new ClipNotOursError('hidden');
   return stored;
 }
 
@@ -174,6 +185,37 @@ export interface ClipSendResult {
   /** Undefined: this press was not about that event. */
   clip?: ClipPartResult;
   note?: ClipPartResult;
+  /** With a note that went out: the video in it, or why it is only a link. */
+  file?: ClipFile;
+  linkOnly?: string;
+}
+
+/**
+ * Makes the clip's video and puts it on the person's upload server, or says in one word why the
+ * note is a link only (`lib/clip-video/clip-file.ts`). A throw means that NOTHING goes out: STOP,
+ * or a signer that did not sign the upload.
+ */
+export type Attach = (stored: StoredClip) => Promise<{ file: ClipFile } | { linkOnly: string }>;
+
+export interface ClipSendOptions {
+  fresh?: boolean;
+  wait?: () => AbortSignal;
+  /** Not given: the note is a link, and nothing is said about a video. */
+  attach?: Attach;
+  /** The person's own words in place of the clip's names. */
+  words?: string;
+  /** Somebody else's clip: one note, and no saved clip. */
+  shared?: boolean;
+}
+
+/** The time of a note that was signed and that no relay took. The same words then make the same
+ *  event, so a relay that took it without an answer gets no second post. */
+const signedAt = new Map<string, number>();
+function noteAgain(t: ClipEventTemplate, pubkey: string): { note: ClipEventTemplate; key: string } {
+  const key = JSON.stringify([pubkey, t.tags, t.content]);
+  const at = signedAt.get(key) ?? t.created_at;
+  signedAt.set(key, at);
+  return { note: { ...t, created_at: at }, key };
 }
 
 /**
@@ -189,28 +231,43 @@ export interface ClipSendResult {
  * The saved clip goes first. When no relay takes it the note still goes out, because many
  * relays take a kind 1 and refuse a kind they do not know; when the SIGNER does not sign it,
  * nothing more is asked of the signer.
+ *
+ * THE VIDEO COMES BEFORE BOTH, and only when a note will go out: a STOP while it is made or
+ * uploaded then leaves nothing on Nostr.
  */
 export async function sendClip(id: string, identity: NostrIdentity, parts: readonly ClipPart[],
-  { fresh = false, wait }: { fresh?: boolean; wait?: () => AbortSignal } = {}): Promise<ClipSendResult> {
+  { fresh = false, wait, attach, words, shared = false }: ClipSendOptions = {}): Promise<ClipSendResult> {
   if (!CLIP_EVENTS_ON) throw new ClipNotOursError('unreadable');
   const { pubkey } = identity;
-  const [stored, relays] = await Promise.all([siteClip(id, pubkey), clipRelays(identity)]);
-  const read: ClipEventsRead = fresh ? { own: new Map(), notes: new Map(), complete: true } : await readOn(relays, pubkey);
+  const owner = shared ? null : pubkey;
+  const [stored, relays] = await Promise.all([siteClip(id, owner), clipRelays(identity)]);
   const draft = clipNoteDraft(stored);
+  const none: ClipEventsRead = { own: new Map(), notes: new Map(), complete: true };
+  let read = none;
+  if (shared) {
+    const { notes, complete } = await readShared(relays, pubkey, draft.url);
+    read = { own: new Map(), notes: new Map([[id, notes]]), complete };
+  } else if (!fresh) read = await readOn(relays, pubkey);
   const at = clipStateIn(read, stored);
   // Asked again after each signature: a signer can wait minutes, and "Hide name" or DELETE in
   // another tab in that time must still stop the send. A changed clip is not sent either: the
   // signed event would say what the site no longer says.
   const again = async () => {
-    const was = clipEventDraft(await siteClip(id, pubkey));
+    const was = clipEventDraft(await siteClip(id, owner));
     if (was.title !== draft.title || was.startSec !== draft.startSec || was.endSec !== draft.endSec) throw new ClipNotOursError('changed');
   };
   const go = async (t: ClipEventTemplate): Promise<ClipPartResult> => {
     const n = await send(t, relays, identity, wait?.(), again);
-    return { did: 'sent', event: n.event, accepted: n.acceptedRelays.length, refused: n.refused };
+    return { did: 'sent', event: n.event, nevent: n.nevent, accepted: n.acceptedRelays.length, refused: n.refused };
   };
   const out: ClipSendResult = { stored };
-  if (parts.includes('clip')) {
+  // The names come from a feed and from the clip's maker, and `words` from a box to type in.
+  if (textHoldsSecret(words ?? clipNoteWords(draft))) throw new ClipNotOursError('secret');
+  if (parts.includes('note') && at.note === 'none' && attach) {
+    Object.assign(out, await attach(stored));
+    await again(); // that took a minute or more
+  }
+  if (parts.includes('clip') && !shared) {
     if (at.clip === 'saved') out.clip = { did: 'kept' };
     else {
       const after = read.own.get(id)?.at ?? null;
@@ -222,7 +279,12 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
   }
   if (parts.includes('note')) {
     if (at.note !== 'none') out.note = { did: at.note === 'there' ? 'kept' : 'unsure' };
-    else out.note = await go(buildClipNote(draft, pubkey, nowSec(), clientTag())).catch((error: unknown): ClipPartResult => ({ did: 'failed', error }));
+    else {
+      const t = noteAgain(buildClipNote(draft, owner, nowSec(), clientTag(), { file: out.file, words }), pubkey);
+      out.note = await go(t.note).catch((error: unknown): ClipPartResult => ({ did: 'failed', error }));
+      // Out: a note after a removal is a new one, with a time of its own.
+      if (out.note.did === 'sent') signedAt.delete(t.key);
+    }
   }
   return out;
 }

@@ -1,23 +1,20 @@
-// Puts a made clip on the person's Blossom server and posts it as a Nostr note. Browser-only.
+// Puts a made clip on the person's Blossom server. Browser-only. The note is `sendClip`'s
+// (lib/nostr/clips.ts).
 //
 // THE FILE GOES FROM THE DEVICE TO THE BLOSSOM SERVER. It never touches our server: that is
 // the cost rule of this whole folder (./make.ts).
 //
-// Two signatures, both only after a press: the upload permission (kind 24242, for the server,
-// on no relay) and the note (kind 1). The signer may be a person with a second app, so each
-// waits up to 2 minutes. docs/nostr.md, "What this app signs, and who asked".
+// One signature, only after a press: the upload permission (kind 24242, for the server, on no
+// relay). The signer may be a person with a second app, so it waits up to 2 minutes. docs/nostr.md,
+// "What this app signs, and who asked".
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { base64Utf8, fetchBlossomServers, serves } from '@/lib/community/blossom';
 import { artUploadServers } from '@/lib/community/rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
-import { clipRelays } from '@/lib/nostr/clips';
-import { assertPublished, signAndPublish, unlessStopped, WrongSignerError, type PublishedNote } from '@/lib/nostr/publish';
-import { sanitizeRelays } from '@/lib/nostr/relays';
+import { unlessStopped, WrongSignerError } from '@/lib/nostr/publish';
 import { activeNostr } from '@/lib/nostr/signer';
-import { textHoldsSecret } from '@/lib/nostr/npub-input';
-import type { buildVideoNote } from './note';
 
 const SIGN_WAIT_MS = 120_000;
 /** Long enough for a 2-minute clip on a slow phone line, and for a second server after it. */
@@ -30,7 +27,7 @@ const HASH_PART = 4 * 1024 * 1024;
 /** Only the status of an answer is read, so a server cannot fill the memory with its body. */
 const ANSWER_MAX = 64 * 1024;
 
-export type PostProblem = 'no-signer' | 'refused' | 'too-big' | 'network' | 'not-served' | 'secret' | 'cancelled';
+export type PostProblem = 'no-signer' | 'refused' | 'too-big' | 'network' | 'not-served' | 'cancelled';
 export class PostError extends Error {
   constructor(public readonly problem: PostProblem, detail = '') {
     super(detail ? `${problem}: ${detail}` : problem);
@@ -110,19 +107,4 @@ Promise<{ url: string; sha256: string; server: string }> {
     }
   }
   throw last;
-}
-
-/**
- * Signs the note and sends it to the person's own relays. Throws when no relay took it. `signal`
- * stops it until the first relay: a signature that comes after it goes nowhere.
- */
-export async function postVideoNote(template: ReturnType<typeof buildVideoNote>, identity: NostrIdentity, signal: AbortSignal, onSigned?: () => void): Promise<PublishedNote> {
-  // The panel says it in time; this is for a caller that forgets.
-  if (textHoldsSecret(template.content)) throw new PostError('secret');
-  const relays = sanitizeRelays(await clipRelays(identity));
-  const go = () => { if (signal.aborted) throw new PostError('cancelled'); };
-  go();
-  return assertPublished(await signAndPublish(template, relays, {
-    owner: identity.pubkey, onSigned, signal: AbortSignal.timeout(SIGN_WAIT_MS), beforePublish: async () => go(),
-  }), 'clip video');
 }

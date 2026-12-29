@@ -25,7 +25,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
-import { CLIP_POST_HINT, ClipNostrLine } from './clip-nostr-line';
+import { ClipNostrLine, clipPostHint } from './clip-nostr-line';
 import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
@@ -116,7 +116,7 @@ export function ClipSheet({
   // checked it stays checked for every next clip of this account until it is unchecked. The
   // switch "Clips" on "Nostr settings" is the same value (`useNostrSend`, lib/nostr-send.ts).
   const npub = identity?.npub ?? null;
-  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clipposts', npub);
+  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clipvideos', npub);
   const nostr = useClipNostr();
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -168,6 +168,17 @@ export function ClipSheet({
 
   const close = async () => {
     if (saving) return;
+    // The video is made and uploaded by this sheet, so the post ends with it.
+    if (nostr.step) {
+      if (await confirm({
+        title: 'Stop the post to Nostr?',
+        body: 'The clip is saved. Its video is not ready yet, so nothing is posted if you close this now. You can post it later on My clips.',
+        confirmLabel: 'Stop and close',
+        cancelLabel: 'Keep it going',
+        danger: true,
+      })) onClose();
+      return;
+    }
     if (dirty && !(await confirm({
       title: 'Discard this clip?',
       body: 'The start, the end and the title you set are not saved.',
@@ -249,7 +260,7 @@ export function ClipSheet({
       setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip, lostVideo: out.clip.snapshot.video ? null : d.video ? 'address' : hadPicture && !picture ? 'stopped' : null });
       announceClipsChanged();
       // The clip is saved whatever Nostr answers: the saved view says what the relays did.
-      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id, undefined, true);
+      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id, { fresh: true });
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -323,7 +334,7 @@ export function ClipSheet({
             )}
             {/* A clip made a moment ago is on no relay, so nothing is read first. */}
             {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
-              <ClipNostrLine id={saved.id} title={saved.clip.title} justSaved
+              <ClipNostrLine id={saved.id} title={saved.clip.title} clip={saved.clip} justSaved
                 state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
             )}
           </SavedView>
@@ -400,11 +411,11 @@ export function ClipSheet({
                       </label>
                     )}
                   </div>
-                  {/* Shown while the box is off too: it says what a yes is for. Two lines at 375 px,
+                  {/* Shown while the box is off too: it says what a yes is for. Three lines at 375 px,
                       where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
                   {CLIP_EVENTS_ON && npub && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : CLIP_POST_HINT}
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : clipPostHint(length, !!videoFile)}
                       {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
                     </p>
                   )}

@@ -21,7 +21,7 @@ import { announcedBoost } from '@/lib/nostr/boost-echo';
 import { threadRootId } from '@/lib/nostr/thread-tags';
 import { offersZap } from '@/lib/nostr/zap-request';
 import { ZapDialog } from './zap-dialog';
-import { clipNoteText, clipOfNote } from '@/lib/nostr/clip-event';
+import { clipNoteText, clipOfNote, noteFiles } from '@/lib/nostr/clip-event';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { clipRangeLabel } from '@/lib/community/clip-rules';
 import { ClipNoteCard } from './clips/clip-note-card';
@@ -285,7 +285,7 @@ function NoteCardImpl({
   const clipTag = CLIP_EVENTS_ON && !note.isBoost ? clipOfNote(note.rawEvent) : null;
   const shownShow = ofShow === undefined ? (depth ? null : podcast?.podcastGuid) : ofShow;
   const clip = clipTag && shownShow?.toLowerCase() === clipTag.feedGuid ? clipTag : null;
-  const clipText = clip ? clipNoteText(withoutLinks, clipRangeLabel(clip.startSec, clip.endSec)) : null;
+  const clipText = clip ? clipNoteText(withoutLinks, clipRangeLabel(clip.startSec, clip.endSec), noteFiles(note.rawEvent?.tags)) : null;
   const contentBody = clipText ? clipText.rest : ourNote ? withoutSiteDomainLine(withoutLinks, OUR_DOMAINS) : withoutLinks;
   /**
    * The boost banner goes when the card is showing, and ONLY then.

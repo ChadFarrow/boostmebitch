@@ -1,0 +1,122 @@
+// A clip as a video file: made on this device, then put on the person's upload server for the
+// note (Chad, 2026-12-29: the clip "embedded", and the link). Browser-only. The video library is
+// behind an `import()`, so a page that only offers it stays small.
+
+import { artCandidates } from '@/lib/util';
+import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
+import { clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
+import type { NostrIdentity } from '@/lib/nostr/auth';
+import type { ClipFile } from '@/lib/nostr/clip-event';
+import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
+import { MAKE_MAX_SEC, type LookId, type Picture } from './looks';
+import type { MadeClip, MakeProblem } from './make';
+import type { PostProblem } from './post';
+
+/** STOP: an error with the `problem` that both halves use for it. */
+export const stopped = (): Error & { problem: 'cancelled' } => Object.assign(new Error('cancelled'), { problem: 'cancelled' as const });
+
+/** STOP answers at once, also while the library, a font or the cover still loads. */
+function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(stopped());
+    if (signal.aborted) { stop(); return; }
+    signal.addEventListener('abort', stop, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+/** `var(--font-display)` as the family names a canvas can use, loaded. */
+async function canvasFont(name: string): Promise<string> {
+  const family = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'sans-serif';
+  await Promise.all([500, 700].map((w) => document.fonts.load(`${w} 40px ${family}`))).catch(() => {});
+  return family;
+}
+
+/**
+ * The cover, from the first address that loads: the small copies that the page shows already, then
+ * the podcast host's own. With none of them a plain dark square, because the clip is the sound.
+ */
+async function loadCover(clip: StoredClip): Promise<Picture> {
+  for (const src of artCandidates(clip.snapshot.episodeArt, clip.snapshot.showArt, 640, { smallFirst: true })) {
+    const img = new Image();
+    // Without this the canvas is tainted, and no frame can be read back from it.
+    img.crossOrigin = 'anonymous';
+    img.src = src;
+    const loaded = await img.decode().then(() => img.naturalWidth > 0, () => false);
+    if (loaded) return { image: img, w: img.naturalWidth, h: img.naturalHeight };
+  }
+  const plain = document.createElement('canvas');
+  plain.width = plain.height = 64;
+  const ctx = plain.getContext('2d')!;
+  ctx.fillStyle = '#2a2430';
+  ctx.fillRect(0, 0, 64, 64);
+  return { image: plain, w: 64, h: 64 };
+}
+
+/** The names that are drawn into the picture. */
+export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: StoredClip): { title: string; show: string } {
+  return { title: clipTitleShows(title) ? title : episodeTitle, show: [showTitle, episodeTitle].filter(Boolean).join(' · ') };
+}
+
+/** `url` is the file that the clip's times belong to, as the page plays it. */
+export async function makeClipFile(clip: StoredClip, url: string, look: LookId, onProgress: (part: number) => void, signal: AbortSignal): Promise<MadeClip> {
+  const [{ makeClipVideo }, displayFont, monoFont, cover] = await orStop(Promise.all([
+    import('./make'), canvasFont('--font-display'), canvasFont('--font-mono'), look === 'sound' ? loadCover(clip) : undefined,
+  ]), signal);
+  return makeClipVideo({
+    url, startSec: clip.startSec, endSec: clip.endSec, look, cover, signal,
+    words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont, monoFont },
+    onProgress: (p) => { if (!signal.aborted) onProgress(p); },
+  });
+}
+
+/** Why a note is a link with no video. `missing`: the index does not have the episode now. */
+export type LinkOnly = 'long' | 'missing' | 'other' | Exclude<MakeProblem | PostProblem, 'cancelled' | 'no-signer' | 'secret'>;
+
+export interface FileStep { at: 'make' | 'sign-upload' | 'upload'; part: number }
+
+/** Files that are on a server already, so that a second press after a refused note sends nothing again. */
+const onServer = new Map<string, ClipFile>();
+
+/**
+ * The file for a clip's note, or why the note is a link only. IT THROWS where nothing may go out:
+ * STOP, no signer, and a signer that did not sign the upload. That last one is the person's no,
+ * so it is never turned into a post that they did not see coming.
+ *
+ * A clip over the limit gets no file: a note is for good, and half a clip in it would be too.
+ */
+export async function clipFileForNote(clip: StoredClip, identity: NostrIdentity,
+  { made, signal, onStep }: { made?: { file: MadeClip; look: LookId }; signal: AbortSignal; onStep: (s: FileStep) => void }):
+Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
+  const seconds = Math.round((clip.endSec - clip.startSec) * 100) / 100;
+  if (seconds > MAKE_MAX_SEC) return { linkOnly: 'long' };
+  const { video } = clip.snapshot;
+  const look = made?.look ?? (video ? 'original' : 'sound');
+  const key = JSON.stringify([identity.pubkey, clip.id, look, clip.startSec, clip.endSec, clipFileWords(clip)]);
+  const known = onServer.get(key);
+  if (known) return { file: known };
+  let at = 'make' as FileStep['at'];
+  const step = (s: FileStep) => { at = s.at; onStep(s); };
+  try {
+    step({ at: 'make', part: 0 });
+    let file = made?.file;
+    if (!file) {
+      // The file that ▶ plays: a sound clip and a `main` one follow the episode to a new address.
+      const url = video?.file === 'alternate' ? video.url
+        : (await orStop(resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid), signal))?.enclosureUrl;
+      if (!url) return { linkOnly: 'missing' };
+      file = await makeClipFile(clip, url, look, (part) => step({ at: 'make', part }), signal);
+    }
+    const { uploadVideo } = await orStop(import('./post'), signal);
+    const up = await uploadVideo(file.blob, identity, () => step({ at: 'sign-upload', part: 0 }), (part) => step({ at: 'upload', part }), signal);
+    const out: ClipFile = { url: up.url, sha256: up.sha256, size: file.blob.size, width: file.width, height: file.height, seconds };
+    onServer.set(key, out);
+    return { file: out };
+  } catch (e) {
+    const problem = (e as { problem?: MakeProblem | PostProblem }).problem;
+    if (signal.aborted || problem === 'cancelled') throw stopped();
+    if (at === 'sign-upload' || problem === 'no-signer' || problem === 'secret') throw e;
+    console.warn('[clip-video] no file for the note', e);
+    return { linkOnly: problem ?? 'other' };
+  }
+}

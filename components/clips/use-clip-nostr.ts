@@ -4,8 +4,11 @@ import type { Event } from 'nostr-tools';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { fetchClip } from '@/lib/community/clip-client';
 import { CLIP_ID_RE, type StoredClip } from '@/lib/community/clip-rules';
-import type { ClipEventsRead, ClipPart, ClipPartResult, ClipSendResult } from '@/lib/nostr/clips';
-import { clipNoteText, type ClipNoteState, type ClipNostrState } from '@/lib/nostr/clip-event';
+import type { Attach, ClipEventsRead, ClipPart, ClipPartResult, ClipSendResult } from '@/lib/nostr/clips';
+import { clipNoteText, noteFiles, type ClipNoteState, type ClipNostrState } from '@/lib/nostr/clip-event';
+import type { FileStep, LinkOnly } from '@/lib/clip-video/clip-file';
+import { MAKE_MAX_SEC, type LookId } from '@/lib/clip-video/looks';
+import type { MadeClip } from '@/lib/clip-video/make';
 import { useApp } from '@/lib/store';
 
 /** How long a press waits for a signer that never answers (an extension that went away hangs). */
@@ -33,6 +36,25 @@ export interface ClipNostrResult {
   ok: boolean;
   line: string;
   refused: string[];
+  /** Nothing went out, and a post of the link alone is the person's to choose. */
+  offerLink?: boolean;
+  /** The note that this press posted, and the video in it. */
+  nevent?: string;
+  fileUrl?: string;
+}
+
+export interface ClipSendPress {
+  /** Both by default, and only what is missing is sent. */
+  parts?: readonly ClipPart[];
+  /** The clip was saved by the same press, so no relay can have anything of it. */
+  fresh?: boolean;
+  /** The person asked for the link alone: no video is made. */
+  link?: boolean;
+  /** The video that the person made on the clip page, so that it is not made twice. */
+  made?: { file: MadeClip; look: LookId };
+  words?: string;
+  /** Somebody else's clip. */
+  shared?: boolean;
 }
 
 export interface ClipNostr {
@@ -41,6 +63,10 @@ export interface ClipNostr {
   /** A read is on its way. */
   checking: boolean;
   busy: { id: string; op: 'send' | 'remove' } | null;
+  /** What this device does for the send on its way, or null once the post itself is on its way. */
+  step: FileStep | null;
+  /** Ends that work: nothing goes out. */
+  stop: () => void;
   results: Record<string, ClipNostrResult | undefined>;
   /** Clips deleted on this site that Nostr still has, with the title the event carries. */
   left: { id: string; title: string }[];
@@ -50,15 +76,33 @@ export interface ClipNostr {
   check: () => Promise<void>;
   /** The maker's own press for a new read: what the last presses said is over. */
   checkAgain: () => void;
-  /** One press. `parts`: both by default, and only what is missing is sent. `fresh`: the clip
-   *  was saved by the same press, so no relay can have anything of it. */
-  send: (id: string, parts?: readonly ClipPart[], fresh?: boolean) => Promise<void>;
+  /** One press. */
+  send: (id: string, press?: ClipSendPress) => Promise<void>;
   /** `afterDelete`: the clip was just deleted or hidden here, so "nothing found" is said only when a relay did not answer. */
   remove: (id: string, afterDelete?: boolean) => Promise<void>;
 }
 
+/** Why the post is a link with no video, after "It is a link with no video:". */
+const LINK_ONLY: Record<LinkOnly, string> = {
+  long: `a video can be ${MAKE_MAX_SEC / 60} minutes long at most.`,
+  missing: 'the episode was not found.',
+  host: 'the podcast host did not send the file. Some hosts do not let a browser read their files.',
+  'no-codecs': 'this browser cannot make videos.',
+  'no-h264': 'this device cannot make a video of this size.',
+  'no-video': 'the file has no picture.',
+  'no-sound': 'the file has no sound.',
+  'past-end': 'the episode ends before this clip.',
+  format: 'this kind of file cannot be made into a video.',
+  refused: 'the upload server refused it.',
+  'too-big': 'it is too big for the upload server.',
+  network: 'the upload did not work.',
+  'not-served': 'the upload server took it but does not show it.',
+  other: 'it could not be made.',
+};
+
 function why(e: unknown): string {
   const name = e instanceof Error ? e.name : '';
+  if ((e as { problem?: string } | null)?.problem === 'no-signer') return 'No signer is connected.';
   if (e instanceof Error && /No Nostr signer/.test(e.message)) return 'No signer is connected.';
   if (name === 'SignStoppedError') return 'Your signer did not answer.';
   if (name === 'WrongSignerError') return 'Your signer answered with another account.';
@@ -67,6 +111,7 @@ function why(e: unknown): string {
     const w = (e as { why?: string }).why;
     if (w === 'gone') return 'This clip was deleted.';
     if (w === 'hidden') return 'Your name is hidden on this clip.';
+    if (w === 'secret') return 'The words hold a secret key or a wallet connection.';
     if (w === 'changed') return 'The clip changed while your signer was open. Send it again.';
     return 'The clip could not be read. Try again.';
   }
@@ -87,8 +132,16 @@ function refusedLines(clip: ClipPartResult | undefined, note: ClipPartResult | u
   ];
 }
 
-/** What a send did, in plain words: both, one of the two and why, or neither. */
-function sentLine({ clip, note }: ClipSendResult): ClipNostrResult {
+/** What a send did, in plain words, with the video or why there is none. */
+function sentLine(r: ClipSendResult): ClipNostrResult {
+  const out = partsLine(r);
+  if (r.note?.did !== 'sent') return out;
+  const about = r.file ? ' The video is in it.' : r.linkOnly ? ` It is a link with no video: ${LINK_ONLY[r.linkOnly as LinkOnly] ?? LINK_ONLY.other}` : '';
+  return { ...out, line: out.line + about, nevent: r.note.nevent, fileUrl: r.file?.url };
+}
+
+/** Both events, one of the two and why, or neither. */
+function partsLine({ clip, note }: ClipSendResult): ClipNostrResult {
   const refused = refusedLines(clip, note);
   const unsure = note?.did === 'unsure';
   const out = (p: ClipPartResult | undefined) => p?.did === 'sent' || p?.did === 'kept';
@@ -124,6 +177,13 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const [read, setRead] = useState<ClipEventsRead | null>(null);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState<ClipNostr['busy']>(null);
+  const [step, setStep] = useState<FileStep | null>(null);
+  /** The work on a video, for STOP. It ends with the page: what nobody sees, nobody can stop. */
+  const job = useRef<AbortController | null>(null);
+  const offPage = useRef(false);
+  /** The press failed while the video was made or uploaded, so nothing of it went out. */
+  const wasInVideo = useRef(false);
+  useEffect(() => { offPage.current = false; return () => { offPage.current = true; job.current?.abort(); }; }, []);
   const [results, setResults] = useState<ClipNostr['results']>({});
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   // Each step checks that the account is still the one that asked. The STORE says it, never
@@ -136,7 +196,8 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const pubkey = identity?.pubkey ?? null;
   useEffect(() => {
     asked.current = new Set();
-    setRead(null); setBusy(null); setResults({}); setGone(new Set()); setChecking(false);
+    job.current?.abort();
+    setRead(null); setBusy(null); setStep(null); setResults({}); setGone(new Set()); setChecking(false);
   }, [pubkey]);
 
   const check = useCallback(async () => {
@@ -188,7 +249,10 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
     try {
       out = await act();
     } catch (e) {
-      out = { ok: false, line: `${failed} ${why(e)}`, refused: refusedOf(e) };
+      const inVideo = wasInVideo.current;
+      out = (e as { problem?: string } | null)?.problem === 'cancelled'
+        ? { ok: false, line: 'Stopped. Nothing was posted.', refused: [], offerLink: true }
+        : { ok: false, line: `${failed} ${inVideo ? why(e).replace('did not sign.', 'did not sign the upload.') : why(e)}`, refused: refusedOf(e), offerLink: inVideo };
       // A removal is two events: the first may be out, so the state is read again.
       if (op === 'remove') void check();
     }
@@ -199,9 +263,27 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
 
   const signWait = () => AbortSignal.timeout(SIGN_WAIT_MS);
 
-  const send = (id: string, parts: readonly ClipPart[] = BOTH, fresh = false) => run(id, 'send', async () => {
+  /** The clip's video for its note. Nothing is posted when it throws. */
+  const attach = (made: ClipSendPress['made']): Attach => async (stored) => {
+    const control = new AbortController();
+    if (offPage.current || !same()) control.abort();
+    job.current = control;
+    wasInVideo.current = true;
+    try {
+      const { clipFileForNote } = await import('@/lib/clip-video/clip-file');
+      const got = await clipFileForNote(stored, identity!, { made, signal: control.signal, onStep: (s) => { if (!control.signal.aborted) setStep(s); } });
+      wasInVideo.current = false;
+      return got;
+    } finally {
+      job.current = null;
+      setStep(null);
+    }
+  };
+
+  const send = (id: string, { parts = BOTH, fresh = false, link = false, made, words, shared = false }: ClipSendPress = {}) => run(id, 'send', async () => {
+    wasInVideo.current = false;
     const m = await import('@/lib/nostr/clips');
-    const r = await m.sendClip(id, identity!, parts, { fresh, wait: signWait });
+    const r = await m.sendClip(id, identity!, parts, { fresh, wait: signWait, words, shared, attach: link ? undefined : attach(made) });
     if (same()) {
       patch(id, {
         ...(r.clip?.did === 'sent' ? { clip: { event: r.clip.event, at: r.clip.event.created_at } } : {}),
@@ -250,7 +332,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const left = [...gone].flatMap((id) => {
     if (!isOut(id)) return [];
     const title = read?.own.get(id)?.event?.tags.find((t) => t[0] === 'title')?.[1]
-      || clipNoteText(read?.notes.get(id)?.[0]?.content ?? '', '').title;
+      || clipNoteText(read?.notes.get(id)?.[0]?.content ?? '', '', noteFiles(read?.notes.get(id)?.[0]?.tags)).title;
     return [{ id, title: title || 'A clip with no title' }];
   });
 
@@ -259,5 +341,5 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   useEffect(() => { if (read && !m) void import('@/lib/nostr/clips').then((x) => setM(() => x)); }, [read, m]);
   const stateOf = (c: StoredClip): ClipStanding => (read && m ? m.clipStateIn(read, c) : CHECKING);
 
-  return { read, checking, busy, results, left, stateOf, isOut, check, checkAgain, send, remove };
+  return { read, checking, busy, step, stop: () => job.current?.abort(), results, left, stateOf, isOut, check, checkAgain, send, remove };
 }

@@ -6,13 +6,30 @@
 // Shorts put their own controls.
 
 /** The most a video may be (Chad, 2026-12-29: "minute or 2 minute clips"): the whole file is in
- *  the memory of the device until it is saved. A longer clip gives its first two minutes. */
+ *  the memory of the device until it is saved. A longer clip gives its first two minutes to save, and
+ *  goes to Nostr as a link only. */
 export const MAKE_MAX_SEC = 120;
 
 /** The long side of a file. People look at a clip on a phone (Chad, 2026-12-29: "we don't need these
  *  to be super high res"), and the file goes up from one. */
 export const FILE_MAX = 1280;
 export const FILE_SCALE = FILE_MAX / 1920;
+
+/**
+ * Fixed bit rates, so that the size of a file follows from its length and a person's data and the
+ * upload servers are spared (Chad, 2026-12-29: "make sure these are compressed"). Bits for each
+ * pixel in a second: 1.2 Mbit/s at 720 x 1280, half that at 720 x 720. A cover with a waveform
+ * hardly moves. Two minutes are 19 MB at most, measured (docs/ui.md).
+ */
+export const PICTURE_BITS = 1.3;
+export const COVER_BITS = 0.4;
+export const SOUND_BITRATE = 96_000;
+
+/** About how many MB a clip's file is, to say before a press. At most, for a picture smaller than a file may be. */
+export function clipFileMb(seconds: number, video: boolean): number {
+  const bits = FILE_MAX * 720 * (video ? PICTURE_BITS : COVER_BITS) + SOUND_BITRATE;
+  return Math.max(1, Math.round((seconds * bits) / 8e6));
+}
 
 export type LookId = 'original' | 'vertical' | 'square' | 'sound';
 

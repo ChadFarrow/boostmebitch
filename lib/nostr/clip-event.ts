@@ -245,6 +245,14 @@ export interface ClipNoteDraft extends ClipEventDraft {
   episodeUrl: string;
 }
 
+/** A clip as a video file on the maker's upload server. */
+export interface ClipFile { url: string; sha256: string; size: number; width: number; height: number; seconds: number }
+
+/** The words of the note, before its links. A person may write others (`words`). */
+export function clipNoteWords(c: Pick<ClipNoteDraft, 'title' | 'from' | 'range'>): string {
+  return `${oneLine(c.title)}\n\n${c.from}\n${c.range}`;
+}
+
 const hinted = (id: string, url: string): string[] => (url && url.length <= HINT_MAX ? ['i', id, url] : ['i', id]);
 
 /**
@@ -252,10 +260,18 @@ const hinted = (id: string, url: string): string[] => (url && url.length <= HINT
  * is a quote (NIP-18), so no client takes the note for a reply to something, and one query
  * (`#k` 35333, kind 1) finds every clip note of a maker again. The times are the clip's own,
  * also when it is shorter than the 3 s that Hopp plays: Hopp then shows a comment, so the text
- * alone must be complete: the title, the times, and the link ALONE on the last line (Hopp
+ * alone must be complete: the title, the times, and the link ALONE on a line (Hopp
  * takes such a line off where it plays the clip itself).
+ *
+ * ONE NOTE HOLDS THE LINK AND THE FILE (Chad, 2026-12-29: "maybe both"). The MP4's own address is
+ * alone on the last line, because that is what a client plays in the timeline; `imeta` (NIP-92)
+ * only describes it. With no file the note is the link alone.
+ *
+ * `maker`: the key of the person who posts, when the clip is their own. Null for somebody else's
+ * clip: a `q` would name a saved clip that may not be there. Their note is found by its `r`.
  */
-export function buildClipNote(c: ClipNoteDraft, pubkey: string, createdAt: number, client: string[]): ClipEventTemplate {
+export function buildClipNote(c: ClipNoteDraft, maker: string | null, createdAt: number, client: string[],
+  { file, words }: { file?: ClipFile | null; words?: string } = {}): ClipEventTemplate {
   const length = (Math.round(c.endSec * 100) - Math.round(c.startSec * 100)) / 100;
   return {
     kind: NOTE_KIND,
@@ -264,11 +280,12 @@ export function buildClipNote(c: ClipNoteDraft, pubkey: string, createdAt: numbe
       hinted(`${FEED_PREFIX}${c.feedGuid.toLowerCase()}`, c.showUrl), ['k', 'podcast:guid'],
       hinted(`${ITEM_PREFIX}${c.itemGuid}`, c.episodeUrl), ['k', 'podcast:item:guid'],
       ['clip', clipSeconds(c.startSec), clipSeconds(length)],
-      ['q', clipAddress(pubkey, c.id)], ['k', String(CLIP_EVENT_KIND)],
+      ...(maker ? [['q', clipAddress(maker, c.id)], ['k', String(CLIP_EVENT_KIND)]] : []),
       ['r', c.url],
+      ...(file ? [['imeta', `url ${file.url}`, 'm video/mp4', `x ${file.sha256}`, `size ${file.size}`, `dim ${file.width}x${file.height}`, `duration ${file.seconds}`]] : []),
       client,
     ],
-    content: `${oneLine(c.title)}\n\n${c.from}\n${c.range}\n${c.url}`,
+    content: `${(words ?? clipNoteWords(c)).trim()}\n${c.url}${file ? `\n\n${file.url}` : ''}`.trim(),
   };
 }
 
@@ -327,9 +344,12 @@ export function clipOfNote(ev: { kind: number; tags: string[][] } | null | undef
  * address that stands ALONE on the last line, where this app and Hopp both put the clip's page:
  * the card names its host in place of the raw address (Hopp's has some 200 characters). One with
  * a user name in it stays in the text, because `https://known.example@evil.example` is a trick.
+ * `files`: the addresses that the note's own `imeta` tags describe (`noteFiles`). One alone on the
+ * last line is the clip as a file: the card plays the clip itself, so that line goes.
  */
-export function clipNoteText(body: string, range: string): { title: string; rest: string; link: string } {
-  const lines = body.split(/\r?\n/);
+export function clipNoteText(body: string, range: string, files: readonly string[] = []): { title: string; rest: string; link: string } {
+  const lines = body.trimEnd().split(/\r?\n/);
+  if (files.includes(lines[lines.length - 1].trim())) lines.pop();
   const at = lines.findIndex((l) => l.trim());
   let title = '';
   if (at >= 0) {
@@ -342,6 +362,12 @@ export function clipNoteText(body: string, range: string): { title: string; rest
   const text = lines.filter((l) => l.trim() !== range).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   const link = pageLink(text.slice(text.lastIndexOf('\n') + 1).trim());
   return { title, rest: link ? text.slice(0, text.lastIndexOf('\n') + 1).trim() : text, link };
+}
+
+/** The addresses that a note's `imeta` tags describe. */
+export function noteFiles(tags: readonly string[][] | undefined): string[] {
+  return (tags ?? []).filter((t) => t[0] === 'imeta').flatMap((t) => t.slice(1))
+    .filter((v) => typeof v === 'string' && v.startsWith('url ')).map((v) => v.slice(4).trim());
 }
 
 /** `line` when it is one https address and nothing else, else ''. */
@@ -374,6 +400,20 @@ export function ownClipNotes<E extends ClipEventShape>(
     if (d) out.set(d, [...(out.get(d) ?? []), e]);
   }
   return out;
+}
+
+/** The notes of one person about somebody else's clip, oldest first: a `clip` tag, and the clip's
+ *  page in an `r` tag. */
+export function sharedClipNotes<E extends ClipEventShape>(
+  events: E[],
+  kind5s: { kind: number; pubkey: string; tags: string[][] }[],
+  pubkey: string,
+  url: string,
+): E[] {
+  const gone = new Set(kind5s.filter((k) => k.kind === 5 && k.pubkey === pubkey).flatMap((k) => values(k.tags, 'e')));
+  return events
+    .filter((e) => e.kind === NOTE_KIND && e.pubkey === pubkey && !gone.has(e.id) && values(e.tags, 'clip').length > 0 && values(e.tags, 'r').includes(url))
+    .sort((a, b) => a.created_at - b.created_at);
 }
 
 /** Whether the note of one clip is out. `unknown`: not found, and a relay did not answer, so a

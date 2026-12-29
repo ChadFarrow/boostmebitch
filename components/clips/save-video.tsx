@@ -1,15 +1,15 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
-import { artCandidates, getErrorMessage } from '@/lib/util';
-import { LOOKS, MAKE_MAX_SEC, type LookId, type Picture } from '@/lib/clip-video/looks';
+import { getErrorMessage } from '@/lib/util';
+import { clipFileWords, makeClipFile } from '@/lib/clip-video/clip-file';
+import { LOOKS, MAKE_MAX_SEC, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
-import { clipTimeLabel, clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
-import { clipNoteFrom } from '@/lib/nostr/clip-event';
+import { clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { fmtBytes } from '@/lib/format';
 import { PostVideo } from './post-video';
+import { useClipNostr } from './use-clip-nostr';
 import { useStepFocus } from './use-step-focus';
 
 // SAVE VIDEO on the clip page: the clip as an MP4 that this device makes by itself, to save, to
@@ -28,51 +28,13 @@ const PROBLEMS: Record<MakeProblem, string> = {
   cancelled: 'Stopped.',
 };
 
-/** `var(--font-display)` as the family names a canvas can use, loaded. */
-async function canvasFont(name: string): Promise<string> {
-  const family = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'sans-serif';
-  await Promise.all([500, 700].map((w) => document.fonts.load(`${w} 40px ${family}`))).catch(() => {});
-  return family;
-}
-
-/**
- * The cover, from the first address that loads: the small copies that the page shows already, then
- * the podcast host's own. With none of them a plain dark square, because the clip is the sound.
- */
-async function loadCover(clip: StoredClip): Promise<Picture> {
-  for (const src of artCandidates(clip.snapshot.episodeArt, clip.snapshot.showArt, 640, { smallFirst: true })) {
-    const img = new Image();
-    // Without this the canvas is tainted, and no frame can be read back from it.
-    img.crossOrigin = 'anonymous';
-    img.src = src;
-    const loaded = await img.decode().then(() => img.naturalWidth > 0, () => false);
-    if (loaded) return { image: img, w: img.naturalWidth, h: img.naturalHeight };
-  }
-  const plain = document.createElement('canvas');
-  plain.width = plain.height = 64;
-  const ctx = plain.getContext('2d')!;
-  ctx.fillStyle = '#2a2430';
-  ctx.fillRect(0, 0, 64, 64);
-  return { image: plain, w: 64, h: 64 };
-}
-
-/** STOP answers at once, also while the library, a font or the cover still loads. */
-function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const stop = () => reject({ problem: 'cancelled' satisfies MakeProblem });
-    if (signal.aborted) { stop(); return; }
-    signal.addEventListener('abort', stop, { once: true });
-    p.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-  });
-}
-
 const fileName = (title: string) => `${title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'clip'}.mp4`;
 
-type Made = MadeClip & { src: string; file: File; look: string };
+type Made = { clip: MadeClip; src: string; file: File; look: LookId };
 
 /** `url` is the file that the clip's times belong to, as the page plays it. */
 export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
-  const { episodeTitle, showTitle, video } = clip.snapshot;
+  const { video } = clip.snapshot;
   // A sound clip has no picture of its own, so it has one look and nothing to choose.
   const looks = video ? LOOKS : LOOKS.filter((l) => l.soundOnly);
   const [look, setLook] = useState<LookId>(video ? 'vertical' : 'sound');
@@ -81,8 +43,10 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
   const [made, setMade] = useState<Made | null>(null);
   const job = useRef<AbortController | null>(null);
   const result = useRef<HTMLElement | null>(null);
+  /** Here and not in the panel: a post that runs keeps its answer when a new video is made. */
+  const nostr = useClipNostr();
   /** The post of the made video runs: a new video would take it off the screen half-way. */
-  const [posting, setPosting] = useState(false);
+  const posting = !!nostr.busy;
 
   useEffect(() => () => job.current?.abort(), []);
   useEffect(() => {
@@ -94,8 +58,7 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
 
   const whole = clip.endSec - clip.startSec;
   const seconds = Math.min(whole, MAKE_MAX_SEC);
-  const title = clipTitleShows(clip.title) ? clip.title : episodeTitle;
-  const show = [showTitle, episodeTitle].filter(Boolean).join(' · ');
+  const { title, show } = clipFileWords(clip);
   const busy = part !== null;
   const step = useStepFocus(busy ? 'busy' : made ? 'made' : 'ready');
   /** Both are drawn into the picture, where no later check can read them. */
@@ -109,25 +72,9 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
     setMessage('');
     setPart(0);
     try {
-      const [{ makeClipVideo }, displayFont, monoFont, cover] = await orStop(Promise.all([
-        import('@/lib/clip-video/make'),
-        canvasFont('--font-display'),
-        canvasFont('--font-mono'),
-        look === 'sound' ? loadCover(clip) : undefined,
-      ]), signal);
-      const out = await makeClipVideo({
-        url,
-        startSec: clip.startSec,
-        endSec: clip.startSec + seconds,
-        look,
-        cover,
-        words: { title, show, site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont, monoFont },
-        onProgress: (p) => { if (!signal.aborted) setPart(p); },
-        signal,
-      });
+      const out = await makeClipFile(clip, url, look, setPart, signal);
       if (signal.aborted) return;
-      const file = new File([out.blob], fileName(title), { type: 'video/mp4' });
-      setMade({ ...out, file, src: URL.createObjectURL(out.blob), look: LOOKS.find((l) => l.id === look)!.name });
+      setMade({ clip: out, file: new File([out.blob], fileName(title), { type: 'video/mp4' }), src: URL.createObjectURL(out.blob), look });
     } catch (e) {
       const problem = (e as { problem?: MakeProblem }).problem;
       if (problem !== 'cancelled') console.warn('[clip-video] not made', e);
@@ -200,10 +147,10 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
             )}
             <a className="btn-ghost min-h-11" href={made.src} download={made.file.name}>DOWNLOAD</a>
           </div>
-          <PostVideo key={made.src} made={made} seconds={seconds} title={title} from={clipNoteFrom(showTitle, episodeTitle)} guids={clip} onBusy={setPosting} />
+          <PostVideo key={made.src} clip={clip} made={made.clip} look={made.look} nostr={nostr} />
           <p className="text-xs text-muted" data-save-report>
-            {made.look}, {clipTimeLabel(seconds)}, {made.width}×{made.height}, {fmtBytes(made.blob.size)}. Made in {made.tookSec.toFixed(1)} s,
-            with {fmtBytes(made.readBytes) ?? '0 B'} from the podcast host.
+            {LOOKS.find((l) => l.id === made.look)!.name}, {clipTimeLabel(seconds)}, {made.clip.width}×{made.clip.height}, {fmtBytes(made.clip.blob.size)}. Made in {made.clip.tookSec.toFixed(1)} s,
+            with {fmtBytes(made.clip.readBytes) ?? '0 B'} from the podcast host.
           </p>
         </section>
       )}
