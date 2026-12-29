@@ -6,7 +6,10 @@ import { getErrorMessage } from '@/lib/util';
 import { LOOKS, type LookId, type Picture } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
 import { clipNoteFrom } from '@/lib/nostr/clip-event';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
+import { fmt } from '@/lib/format';
 import { PostVideo } from './post-video';
+import { useStepFocus } from './use-step-focus';
 
 // The screen of `/clips/save-test` (app/clips/save-test/page.tsx says what it is for). One
 // fixed episode, so every phone does the same work and the times can be compared.
@@ -27,6 +30,7 @@ const PROBLEMS: Record<MakeProblem, string> = {
   host: 'The podcast host did not send the file. Check the connection, then try again.',
   'no-video': 'This file has no picture.',
   'no-sound': 'This file has no sound.',
+  'past-end': 'The episode ends before this time. Type an earlier start time.',
   cancelled: 'Stopped.',
 };
 
@@ -51,7 +55,7 @@ async function loadCover(url: string): Promise<Picture> {
   // Without this the canvas is tainted, and no frame can be read back from it.
   img.crossOrigin = 'anonymous';
   img.src = url;
-  await img.decode();
+  await img.decode().catch(() => { throw new Error('the cover picture did not load. Check the connection, then try again.'); });
   return { image: img, w: img.naturalWidth, h: img.naturalHeight };
 }
 
@@ -67,6 +71,8 @@ export function SaveVideoTest() {
   const [made, setMade] = useState<Made | null>(null);
   const job = useRef<AbortController | null>(null);
   const result = useRef<HTMLElement | null>(null);
+  /** The post of the made video runs: a new video would take it off the screen half-way. */
+  const [posting, setPosting] = useState(false);
 
   useEffect(() => () => job.current?.abort(), []);
   useEffect(() => {
@@ -79,6 +85,9 @@ export function SaveVideoTest() {
   const startSec = readTime(start);
   const startOk = startSec >= 0 && startSec + length <= SOURCE.durationSec;
   const busy = part !== null;
+  const step = useStepFocus(busy ? 'busy' : made ? 'made' : 'ready');
+  /** The title is drawn into the picture, where no later check can read it. */
+  const secret = textHoldsSecret(title);
 
   const make = async () => {
     const control = new AbortController();
@@ -133,7 +142,7 @@ export function SaveVideoTest() {
         </p>
       </div>
 
-      <fieldset disabled={busy} className="flex flex-col gap-5 disabled:opacity-60">
+      <fieldset disabled={busy || posting} className="flex flex-col gap-5 disabled:opacity-60">
         <div role="radiogroup" aria-label="Look" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {LOOKS.map((l) => (
             <label key={l.id} className={`card p-3 cursor-pointer flex gap-3 items-start ${look === l.id ? 'border-bolt' : ''}`}>
@@ -146,9 +155,10 @@ export function SaveVideoTest() {
           ))}
         </div>
         <label className="flex flex-col gap-1 text-sm">
-          Title on the video
+          Title
           <input className="input" value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} />
         </label>
+        {secret && <p className="text-sm text-stop" role="alert">The title holds a secret key or a wallet connection. Take it out.</p>}
         <div className="flex flex-wrap gap-4">
           <label className="flex flex-col gap-1 text-sm">
             Start time
@@ -162,11 +172,11 @@ export function SaveVideoTest() {
           </label>
         </div>
         <p className="text-xs text-muted">The first 5 minutes of this video have no sound.</p>
-        {!startOk && <p className="text-sm text-stop">Type a start time from 0:00 to 2:42:00.</p>}
+        {!startOk && <p className="text-sm text-stop">For {length} seconds, type a start time from 0:00 to {fmt(SOURCE.durationSec - length)}.</p>}
       </fieldset>
 
       {busy ? (
-        <div className="flex flex-col gap-2">
+        <div ref={(el) => { step.current = el; }} tabIndex={-1} role="group" aria-label="Making the video" className="flex flex-col gap-2">
           <div role="progressbar" aria-label="Making the video" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-3 rounded bg-line overflow-hidden">
             <div className="h-full bg-bolt" style={{ width: `${pct}%` }} />
           </div>
@@ -176,14 +186,14 @@ export function SaveVideoTest() {
           </div>
         </div>
       ) : (
-        <button type="button" className="btn-bolt min-h-11 self-start" disabled={!startOk} onClick={() => void make()} data-save-make>
+        <button ref={(el) => { if (!made) step.current = el; }} type="button" className="btn-bolt min-h-11 self-start disabled:opacity-40" disabled={!startOk || secret || posting} onClick={() => void make()} data-save-make>
           MAKE VIDEO
         </button>
       )}
       <p role="status" className="text-sm empty:hidden" data-save-message>{message}</p>
 
       {made && (
-        <section ref={result} className="flex flex-col gap-3 scroll-mt-20" data-save-result aria-label="Your video">
+        <section ref={(el) => { result.current = el; if (el) step.current = el; }} tabIndex={-1} className="flex flex-col gap-3 scroll-mt-20" data-save-result aria-label="Your video">
           <video
             src={made.src}
             controls
@@ -200,13 +210,17 @@ export function SaveVideoTest() {
             )}
             <a className="btn-ghost min-h-11" href={made.src} download={made.file.name}>DOWNLOAD</a>
           </div>
-          <PostVideo key={made.src} made={made} seconds={made.seconds} title={made.title} from={clipNoteFrom(SOURCE.show, SOURCE.episode)} guids={SOURCE.guids} />
+          <PostVideo key={made.src} made={made} seconds={made.seconds} title={made.title} from={clipNoteFrom(SOURCE.show, SOURCE.episode)} guids={SOURCE.guids} onBusy={setPosting} />
           <p className="text-xs text-muted" data-save-report>
             {made.look}, {made.seconds} s, {made.width}×{made.height}, {mb(made.blob.size)}. Made in {made.tookSec.toFixed(1)} s.
             Read {mb(made.readBytes)} from the podcast host. Sound: {made.wasmAac ? 'made by our own encoder' : 'made by the browser'}.
           </p>
         </section>
       )}
+      <p className="text-xs text-muted">
+        Made with <a className="underline" href="https://github.com/Vanilagy/mediabunny" target="_blank" rel="noopener noreferrer">Mediabunny</a> (MPL 2.0).
+        Its sound encoder holds <a className="underline" href="https://github.com/Vanilagy/mediabunny/tree/main/packages/aac-encoder" target="_blank" rel="noopener noreferrer">FFmpeg</a> (LGPL 2.1).
+      </p>
     </div>
   );
 }

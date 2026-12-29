@@ -95,6 +95,7 @@ export const TESTS = {
 
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
+  clippost: { profile: 'switches', needs: ['ffmpeg'], also: [{ profile: 'plain', args: '--off' }] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },

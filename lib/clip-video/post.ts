@@ -16,6 +16,7 @@ import { clipRelays } from '@/lib/nostr/clips';
 import { assertPublished, signAndPublish, unlessStopped, WrongSignerError, type PublishedNote } from '@/lib/nostr/publish';
 import { sanitizeRelays } from '@/lib/nostr/relays';
 import { activeNostr } from '@/lib/nostr/signer';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import type { buildVideoNote } from './note';
 
 const SIGN_WAIT_MS = 120_000;
@@ -26,8 +27,10 @@ const STALL_MS = 45_000;
 /** After the last byte, the server may still work on the file. */
 const ANSWER_MS = 120_000;
 const HASH_PART = 4 * 1024 * 1024;
+/** Only the status of an answer is read, so a server cannot fill the memory with its body. */
+const ANSWER_MAX = 64 * 1024;
 
-export type PostProblem = 'no-signer' | 'refused' | 'too-big' | 'network' | 'not-served' | 'cancelled';
+export type PostProblem = 'no-signer' | 'refused' | 'too-big' | 'network' | 'not-served' | 'secret' | 'cancelled';
 export class PostError extends Error {
   constructor(public readonly problem: PostProblem, detail = '') {
     super(detail ? `${problem}: ${detail}` : problem);
@@ -57,6 +60,7 @@ function put(server: string, blob: Blob, hash: string, auth: string, onProgress:
     x.upload.onprogress = (e) => { wait(STALL_MS); if (e.total) onProgress(e.loaded / e.total); };
     x.upload.onload = () => wait(ANSWER_MS);
     x.onload = () => end(() => resolve(x.status));
+    x.onprogress = (e) => { if (e.loaded > ANSWER_MAX) { const { status } = x; end(() => resolve(status)); x.abort(); } };
     x.onerror = () => end(() => reject(new PostError('network')));
     x.onabort = () => end(() => reject(new PostError(signal.aborted ? 'cancelled' : 'network', 'stopped')));
     if (signal.aborted) { reject(new PostError('cancelled')); return; }
@@ -75,11 +79,14 @@ function put(server: string, blob: Blob, hash: string, auth: string, onProgress:
  * hash, never read from the answer: a server cannot put an address of its choice in the note.
  * And the server must SERVE it before a note may name it, because a note cannot be changed.
  */
-export async function uploadVideo(blob: Blob, identity: NostrIdentity, onProgress: (part: number) => void, signal: AbortSignal):
+export async function uploadVideo(blob: Blob, identity: NostrIdentity, onAsk: () => void, onProgress: (part: number) => void, signal: AbortSignal):
 Promise<{ url: string; sha256: string; server: string }> {
   const nostr = activeNostr();
   if (!nostr) throw new PostError('no-signer');
-  const [hash, own] = await Promise.all([hashOf(blob, signal), fetchBlossomServers(identity)]);
+  const [hash, own] = await unlessStopped(Promise.all([hashOf(blob, signal), fetchBlossomServers(identity)]), signal);
+  // Before the call, not only around it: a signer must not open after a STOP.
+  if (signal.aborted) throw new PostError('cancelled');
+  onAsk();
   const now = Math.floor(Date.now() / 1000);
   // STOP inside, the time limit outside: `AbortSignal.any` is missing on iOS before 17.4.
   const signed = await unlessStopped(unlessStopped(nostr.signEvent({
@@ -105,10 +112,17 @@ Promise<{ url: string; sha256: string; server: string }> {
   throw last;
 }
 
-/** Signs the note and sends it to the person's own relays. Throws when no relay took it. */
-export async function postVideoNote(template: ReturnType<typeof buildVideoNote>, identity: NostrIdentity): Promise<PublishedNote> {
+/**
+ * Signs the note and sends it to the person's own relays. Throws when no relay took it. `signal`
+ * stops it until the first relay: a signature that comes after it goes nowhere.
+ */
+export async function postVideoNote(template: ReturnType<typeof buildVideoNote>, identity: NostrIdentity, signal: AbortSignal, onSigned?: () => void): Promise<PublishedNote> {
+  // The panel says it in time; this is for a caller that forgets.
+  if (textHoldsSecret(template.content)) throw new PostError('secret');
   const relays = sanitizeRelays(await clipRelays(identity));
+  const go = () => { if (signal.aborted) throw new PostError('cancelled'); };
+  go();
   return assertPublished(await signAndPublish(template, relays, {
-    owner: identity.pubkey, signal: AbortSignal.timeout(SIGN_WAIT_MS),
+    owner: identity.pubkey, onSigned, signal: AbortSignal.timeout(SIGN_WAIT_MS), beforePublish: async () => go(),
   }), 'clip video');
 }
