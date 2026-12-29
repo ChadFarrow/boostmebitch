@@ -39,6 +39,14 @@ import { useEffect, useRef } from 'react';
  *    that closed because something navigated (the current entry is no longer
  *    its own) takes no step at all — stepping back would undo that
  *    navigation.
+ * 4. **A modal that ASKS in its `onClose` and stays open gets its entry back**
+ *    (the clip maker's "Discard this clip?"). The back that asked has stepped
+ *    off the entry, so the question's own entry stands where the modal's was.
+ *    When the question goes, by its button or by another back, the step lands
+ *    on the entry the modal opened over: the entry is pushed again there, and
+ *    `onClose` is not called a second time. Without it "Keep editing" got the
+ *    same question again without end, and a back with the question open left
+ *    the page (Chad, 2026-12-29; `e2e:askback`).
  *
  * **Tokens are per page LOAD**, like the player's: a reload keeps
  * `history.state` but not the modal, and a step back over an entry of the old
@@ -46,7 +54,9 @@ import { useEffect, useRef } from 'react';
  *
  * Known gaps, accepted: a forward step onto the entry of a modal that has
  * closed shows the page under it, unchanged (the modal's state is gone; it
- * cannot reopen the way the player does); and an entry left by a modal that
+ * cannot reopen the way the player does); a jump over two entries at once (the
+ * long-press history menu) from the clip maker's transcript view shows its form
+ * and leaves it without an entry, so the next back steps the page; and an entry left by a modal that
  * closed under a navigation, or under a view change on `/`, is one back with
  * no change on screen.
  */
@@ -62,6 +72,8 @@ interface OpenModal {
   /** The entry it was pushed on: its URL and the modals it named. */
   baseHref: string;
   baseStack: string[];
+  /** A step off its entry called `close`, and it is still open: it asks first (rule 4). */
+  asked: boolean;
 }
 
 /** Every modal open now, in the order they opened. */
@@ -131,14 +143,17 @@ function onPopState() {
     // Newest first: a back with a confirm over the wallet modal closes the confirm.
     for (const [token, m] of [...open.entries()].reverse()) {
       if (list.includes(token)) continue;
-      if (m.dismissable()) {
+      const onBase = window.location.href === m.baseHref && sameList(list, m.baseStack);
+      if (m.dismissable() && !(m.asked && onBase)) {
+        m.asked = true;
         m.close();
         continue;
       }
-      // In flight (rule 2). Only when this step landed on the entry the modal
-      // opened over: a jump further back (the long-press history menu) goes
-      // where it was sent.
-      if (window.location.href === m.baseHref && sameList(list, m.baseStack)) {
+      // In flight (rule 2), or its question has gone (rule 4). Only when this
+      // step landed on the entry the modal opened over: a jump further back
+      // (the long-press history menu) goes where it was sent.
+      m.asked = false;
+      if (onBase) {
         list = [...list, token];
         const cur = (window.history.state ?? {}) as Record<string, unknown>;
         window.history.pushState({ ...cur, [FIELD]: list }, '', window.location.href);
@@ -185,6 +200,7 @@ export function useModalHistory(active: boolean, onClose: () => void, dismissabl
       dismissable: () => dismissableRef.current,
       baseHref: window.location.href,
       baseStack,
+      asked: false,
     });
     return () => {
       open.delete(token);
