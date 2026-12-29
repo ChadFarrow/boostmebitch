@@ -1,5 +1,7 @@
-// A CLIP AS AN MP4, MADE ON THE DEVICE AND POSTED TO NOSTR, in a real browser: the test page
-// /clips/save-test (docs/ui.md, "Clips"; docs/nostr.md, "What this app signs, and who asked").
+// A CLIP AS AN MP4, MADE ON THE DEVICE AND POSTED TO NOSTR, in a real browser: SAVE VIDEO on the
+// clip page (docs/ui.md, "Clips"; docs/nostr.md, "What this app signs, and who
+// asked"). The show is invented (scripts/fixed-feeds.mjs, SAVE_SHOW); its clips go straight into a
+// LOCAL Postgres, and the script deletes them.
 //
 //   npm run e2e -- only clippost        # and `--off` on the plain build
 //
@@ -27,16 +29,22 @@
 //   7. The exact words and tags; nothing goes to the OnlyBoosts relay.
 //   8. The person's own server takes it: Primal's is never asked. STOP in an upload: no note.
 //   9. A sign-out while the note is at the signer: the note goes nowhere.
+//  10. A sound clip at minute 10 of an MP3: one look, the RIGHT ten seconds, and under 1 MB read.
+//      Each look has its size. A clip over 2 minutes says that the video has the first 2.
+//  11. A host that refuses the browser: said, and our own server is not asked for the file. A stream
+//      list: said, and no address in it is read. STOP. A closed panel keeps the video.
 //   `--off` (beta, www, Buddy): the page is a 404 with no control, and no page loads the library.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import pg from 'pg';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SAVE_SHOW, itemOf } from './fixed-feeds.mjs';
 import { createRelay } from './local-relay.mjs';
-import { localAppUrl } from './local-target.mjs';
+import { localAppUrl, localDbUrl } from './local-target.mjs';
 import { madeOnce } from './made-once.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
 
@@ -45,7 +53,7 @@ const OFF = process.argv.includes('--off');
 const SHOTS = process.env.SHOTS_DIR;
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Run it with \`npm run e2e -- only clippost\`.`);
 const t = checker();
-const PAGE = `${APP}/clips/save-test`;
+const PAGE = `${APP}/clip/e2epost001`;
 /** A text of the library that a minifier keeps, and that our own code does not have. */
 const LIBRARY = /Input has an unsupported or unrecognizable format/;
 
@@ -54,18 +62,21 @@ const log = [];
 const since = (n, re = /./) => log.slice(n).filter((l) => re.test(l));
 
 // ---- the podcast host and the upload servers ------------------------------------------------
-const HOST = 'feed.homegrownhits.xyz';
+const HOST = new URL(SAVE_SHOW.items[0].enclosure).hostname;
 const PRIMAL = 'blossom.primal.net';
 const ONE = 'one.blossom.example';
 const TWO = 'two.blossom.example';
 const FILES = OFF ? {} : await madeOnce('clippost', (dir) => {
   execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=20', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=20',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart', join(dir, 'episode.mp4')]);
+  // 20 minutes of one tone, and a higher one for the ten seconds of the clip.
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='0.4*sin(2*PI*(440+440*between(t,600,610))*t)':s=44100:d=1200", '-c:a', 'libmp3lame', '-b:a', '128k', join(dir, 'tape.mp3')]);
 });
 /** `ok` takes the file and serves it, `refuse` says 500, `lies` says 200 and serves nothing, `hang` never answers. */
 const mode = { [PRIMAL]: 'ok', [ONE]: 'refuse', [TWO]: 'lies' };
 const held = new Set(); // `host/hash.mp4` that a server serves
 const uploads = [];
+let given = 0; // bytes that the podcast host sent
 const servers = createServer((req, res) => {
   const [, host, ...rest] = req.url.split('?')[0].split('/');
   const path = rest.join('/');
@@ -73,11 +84,15 @@ const servers = createServer((req, res) => {
   const say = (status, body, more = {}) => { res.writeHead(status, { ...cors, ...more }); res.end(body); };
   if (req.method === 'OPTIONS') { say(204); return; }
   if (host === HOST) {
-    const file = FILES['episode.mp4'];
+    const file = path === 'list.m3u8' ? Buffer.from(`#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nhttp://${HOST}/named-by-the-list.ts\n#EXT-X-ENDLIST\n`) : FILES[path];
+    log.push(`host ${path}`);
+    // `closed.mp3`: a host with no CORS header. The browser gets the file and does not give it to the page.
+    if (!file) { res.writeHead(path === 'closed.mp3' ? 200 : 404); res.end('no'); return; }
     const r = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
     const a = r ? Number(r[1]) : 0;
     const b = Math.min(r?.[2] ? Number(r[2]) : file.length - 1, file.length - 1);
-    log.push(`host ${req.method}`);
+    if (a >= file.length) { say(416); return; }
+    if (req.method === 'GET') { res.on('finish', () => { given += b - a + 1; }); }
     say(r ? 206 : 200, req.method === 'HEAD' ? undefined : file.subarray(a, b + 1), { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': b - a + 1, ...(r ? { 'content-range': `bytes ${a}-${b}/${file.length}` } : {}) });
     return;
   }
@@ -204,7 +219,33 @@ const shot = async (name) => {
 const scripts = () => js(`[...new Set(performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\\/_next\\/.*\\.js/.test(n)))]`);
 const libraryIn = async (urls) => (await Promise.all(urls.map(async (u) => LIBRARY.test(await (await fetch(u)).text())))).some(Boolean);
 
+// ---- the clips -----------------------------------------------------------------------------------
+const owner = randomBytes(32).toString('hex');
+const TITLE = 'Ten seconds on camera';
+const CLIPS = { video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007' };
+let db;
+if (!OFF) {
+  const DB_URL = localDbUrl();
+  if (!DB_URL) { console.error('COMMUNITY_DB_URL (a LOCAL Postgres) is needed'); await exit(2); }
+  db = new pg.Client({ connectionString: DB_URL });
+  await db.connect();
+  const row = (id, item, title, start, end, tagged) => {
+    const it = itemOf(SAVE_SHOW, item);
+    return db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [id, owner, SAVE_SHOW.guid, it.guid, it.enclosure, it.duration, start, end, title, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt: SAVE_SHOW.image, ...(tagged ? { video: { file: 'main', url: it.enclosure, type: 'video/mp4' } } : {}) }]);
+  };
+  await db.query('delete from community_clips where id = any($1)', [Object.values(CLIPS)]);
+  await row(CLIPS.video, 'On Camera', TITLE, 2, 12, true);
+  await row(CLIPS.secret, 'On Camera', `my key ${nip19.nsecEncode(B)}`, 2, 12, true);
+  await row(CLIPS.late, 'On Camera', 'Not there any more', 100, 110, true);
+  await row(CLIPS.long, 'On Tape', 'Three minutes', 0, 186);
+  await row(CLIPS.sound, 'On Tape', 'The high tone', 600, 610);
+  await row(CLIPS.closed, 'Behind A Door', 'Closed', 10, 20);
+  await row(CLIPS.list, 'A List Of Addresses', 'A list', 10, 20);
+}
+
 async function done() {
+  if (db) { await db.query('delete from community_clips where owner_pubkey = $1', [owner]); await db.end(); }
   t.equal('no exception in the page', exceptions, []);
   good.kill();
   servers.closeAllConnections(); servers.close();
@@ -220,26 +261,27 @@ if (OFF) {
     await until(`document.readyState === 'complete' && location.href === ${JSON.stringify(url)}`, 20000);
     await wait(2500);
     for (const s of await scripts()) seen.add(s);
-    t.equal(`off: no trace on ${new URL(url).pathname}`, await js(`[document.querySelectorAll('[data-save-test], [data-post-open]').length, /POST TO NOSTR|save video/i.test(document.body.innerText)]`), [0, false]);
+    t.equal(`off: no trace on ${new URL(url).pathname}`, await js(`[document.querySelectorAll('[data-save-video], [data-clip-save-video], [data-post-open]').length, /POST TO NOSTR|save video/i.test(document.body.innerText)]`), [0, false]);
   }
   t.ok(`off: none of the ${seen.size} scripts of these pages holds the video library`, seen.size > 5 && !(await libraryIn([...seen])));
   await done();
 }
 
-const visit = async (signedIn) => {
+const visit = async (signedIn, id = CLIPS.video) => {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until(`location.pathname === '/privacy' && document.readyState === 'complete'`, 20000);
   await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:whats_new', 'x'); ${signedIn ? `
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([GOOD, ONLYBOOSTS]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(aNpub)}); localStorage.setItem('bmb:signer', 'nip07');
     localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(aNpub)}, 'public'); localStorage.setItem('bmb:share_nostr', '0');` : ''} return 1; })()`);
-  await send('Page.navigate', { url: PAGE });
+  await send('Page.navigate', { url: `${APP}/clip/${id}` });
   // React has the button: a press before that does nothing.
-  return until(`location.pathname === '/clips/save-test' && Object.keys(${q('[data-save-make]')} ?? {}).some((k) => k.startsWith('__reactProps'))`, 30000);
+  const ready = (sel) => until(`location.pathname === '/clip/${id}' && Object.keys(${q(sel)} ?? {}).some((k) => k.startsWith('__reactProps'))`, 30000);
+  return await ready('[data-clip-save-video]') && await press('[data-clip-save-video]') && await ready('[data-save-make]');
 };
-const make = async (from = '0:02') => {
-  await press('input[name=look][value=original]');
-  await type('[data-save-test] input.w-32', from);
+const made = () => js(`!!${q('[data-save-result]')}`);
+const make = async (look = 'original') => {
+  await press(`input[name=look][value=${look}]`);
   await wait(200);
   if (!(await press('[data-save-make]'))) return false;
   await wait(200);
@@ -256,24 +298,12 @@ t.ok('the page opens', await visit(false));
 await wait(2000);
 await shot('page');
 t.ok('no script of the page holds the video library', !(await libraryIn(await scripts())));
-await type('[data-save-test] label input:not([type=radio])', `my key ${nip19.nsecEncode(B)}`);
-await wait(200);
-t.equal('a title with a secret key: MAKE VIDEO is off, and why', [await press('[data-save-make]'), /The title holds a secret key/.test(await text('[data-save-test] [role=alert]'))], [false, true]);
-await type('[data-save-test] label input:not([type=radio])', 'E2E video');
-t.equal('a start after the end of the file: said, and no empty video', [await make('1:00:00'), await text('[data-save-message]'), await js(`!!${q('[data-save-result]')}`)],
-  [true, 'The episode ends before this time. Type an earlier start time.', false]);
-await js(`(() => { const s = ${q('[data-save-test] select')}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, '120'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-await type('[data-save-test] input.w-32', '2:41:30');
-await wait(200);
-t.ok('a start that leaves less than the length: the last one that works', /For 120 seconds, type a start time from 0:00 to 2:41:06\./.test(await text('[data-save-test] fieldset')));
-await js(`(() => { const s = ${q('[data-save-test] select')}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, '10'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 requests.length = 0;
 t.ok('MAKE VIDEO makes one', await make() && await js(`!!${q('[data-save-result]')}`), await text('[data-save-message]'));
 t.ok('...with the library, loaded by the press', await libraryIn(await scripts()));
+t.equal('...the row keeps ⚡ ZAP or COPY LINK where they were: SAVE VIDEO is after the link', await js(`[...${q('[data-clip-play]')}.parentElement.children].findIndex((e) => e.matches('[data-clip-save-video]')) >= 3`), true);
 t.ok('...the focus is on the result', await focusIn('[data-save-result]'));
-const ownAac = await js(`(async () => (await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 1, bitrate: 160000 })).supported)()`);
-t.ok(`...the report names the encoder that ran (${ownAac ? "the browser's" : 'ours'}), also for a second video`, (await text('[data-save-report]')).includes(ownAac ? 'made by the browser' : 'made by our own encoder'), await text('[data-save-report]'));
-t.ok('...from the podcast host', since(0, /^host GET/).length > 0);
+t.ok('...from the podcast host', since(0, /^host episode/).length > 0);
 t.equal('...and our own server was asked for no sound, picture or upload', requests.filter((r) => r.url.startsWith(APP) && (r.method !== 'GET' || /\/api\/(audio|art|feed|community)/.test(r.url))).map((r) => `${r.method} ${r.url}`), []);
 const file = await js(`(async () => { const v = document.querySelector('[data-save-result] video'); const b = new Uint8Array(await (await fetch(v.src)).arrayBuffer()); return { box: String.fromCharCode(...b.slice(4, 8)), w: v.videoWidth, h: v.videoHeight, sec: Math.round(v.duration) }; })()`);
 t.equal('...an MP4 of 10 seconds in the size of the episode', file, { box: 'ftyp', w: 320, h: 180, sec: 10 });
@@ -290,7 +320,7 @@ t.ok('signed in: a new video', await visit(true) && await make() && await js(`!!
 mark = log.length;
 signed.length = 0;
 t.ok('POST TO NOSTR opens the panel', await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
-t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), 'Ho Ho Homegrown Hits\n\nClip from Homegrown Hits: Episode 164');
+t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), `${TITLE}\n\nClip from ${SAVE_SHOW.title}: On Camera`);
 t.ok('...which says that both are public, where the video goes, and how often the signer asks', /The note and the video are public/.test(await text('[data-post-panel]')) && /or if yours does not take it/.test(await text('[data-post-panel]')) && /two times/.test(await text('[data-post-panel]')), await text('[data-post-panel]'));
 t.ok('...and has the focus', await js(`${q('[data-post-panel]')}.contains(document.activeElement)`));
 await shot('panel');
@@ -370,8 +400,8 @@ t.equal('one note, by the person', [more.length, note?.pubkey], [0, aHex]);
 t.equal('the words, then the address of the file alone on the last line', note?.content, `${WORDS}\n\n${URL_}`);
 t.equal('its tags', note?.tags, [
   ['imeta', `url ${URL_}`, 'm video/mp4', `x ${up.hash}`, `size ${up.body.length}`, 'dim 320x180', 'duration 10'],
-  ['i', 'podcast:guid:ac746d09-7c3b-5bcd-b28a-f12d6456ca8f'], ['k', 'podcast:guid'],
-  ['i', 'podcast:item:guid:b9f7f045-8d74-40d9-9a01-6816fa78067c'], ['k', 'podcast:item:guid'], ['client', 'BoostMeBitch']]);
+  ['i', `podcast:guid:${SAVE_SHOW.guid}`], ['k', 'podcast:guid'],
+  ['i', `podcast:item:guid:${itemOf(SAVE_SHOW, 'On Camera').guid}`], ['k', 'podcast:item:guid'], ['client', 'BoostMeBitch']]);
 t.equal('SEE THE FILE goes there', await js(`[...document.querySelectorAll('[data-post-done] a')].at(-1).href`), URL_);
 t.equal('no note went to the OnlyBoosts relay', await js(`window.__sent.filter(([u, k]) => k === 1 && u.includes('onlyboosts')).length`), 0);
 
@@ -417,4 +447,51 @@ t.ok('...the button asks for a sign-in', await until(`/^SIGN IN TO POST/.test(${
 await wait(1500);
 t.equal('...and the note that is signed after it goes nowhere', [notes().length - before, since(mark, /relay|signed 1$/)], [0, ['signed 1']]);
 t.equal('390: no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-result] button, [data-save-result] a')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.innerText)]`), [0, []]);
+console.log('--- 10. looks, a sound clip and a long one ---');
+const size = () => js(`(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 100)); return [v.videoWidth, v.videoHeight, Math.round(v.duration)]; })()`);
+const bytes = async () => Buffer.from(await js(`(async () => { const b = new Uint8Array(await (await fetch(document.querySelector('[data-save-result] video').src)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); })()`), 'base64');
+t.ok('the clip page of a video clip', await visit(false));
+t.equal('...every look to choose from', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value)`), ['original', 'vertical', 'square', 'sound']);
+await shot('looks');
+for (const [look, w, h] of [['vertical', 1080, 1920], ['square', 1080, 1080]]) {
+  t.equal(`...${look}`, [await make(look), await size()], [true, [w, h, 10]]);
+  await shot(`look-${look}`);
+}
+t.ok('a sound clip', await visit(false, CLIPS.sound));
+t.equal('...one look, so nothing to choose', await js(`document.querySelectorAll('input[name=look]').length`), 0);
+given = 0;
+t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [1080, 1920, 10]]);
+await wait(300);
+t.ok('...and reads less than 1 of its 19 MB', given > 160_000 && given < 1_000_000, String(given));
+await shot('sound');
+const tones = mkdtempSync(join(tmpdir(), 'bmb-clippost-'));
+writeFileSync(join(tones, 's.mp4'), await bytes());
+const pcm = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', join(tones, 's.mp4'), '-f', 's16le', '-ac', '1', '-ar', '8000', '-'], { maxBuffer: 1e7 });
+rmSync(tones, { recursive: true, force: true });
+/** The tone of each second, from how often the wave goes through zero. */
+const hz = Array.from({ length: Math.floor(pcm.length / 16000) }, (_, s) => { let n = 0; for (let i = s * 8000 + 1; i < (s + 1) * 8000; i++) if ((pcm.readInt16LE(i * 2) >= 0) !== (pcm.readInt16LE(i * 2 - 2) >= 0)) n++; return Math.round(n / 2 / 44) * 44; });
+t.equal('...of the RIGHT ten seconds: the high tone from the first to the last', hz, Array(10).fill(880));
+t.ok('a clip of 3:06', await visit(false, CLIPS.long));
+t.ok('...says that the video has its first 2 minutes', /it has the first 2 minutes of this 3:06 clip/.test(await text('[data-save-video]')), await text('[data-save-video]'));
+
+console.log('--- 11. what does not work ---');
+t.ok('a name with a secret key', await visit(false, CLIPS.secret));
+t.equal('...MAKE VIDEO is off, and why', [await press('[data-save-make]'), /hold a secret key or a wallet connection/.test(await text('[data-save-video] [role=alert]'))], [false, true]);
+t.ok('a clip after the end of the file', await visit(false, CLIPS.late));
+t.equal('...said, and no empty video', [await make(), await text('[data-save-message]'), await made()], [true, 'The episode ends before this clip. Its file changed since the clip was made.', false]);
+t.ok('a host that refuses the browser', await visit(false, CLIPS.closed));
+requests.length = 0;
+t.equal('...said', [await make(), /^The podcast host did not send the file\. Some hosts do not let a browser/.test(await text('[data-save-message]')), await made()], [true, true, false]);
+t.equal('...and our own server is not asked for it', requests.filter((r) => r.url.startsWith(APP) && /closed|api\/audio/.test(r.url)).map((r) => r.url), []);
+t.ok('a stream list', await visit(false, CLIPS.list));
+mark = log.length;
+t.equal('...said', [await make(), await text('[data-save-message]')], [true, 'This kind of file cannot be made into a video here.']);
+t.equal('...and no address in it is read', since(mark, /named-by/), []);
+t.ok('STOP', await visit(false) && await press('[data-save-make]') && await js(`(() => { const b = [...document.querySelectorAll('[data-save-video] button')].find((x) => x.innerText.trim() === 'STOP'); b?.focus(); b?.click(); return !!b; })()`) && await until(`${q('[data-save-message]')}?.innerText === 'Stopped.'`, 1500), await text('[data-save-message]'));
+t.ok('...the focus is on MAKE VIDEO', await focusIn('[data-save-make]'));
+t.ok('...and a new one works', await make() && await made(), await text('[data-save-message]'));
+await press('[data-clip-save-video]');
+t.equal('SAVE VIDEO again closes the panel', await js(`[${q('[data-save-video]')}.checkVisibility(), ${q('[data-clip-save-video]')}.getAttribute('aria-expanded')]`), [false, 'false']);
+await press('[data-clip-save-video]');
+t.equal('...and the video is still there', await js(`${q('[data-save-result] video')}.checkVisibility()`), true);
 await done();

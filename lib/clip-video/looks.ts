@@ -4,6 +4,10 @@
 // Sizes are in the pixels of the OUTPUT. In a 9:16 look the words stay out of the top 200 px
 // and the bottom 400 px of 1920, where TikTok, Reels and Shorts put their own controls.
 
+/** The most a video may be (Chad, 2026-12-29: "minute or 2 minute clips"): the whole file is in
+ *  the memory of the device until it is saved. A longer clip gives its first two minutes. */
+export const MAKE_MAX_SEC = 120;
+
 export type LookId = 'original' | 'vertical' | 'square' | 'sound';
 
 export interface Look {

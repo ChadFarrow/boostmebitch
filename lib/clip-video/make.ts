@@ -8,22 +8,32 @@
 // that proxy was sized for.
 
 import {
-  ALL_FORMATS, AudioBufferSink, AudioBufferSource, BufferTarget, CanvasSource, Conversion, Input,
-  Mp4OutputFormat, Output, Quality, UrlSource, canEncodeAudio, canEncodeVideo,
+  ADTS, AudioBufferSink, AudioBufferSource, BlobSource, BufferTarget, CanvasSource, Conversion, EncodedPacketSink,
+  FLAC, Input, MATROSKA, MP3, MP4, Mp4OutputFormat, OGG, Output, QTFF, Quality, UnsupportedInputFormatError, UrlSource,
+  WAVE, WEBM,
+  canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
-import { LOOKS, PEAKS_PER_SEC, drawLook, type LookId, type LookWords, type Picture } from './looks';
+import { readCappedBytes } from '@/lib/capped-body';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
+import { httpUrl } from '@/lib/util';
+import { readMp3Window, type ReadRange } from './mp3';
+import { LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, drawLook, type LookId, type LookWords, type Picture } from './looks';
 
-/** The most a clip may be here (Chad, 2026-12-29: "minute or 2 minute clips"): the whole file is
- *  in the memory of the device until it is saved. */
-export const MAKE_MAX_SEC = 120;
+/** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
+ *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
+const FORMATS = [MP4, QTFF, MATROSKA, WEBM, MP3, ADTS, WAVE, OGG, FLAC];
 const FPS = 30;
+/** The long side of the `original` look. A 4K podcast would make a file too big to send. */
+const ORIGINAL_MAX = 1920;
+/** A picture larger than 8K is no podcast: it would only fill the memory. */
+const PICTURE_MAX = 8192 * 4320;
 /** `medium`, not `high`: a two-minute vertical clip was about 94 MB, and it goes up from a phone. */
 const PICTURE = new Quality('medium');
 
 /** Once ours is registered the library answers yes for it, so `canEncodeAudio` can be asked only once. */
 let wasmRegistered = false;
 
-export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'no-video' | 'no-sound' | 'past-end' | 'cancelled';
+export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'no-video' | 'no-sound' | 'past-end' | 'format' | 'secret' | 'cancelled';
 
 export class MakeError extends Error {
   constructor(readonly problem: MakeProblem, detail = '') {
@@ -44,8 +54,7 @@ export interface MadeClip {
 }
 
 export interface MakeOptions {
-  /** A constant today. One from a feed goes through `httpUrl` first, and then `ALL_FORMATS` gets
-   *  shorter too: a playlist format can name other addresses to fetch. */
+  /** From a feed, so it is checked here (`mediaUrl`) and not trusted to the caller. */
   url: string;
   startSec: number;
   endSec: number;
@@ -83,23 +92,58 @@ function peaksOf(buffers: readonly AudioBuffer[]): number[] {
   return top > 0 ? out.map((v) => v / top) : out;
 }
 
+/** http(s) only, and https where the page is: a browser refuses an http read from an https page. */
+function mediaUrl(raw: string): string {
+  const url = httpUrl(raw);
+  if (!url) throw new MakeError('format', 'not an http address');
+  return location.protocol === 'https:' ? url.replace(/^http:/, 'https:') : url;
+}
+
 export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
+  // Drawn into the picture, where no later check can read it. The screen says it before; this is
+  // for one that forgets.
+  if (textHoldsSecret(`${o.words.title} ${o.words.show}`)) throw new MakeError('secret');
+  const url = mediaUrl(o.url);
   if (typeof VideoEncoder === 'undefined' || typeof AudioDecoder === 'undefined') throw new MakeError('no-codecs');
   const look = LOOKS.find((l) => l.id === o.look)!;
   const began = performance.now();
   const length = Math.min(o.endSec - o.startSec, MAKE_MAX_SEC);
-  const endSec = o.startSec + length;
 
   let readBytes = 0;
   let hostError: unknown = null;
+
+  /** The clip's seconds in the file that is read: the episode's own, or in a part of its MP3. */
+  let startSec = o.startSec;
+  let part: Blob | null = null;
+  if (look.soundOnly) {
+    const read: ReadRange = async (from, to) => {
+      const res = await fetch(url, { headers: { Range: `bytes=${from}-${to}` }, signal: o.signal });
+      // A 200 is the whole episode: it is not read here.
+      if (res.status !== 206) { void res.body?.cancel().catch(() => {}); return res.status === 416 ? 'end' : null; }
+      const b = await readCappedBytes(res, to - from + 1);
+      readBytes += b?.length ?? 0;
+      return b;
+    };
+    // A failure here is told by the library's own read below, which tries again.
+    const found = await readMp3Window(read, o.startSec, o.startSec + length).catch(() => null);
+    if (o.signal?.aborted) throw new MakeError('cancelled');
+    if (found === 'past-end') throw new MakeError('past-end');
+    if (found) {
+      part = new Blob([found.bytes as BlobPart], { type: 'audio/mpeg' });
+      startSec -= found.atSec;
+    }
+  }
+  const endSec = startSec + length;
+
   const input = new Input({
-    formats: ALL_FORMATS,
-    source: new UrlSource(o.url, {
+    formats: FORMATS,
+    source: part ? new BlobSource(part) : new UrlSource(url, {
       // Two tries, then the press fails with a message: the library's own rule tries for ever.
       getRetryDelay: (tries, error) => { hostError = error; return tries < 2 ? 1 : null; },
       fetchFn: async (...args) => {
         const res = await fetch(...args);
-        if (!res.ok) hostError = new Error(`HTTP ${res.status}`);
+        // A read that works again takes the old failure back.
+        hostError = res.ok ? null : new Error(`HTTP ${res.status}`);
         if (!res.body) return res;
         const counted = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
           transform(chunk, c) { readBytes += chunk.byteLength; c.enqueue(chunk); },
@@ -128,8 +172,10 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
 
     const sound = await input.getPrimaryAudioTrack();
     if (!sound) throw new MakeError('no-sound');
-    // The library makes an empty file of seconds that are not there, with no error.
-    if (o.startSec >= await sound.computeDuration()) throw new MakeError('past-end');
+    // The library makes an empty file of seconds that are not there, with no error. It gives the
+    // last packet for a time after the end. Not `computeDuration`: that reads an MP3 to its end.
+    const at = await new EncodedPacketSink(sound).getPacket(startSec, { metadataOnly: true });
+    if (at && at.timestamp + Math.max(at.duration, 0.1) <= startSec) throw new MakeError('past-end');
 
     let width: number;
     let height: number;
@@ -140,7 +186,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       ({ w: width, h: height } = look.size!);
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const buffers: AudioBuffer[] = [];
-      for await (const b of new AudioBufferSink(sound).buffers(o.startSec, endSec)) {
+      for await (const b of new AudioBufferSink(sound).buffers(startSec, endSec)) {
         if (stopped()) throw new MakeError('cancelled');
         buffers.push(b.buffer);
       }
@@ -175,9 +221,12 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       if (!video) throw new MakeError('no-video');
       const srcW = await video.getDisplayWidth();
       const srcH = await video.getDisplayHeight();
+      if (!srcW || !srcH || srcW * srcH > PICTURE_MAX) throw new MakeError('format', `${srcW}x${srcH}`);
+      const less = Math.min(1, ORIGINAL_MAX / Math.max(srcW, srcH));
       // H.264 takes even sizes only.
-      width = look.size?.w ?? srcW - (srcW % 2);
-      height = look.size?.h ?? srcH - (srcH % 2);
+      const even = (n: number) => Math.max(2, Math.floor((n * less) / 2) * 2);
+      width = look.size?.w ?? even(srcW);
+      height = look.size?.h ?? even(srcH);
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const canvas = newCanvas(width, height);
       const ctx = canvas.getContext('2d', { alpha: false })!;
@@ -187,7 +236,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
         input,
         output,
         tracks: 'primary',
-        trim: { start: o.startSec, end: endSec },
+        trim: { start: startSec, end: endSec },
         showWarnings: false,
         // The host's own tags (title, artwork) stay out of a file the listener posts.
         tags: { title: o.words.title },
@@ -232,6 +281,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   } catch (e) {
     if (stopped()) throw new MakeError('cancelled');
     if (e instanceof MakeError) throw e;
+    if (e instanceof UnsupportedInputFormatError) throw new MakeError('format');
     if (hostError) throw new MakeError('host', String((hostError as Error)?.message ?? hostError));
     throw e;
   } finally {

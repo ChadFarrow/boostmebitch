@@ -98,6 +98,7 @@
     "e2e:playlistcounts": "node scripts/e2e-playlist-counts.mjs",
     "check:community": "node --experimental-strip-types scripts/check-community.mjs",
     "check:clips": "node --experimental-strip-types scripts/check-clips.mjs",
+    "check:clipmp3": "node --experimental-strip-types --no-warnings scripts/check-clip-mp3.mjs",
     "check:clipevent": "node --experimental-strip-types --no-warnings scripts/check-clip-event.mjs",
     "check:guestkey": "node --experimental-strip-types scripts/check-guestkey.mjs",
     "check:sealedstore": "node --experimental-strip-types --no-warnings scripts/check-sealed-store.mjs",
