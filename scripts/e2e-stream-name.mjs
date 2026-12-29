@@ -649,9 +649,9 @@ section(18, 'None per track, and None that only memory holds', async (t, L) => {
   await L.setBoosts('My feed');
   t.equal('…and My feed for boosts waits in memory with it', [await L.get('bmb:share_nostr_as'), await L.heardAndSent()], ['site', [ALPHA ? NONE : HIDDEN]]);
   await L.load();
-  // Alpha has it back from its synced settings; elsewhere the boost keys answer.
-  const back = await L.until(`localStorage.getItem('bmb:stream_name') === '${ALPHA ? 'none' : 'anonymous'}'`, 8000);
-  t.equal('…so after a reload there is no name either', [back, await L.heardAndSent()], [true, [ALPHA ? NONE : HIDDEN]]);
+  // On alpha the part of a sat that stayed behind was heard under None, so the first one says None.
+  const first = await L.heardAndSent();
+  t.equal('…so after a reload there is no name either', [await L.get('bmb:stream_name'), first, await L.heardAndSent()], ['anonymous', [ALPHA ? NONE : HIDDEN], [HIDDEN]]);
   // Another tab stored None, and this one holds an Anonymous that found no room.
   await L.open({ ...SIGNED_IN, ...OLD.mine });
   await L.js(`(() => { const set = Storage.prototype.setItem; window.__full = true;
