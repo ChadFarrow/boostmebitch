@@ -170,7 +170,7 @@ for (problem = 'other'; problem === 'other' && tries < 100; tries += 1) problem 
 equal('tries count too: a line that breaks again and again', [problem, tries < 30, got < 10.2e6], ['too-much', true, true]);
 
 // ---- how much ------------------------------------------------------------------------------------
-equal('the limit: about twice what the screen said, never 100 MB over it, never 900 MB', [readLimit(120, 71e6), readLimit(30, 11e6), readLimit(120, 700e6), readLimit(120, 6e9)], [158e6, 38e6, 800e6, 900e6]);
+equal('the limit: about twice what the screen said, never 100 MB over it, never 900 MB', [readLimit(120, 71e6), readLimit(30, 11e6), readLimit(120, 700e6), readLimit(120, 6e9), readLimit(120, null, 10_000_000)], [158e6, 38e6, 800e6, 900e6, 900e6]);
 equal('...with nothing said, 10 Mbit a second', [readLimit(120, null), readLimit(10, undefined)], [180e6, 42.5e6]);
 // An MP3 joined from parts is read from its start: 192 kbit a second up to a clip at 2:58:00 is 257 MB.
 equal('...the sound alone, late in a long MP3: enough for the read from its start', readLimit(120, null, 10_800) > 10_800 * 24e3, true);
