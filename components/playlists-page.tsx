@@ -101,10 +101,12 @@ interface SectionState {
   storeOff: boolean;
   /** Community only: how many rows, from the front, came from the store (`Collection.stored`). */
   stored: number;
+  /** Community only: the feeds their owner deleted (`Collection.gone`): not missing, not counted. */
+  gone: readonly string[];
 }
 
 const INITIAL: SectionState = {
-  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false, storeOff: false, stored: 0,
+  playlists: null, listed: 0, noPi: false, loading: true, failed: false, storeDown: false, storeOff: false, stored: 0, gone: [],
 };
 
 /**
@@ -173,6 +175,7 @@ export function PlaylistsPage() {
       storeDown: collection.storeDown === true,
       storeOff: collection.storeOff === true,
       stored: collection.stored ?? 0,
+      gone: collection.gone ?? [],
     });
   }, [patch]);
 
@@ -413,7 +416,7 @@ export function PlaylistsPage() {
     const mine = new Set(rows.slice(0, state.stored));
     // Grouped WITH the blocked people's rows, which leave after: an app's shortfall
     // ("2 more couldn't be loaded") is a claim about the load, never about a block.
-    const all = groupCommunityRows(rows, COMMUNITY_PLAYLIST_APPS, (p) => mine.has(p));
+    const all = groupCommunityRows(rows, COMMUNITY_PLAYLIST_APPS, (p) => mine.has(p), state.gone);
     const g = {
       stored: all.stored.filter((p) => !isBlockedPlaylist(p)),
       apps: all.apps.map((a) => {

@@ -7,6 +7,7 @@ import { batchEpisodes, episodeKey, MAX_BATCH } from '@/lib/pi-batch';
 import { mergeRssOverPi, playlistRowId, playsAsTracks } from '@/lib/util';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { readCommunityChannel } from '@/lib/community/channel';
+import { isGoneFeed } from '@/lib/curated-gone-server';
 import type { Episode, PlayGroup, Podcast } from '@/lib/types';
 import type { PlaylistItemRef } from '@/lib/feed-xml';
 
@@ -151,7 +152,12 @@ export async function GET(req: Request) {
       piRecord = pi.record;
       piRecordAsked = pi.asked;
     }
-    if (!channel) return NextResponse.json({ error: 'not found' }, { status: 404 });
+    if (!channel) {
+      // Deleted by its owner, or only unreadable now? The page says which. A playlist of
+      // ours is read from the store, so there is no address to ask.
+      const gone = !communityId && await isGoneFeed(url);
+      return NextResponse.json(gone ? { error: 'not found', gone } : { error: 'not found' }, { status: 404 });
+    }
     // PI can hold this playlist under its URL with whitespace pasted into it —
     // see `getPodcastByDeclaredGuid`. The document is already in the cache.
     // Asked only after PI ANSWERED the URL lookup, and a throw here is a header

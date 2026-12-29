@@ -2278,6 +2278,25 @@ export function mergeRssOverPi(pi: Podcast, rss: Podcast): Podcast {
 }
 
 /**
+ * The record to SHOW for one feed URL, or null when no source can name it.
+ *
+ * `pi` is Podcast Index's record for the URL, `rss` the feed's own document, and
+ * `held` PI's record for the same feed under another URL
+ * (`getPodcastByDeclaredGuid`), asked only when `pi` is null.
+ *
+ * **A blank PI record whose feed cannot be read is null, never the blank record.**
+ * PI keeps a record for a feed its owner deleted. Measured 2026-12-27: "Silvie's
+ * Playlist", PI feed 8138322, `title: ""`, its URL a 404. `/playlists` showed it as
+ * a row with no name, and did not count it in "couldn't be loaded".
+ */
+export function recordToShow(pi: Podcast | null, rss: Podcast | null, held: Podcast | null = null): Podcast | null {
+  if (pi && !piRecordIsBlank(pi)) return pi;
+  const known = pi ?? held;
+  if (!rss) return null;
+  return known ? mergeRssOverPi(known, rss) : rss;
+}
+
+/**
  * One feed's live items, with the publisher's own RSS deciding what is true.
  *
  * This is {@link mergeRssOverPi}'s rule pointed at live items instead of feed
@@ -3541,13 +3560,16 @@ export interface CommunityAppGroup<A> {
  *
  * `listed` counts the app's distinct feeds, minus any a stored row holds:
  * `loadCommunity` drops a curated row whose feed BMB hosts, so counting it would
- * report a playlist as missing that is on screen in the BMB group. Row order is
- * kept within each group.
+ * report a playlist as missing that is on screen in the BMB group. Minus `gone`
+ * too, the feeds their owner deleted (`lib/curated-gone.ts`): "1 more couldn't be
+ * loaded" is no word for a playlist that is not there. Row order is kept within
+ * each group.
  */
 export function groupCommunityRows<A extends { readonly urls: readonly string[] }>(
   rows: readonly Podcast[],
   apps: readonly A[],
   isStored: (p: Podcast) => boolean,
+  gone: readonly string[] = [],
 ): { stored: Podcast[]; apps: CommunityAppGroup<A>[]; other: Podcast[] } {
   const stored: Podcast[] = [];
   const other: Podcast[] = [];
@@ -3560,7 +3582,7 @@ export function groupCommunityRows<A extends { readonly urls: readonly string[] 
     if (i < 0) other.push(p);
     else groups[i].rows.push(p);
   }
-  const held = new Set(stored.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  const held = new Set([...stored.map((p) => p.url), ...gone].map(feedUrlKey).filter(Boolean));
   keysOf.forEach((keys, i) => {
     groups[i].listed = [...keys].filter((k) => !held.has(k)).length;
   });
