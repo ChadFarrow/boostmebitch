@@ -2,7 +2,7 @@
 // note (Chad, 2026-12-29: the clip "embedded", and the link). Browser-only. The video library is
 // behind an `import()`, so a page that only offers it stays small.
 
-import { artCandidates } from '@/lib/util';
+import { artCandidates, initialOf } from '@/lib/util';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
@@ -35,7 +35,8 @@ async function canvasFont(name: string): Promise<string> {
 
 /**
  * The cover, from the first address that loads: the small copies that the page shows already, then
- * the podcast host's own. With none of them a plain dark square, because the clip is the sound.
+ * the podcast host's own. With none of them the tile that the site shows then: the first letter of
+ * the show on a dark colour. The letter stands high, because the names cover the lower part.
  */
 async function loadCover(clip: StoredClip): Promise<Picture> {
   for (const src of artCandidates(clip.snapshot.episodeArt, clip.snapshot.showArt, 640, { smallFirst: true })) {
@@ -46,12 +47,20 @@ async function loadCover(clip: StoredClip): Promise<Picture> {
     const loaded = await img.decode().then(() => img.naturalWidth > 0, () => false);
     if (loaded) return { image: img, w: img.naturalWidth, h: img.naturalHeight };
   }
+  const name = clip.snapshot.showTitle || clip.snapshot.episodeTitle || '';
   const plain = document.createElement('canvas');
-  plain.width = plain.height = 64;
+  plain.width = plain.height = 640;
   const ctx = plain.getContext('2d')!;
-  ctx.fillStyle = '#2a2430';
-  ctx.fillRect(0, 0, 64, 64);
-  return { image: plain, w: 64, h: 64 };
+  let hash = 0;
+  for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) | 0;
+  ctx.fillStyle = `hsl(${Math.abs(hash) % 360}, 40%, 22%)`;
+  ctx.fillRect(0, 0, 640, 640);
+  ctx.fillStyle = 'rgba(245, 241, 232, 0.9)';
+  ctx.font = `700 260px ${await canvasFont('--font-display')}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(initialOf(name) || '♪', 320, 200);
+  return { image: plain, w: 640, h: 640 };
 }
 
 /** The names that are drawn into the picture. The clip's maker can be anybody. */

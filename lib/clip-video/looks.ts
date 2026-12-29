@@ -63,7 +63,7 @@ export const LOOKS: readonly Look[] = [
   { id: 'square', name: 'Square 1:1', note: 'The picture on top, names under it.', size: { w: 1080, h: 1080 } },
   { id: 'vertical', name: 'Vertical 9:16', note: 'The whole picture in the middle, names above it.', size: { w: 1080, h: 1920 } },
   { id: 'original', name: 'Original', note: 'The picture of the episode, with nothing added.', size: null },
-  { id: 'sound', name: 'Cover + waveform', note: 'Square: the cover and the sound, without a picture.', size: { w: 1080, h: 1080 }, soundOnly: true },
+  { id: 'sound', name: 'Cover + waveform', note: 'The cover fills the square, the names and the sound on it.', size: { w: 1080, h: 1080 }, soundOnly: true },
   { id: 'sound-tall', name: 'Tall cover 9:16', note: 'The same, as high as a phone.', size: { w: 1080, h: 1920 }, soundOnly: true },
 ];
 
@@ -152,13 +152,13 @@ export function wrapLines(measure: (s: string) => number, text: string, width: n
 /** Text from its top edge down; returns the y under its last line. */
 export function drawText(
   ctx: Ctx, text: string,
-  o: { x: number; y: number; width: number; size: number; font: string; weight?: number; color?: string; max?: number; align?: CanvasTextAlign },
+  o: { x: number; y: number; width: number; size: number; font: string; weight?: number; color?: string; max?: number; align?: CanvasTextAlign; line?: number },
 ): number {
   ctx.font = `${o.weight ?? 700} ${o.size}px ${o.font}`;
   ctx.fillStyle = o.color ?? BONE;
   ctx.textAlign = o.align ?? 'center';
   ctx.textBaseline = 'top';
-  const step = o.size * 1.14;
+  const step = o.size * (o.line ?? 1.14);
   const lines = wrapLines((s) => ctx.measureText(s).width, text, o.width, o.max ?? 2);
   lines.forEach((line, i) => ctx.fillText(line, o.x, o.y + i * step));
   return o.y + lines.length * step;
@@ -171,30 +171,63 @@ function drawProgress(ctx: Ctx, x: number, y: number, w: number, h: number, part
   ctx.fillRect(x, y, w * Math.min(1, Math.max(0, part)), h);
 }
 
-/** Bars that move past a fixed middle: what was heard is yellow, what comes is pale. */
-export function drawWaveform(ctx: Ctx, peaks: readonly number[], t: number, x: number, y: number, w: number, h: number) {
-  const step = 24;
-  const mid = x + w / 2;
+/** Bars over the full width that move past its middle: what was heard is yellow, what comes is pale. */
+export function drawWaveform(ctx: Ctx, peaks: readonly number[], t: number, y: number, w: number, h: number) {
+  const step = 20;
   const now = t * PEAKS_PER_SEC;
-  const side = Math.ceil(w / 2 / step);
+  const side = Math.ceil(w / 2 / step) + 1;
   for (let i = Math.floor(now) - side; i <= Math.ceil(now) + side; i += 1) {
-    const cx = mid + (i - now) * step;
-    if (cx < x || cx > x + w) continue;
     const bar = Math.max(10, (peaks[i] ?? 0) * h);
-    ctx.fillStyle = i <= now ? BOLT : 'rgba(245, 241, 232, 0.55)';
+    ctx.fillStyle = i >= 0 && i <= now ? BOLT : 'rgba(245, 241, 232, 0.6)';
     ctx.beginPath();
-    ctx.roundRect(cx - 7, y + (h - bar) / 2, 14, bar, 7);
+    ctx.roundRect(w / 2 + (i - now) * step - 6.5, y + (h - bar) / 2, 13, bar, 6.5);
     ctx.fill();
   }
 }
 
-function drawCover(ctx: Ctx, p: Picture, x: number, y: number, side: number) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, y, side, side, 28);
-  ctx.clip();
-  drawFit(ctx, p, x, y, side, side, 'cover');
-  ctx.restore();
+/** The sizes of a title on a cover, and the lines that each may take. 100 characters fit in the last. */
+const COVER_TITLE = [[88, 2], [72, 3], [58, 3]] as const;
+
+/**
+ * A sound clip (Chad, 2026-12-29, of drawing F: "I like F for audio"): the cover as wide as the
+ * frame, and on its dark lower part the title, the show, the waveform and the site.
+ *
+ * The cover is never cut at its sides, where a wide one has its words: a wide one leaves the blurred
+ * copy under it, a high one goes on under the dark part. The words stand on the waveform and grow
+ * UP, and the dark part begins over their first line, so that a long title on a white cover is
+ * read as well as a short one. `top` is where the cover starts, `down` moves the words.
+ */
+function drawCoverLook(ctx: Ctx, f: LookFrame, w: number, h: number, top: number, down: number) {
+  const { picture: p, words } = f;
+  ctx.drawImage(p.image, 0, 0, p.w, p.h, 0, top, w, (w * p.h) / p.w);
+
+  const width = w - 112;
+  const whole = words.title.trim().replace(/\s+/g, ' ');
+  let size = 0;
+  let max = 0;
+  let lines: string[] = [];
+  for ([size, max] of COVER_TITLE) {
+    ctx.font = `800 ${size}px ${words.displayFont}`;
+    lines = wrapLines((s) => ctx.measureText(s).width, whole, width, max);
+    if (lines.join(' ') === whole) break;
+  }
+  const y = down + 790 - lines.length * size * 1.04;
+
+  const dark = ctx.createLinearGradient(0, y - 225, 0, h);
+  const at = (from: number) => (from + 225) / (h - y + 225);
+  dark.addColorStop(0, 'rgba(8, 8, 12, 0)');
+  dark.addColorStop(at(0), 'rgba(8, 8, 12, 0.64)');
+  dark.addColorStop(at(100), 'rgba(8, 8, 12, 0.86)');
+  dark.addColorStop(1, 'rgba(8, 8, 12, 0.97)');
+  ctx.fillStyle = dark;
+  ctx.fillRect(0, y - 225, w, h - y + 225);
+
+  const text = { x: 56, width, font: words.displayFont, align: 'left' as const };
+  drawText(ctx, words.title, { ...text, y, size, weight: 800, max, line: 1.04 });
+  drawText(ctx, words.show, { ...text, y: down + 802, size: 40, weight: 600, max: 1 });
+  drawWaveform(ctx, f.peaks ?? [], f.t, down + 868, w, 130);
+  // In the middle: a Nostr app puts the length in a corner.
+  drawText(ctx, words.site, { x: w / 2, y: down + 1018, width: w - 480, size: 32, font: words.displayFont, weight: 600, color: BOLT, max: 1 });
 }
 
 /** In the middle of the last line: an app's length or sound button stands in a corner. */
@@ -235,23 +268,6 @@ export function drawLook(ctx: Ctx, tiny: Canvas, look: Look, f: LookFrame) {
     return;
   }
 
-  if (look.id === 'sound') {
-    const side = 440;
-    const top = 60;
-    drawCover(ctx, f.picture, (w - side) / 2, top, side);
-    const y = drawText(ctx, words.title, { x: w / 2, y: top + side + 40, width: w - 120, size: 58, font: words.displayFont });
-    drawText(ctx, words.show, { x: w / 2, y: y + 10, width: w - 120, size: 36, font: words.displayFont, weight: 500, max: 1 });
-    drawWaveform(ctx, f.peaks ?? [], f.t, 60, 770, w - 120, 170);
-    drawSquareSite(ctx, words, w, h);
-    return;
-  }
-
-  // sound-tall
-  const side = 700;
-  const top = 240;
-  drawCover(ctx, f.picture, (w - side) / 2, top, side);
-  const y = drawText(ctx, words.title, { x: w / 2, y: top + side + 56, width: w - 140, size: 72, font: words.displayFont });
-  drawText(ctx, words.show, { x: w / 2, y: y + 12, width: w - 140, size: 40, font: words.displayFont, weight: 500, max: 1 });
-  drawWaveform(ctx, f.peaks ?? [], f.t, 90, top + side + 320, w - 180, 170);
-  drawText(ctx, words.site, { x: w / 2, y: top + side + 520, width: w - 140, size: 36, font: words.monoFont, weight: 500, color: BOLT, max: 1 });
+  if (look.id === 'sound') drawCoverLook(ctx, f, w, h, 0, 0);
+  else drawCoverLook(ctx, f, w, h, 200, 440);
 }
