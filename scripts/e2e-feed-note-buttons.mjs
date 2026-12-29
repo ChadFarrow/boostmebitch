@@ -67,7 +67,8 @@ let n = 0;
 // so a card a later relay pass tries to thread or resolve is still a real event.
 const note = (marker, { tags, client = null, isBoost = true, podcastGuid = null, episodeGuids = [], body = null }) => {
   n += 1;
-  const rawEvent = finalizeEvent({ kind: 1, created_at: now + 3600 - n, tags, content: body ?? `${marker} a note` }, sk);
+  // The `amount` tag is what makes it a boost: a saved one without it is dropped (`savedStampHolds`, #1032).
+  const rawEvent = finalizeEvent({ kind: 1, created_at: now + 3600 - n, tags: isBoost ? [...tags, ['amount', '21000']] : tags, content: body ?? `${marker} a note` }, sk);
   return {
     id: rawEvent.id, pubkey, npub, nevent: nip19.neventEncode({ id: rawEvent.id }),
     createdAt: rawEvent.created_at, content: rawEvent.content, isBoost, client, podcastGuid, episodeGuids,
