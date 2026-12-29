@@ -62,7 +62,7 @@ export function readBookmark(v: unknown): ClipBookmark | null {
   // No address is one from another device. A bad one is a broken row.
   if (!guids || !time(o.t) || !time(o.at) || (o.enclosureUrl !== undefined && !enclosureUrl)) return null;
   const out: ClipBookmark = {
-    id: o.id as string, at: o.at, t: Math.floor(o.t), feedGuid: o.feedGuid as string, itemGuid: o.itemGuid as string,
+    id: o.id as string, at: Math.floor(o.at), t: Math.floor(o.t), feedGuid: o.feedGuid as string, itemGuid: o.itemGuid as string,
     episodeTitle: text(o.episodeTitle, 300), showTitle: text(o.showTitle, 300),
   };
   const feedId = id(o.feedId), itemId = id(o.itemId), image = web(o.image), showImage = web(o.showImage);
@@ -71,7 +71,7 @@ export function readBookmark(v: unknown): ClipBookmark | null {
   if (itemId) out.itemId = itemId;
   if (image) out.image = image;
   if (showImage) out.showImage = showImage;
-  if (time(o.back)) out.back = o.back;
+  if (time(o.back)) out.back = Math.floor(o.back);
   if (time(o.durationSec) && o.durationSec > 0) out.durationSec = o.durationSec;
   const video = o.video as Record<string, unknown> | undefined;
   const url = web(video?.url);
@@ -86,7 +86,7 @@ export function readBookmarks(v: unknown): BookmarkStore {
   const o = v as Record<string, unknown>;
   return {
     marks: (Array.isArray(o.marks) ? o.marks : []).flatMap((m) => readBookmark(m) ?? []),
-    gone: (Array.isArray(o.gone) ? o.gone : []).flatMap((g: Partial<GoneBookmark> | null) => (typeof g?.id === 'string' && time(g.gone) ? [{ id: g.id, gone: g.gone }] : [])),
+    gone: (Array.isArray(o.gone) ? o.gone : []).flatMap((g: Partial<GoneBookmark> | null) => (typeof g?.id === 'string' && time(g.gone) ? [{ id: g.id, gone: Math.floor(g.gone) }] : [])),
   };
 }
 
@@ -160,9 +160,11 @@ const TITLE = 120;
 
 /** A `?` goes out as `\u003f`. */
 const bytes = (s: string) => new TextEncoder().encode(s).length + 5 * (s.split('?').length - 1);
-/** The lengths that a reader takes. One over them does not go out, or it would go out for ever. */
+/** What a reader takes (`readBookmarkNote`). A row that it would drop does not go out, or it would
+ *  go out for ever. */
 const MAX = { id: 64, feed: 200, item: 2000 };
-const fits = (b: ClipBookmark) => b.id.length <= MAX.id && b.feedGuid.length <= MAX.feed && b.itemGuid.length <= MAX.item;
+const when = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x > 0;
+const fits = (b: ClipBookmark) => when(b.at) && (b.back === undefined || when(b.back)) && b.id.length <= MAX.id && b.feedGuid.length <= MAX.feed && b.itemGuid.length <= MAX.item;
 const last = (b: ClipBookmark) => Math.max(b.at, b.back ?? 0);
 
 /** Both lists as one. `mine` keeps what only this device knows of a row (its file, its cover).
@@ -245,22 +247,21 @@ export function readBookmarkNote(text: string): BookmarkStore | null {
   let v: Record<string, unknown> | null;
   try { v = JSON.parse(text) as Record<string, unknown> | null; } catch { return null; }
   if (!v || typeof v !== 'object' || v.v !== 1 || !Array.isArray(v.shows) || !Array.isArray(v.marks) || !Array.isArray(v.gone)) return null;
-  const when = (x: unknown) => (typeof x === 'number' && Number.isSafeInteger(x) && x > 0 ? x : null);
   const shows = v.shows as unknown[];
   const marks = v.marks.slice(0, SYNC_READ_CAP).flatMap((m: unknown): ClipBookmark[] => {
     if (!Array.isArray(m)) return [];
     const [id0, at0, back0, t0, show0, item0, d0, file, title] = m as unknown[];
     const show = typeof show0 === 'number' && Array.isArray(shows[show0]) ? shows[show0] as unknown[] : [];
-    const id = str(id0, MAX.id), feedGuid = str(show[0], MAX.feed), itemGuid = str(item0, MAX.item), at = when(at0), t = time(t0) ? t0 : null;
+    const id = str(id0, MAX.id), feedGuid = str(show[0], MAX.feed), itemGuid = str(item0, MAX.item), at = when(at0) ? at0 : null, t = time(t0) ? t0 : null;
     if (!id || !feedGuid || !itemGuid || at === null || t === null) return [];
-    const back = when(back0), d = time(d0) ? d0 : 0;
+    const back = when(back0) ? back0 : 0, d = time(d0) ? d0 : 0;
     return [{
       id, at, t: Math.floor(t), feedGuid, itemGuid, episodeTitle: str(title, 300) ?? '', showTitle: str(show[1], 300) ?? '',
       ...(back ? { back } : {}), ...(d ? { durationSec: d } : {}), ...(file === 'main' || file === 'alternate' ? { video: { file } } : {}),
     }];
   });
   const gone = v.gone.slice(0, SYNC_READ_CAP * 2).flatMap((g: unknown): GoneBookmark[] => {
-    const id = Array.isArray(g) ? str(g[0], MAX.id) : null, at = Array.isArray(g) ? when(g[1]) : null;
+    const id = Array.isArray(g) ? str(g[0], MAX.id) : null, at = Array.isArray(g) && when(g[1]) ? g[1] : null;
     return id && at ? [{ id, gone: at }] : [];
   });
   return { marks, gone };

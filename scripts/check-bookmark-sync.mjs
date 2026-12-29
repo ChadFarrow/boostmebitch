@@ -74,6 +74,9 @@ eq('one more, one less, one put back: each is a reason', [list([full]), list([fu
 eq('a removal of one that the other list does not have is none', same(list([full], [{ id: 'z', gone: NOW - 5 }]), list([full])), true);
 const odd = list([mark('a', 10, { itemGuid: 'g'.repeat(2001) }), mark('b', 9, { feedGuid: 'f'.repeat(201) }), mark('c', 8, { durationSec: 0.4 }), mark('d', 7, { episodeTitle: '😀'.repeat(90) })]);
 eq('one that the reader would drop is not sent, again and again', same(odd, over(odd, list([]))), true);
+const times = readBookmarks({ marks: [mark('a', 10.5, { back: 11.5 }), mark('b', 2 ** 60), mark('c', 0), mark('d', 7)], gone: [{ id: 'z', gone: 9.5 }] });
+eq('a time that is no whole number is one after the disk', [times.marks[0].at, times.marks[0].back, times.gone[0].gone], [10, 11, 9]);
+eq('...and an impossible one stays on the device, with no end of sending', [rowsOf(text(times)).map((m) => m.id), same(times, over(times, list([])))], [['a', 'd'], true]);
 eq('...and the others are', rowsOf(text(odd)).map((m) => m.id), ['c', 'd']);
 // Permalinks as guids, a show for every fourth one, long titles, and as many removals as are told.
 const long = (n, x = {}) => list([...Array(n).keys()].map((i) => mark(`${String(i).padStart(4, '0')}${'x'.repeat(14)}`, NOW - i, { feedGuid: `${String(i >> 2).padStart(4, '0')}${'f'.repeat(32)}`, itemGuid: `https://show.example/?p=${String(i).padStart(50, '0')}`, episodeTitle: `Ep ${i}? ${'é'.repeat(150)}`, showTitle: 'S'.repeat(150), ...x })),

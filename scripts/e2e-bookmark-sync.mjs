@@ -297,6 +297,8 @@ async function world(section) {
       t.equal('...and the bookmarks did not move', [await phone.disk(), await phone.sw()], [['a'], null]);
       phone.s.mode = 'ok'; await phone.setup(me, { mine: [mark('a', 0)] });
       await phone.clips(); await holds(me, ['a']); await wait(25000); arrived = [];
+      await wait(60000);
+      t.equal('with no change nothing is sent again', arrived.length, 0);
       phone.s.mode = 'silent'; await phone.remove('a');
       t.ok('a silent signer: My clips says so', await till(async () => (await phone.where()) === null || (await phone.where()) === 'signer', 60000), await phone.said());
       const calls = phone.s.calls.length; await wait(60000);
