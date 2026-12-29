@@ -189,7 +189,7 @@ const shot = async (name) => {
   mkdirSync(SHOTS, { recursive: true });
   for (const [w, m] of [['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }], ['phone', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }]]) {
     await send('Emulation.setDeviceMetricsOverride', m);
-    await js(`(${q('[data-post-panel], [data-post-done]')} ?? ${q('[data-save-result]')} ?? document.body).scrollIntoView({ block: 'center' }), 1`);
+    await js(`(${q('[data-post-panel], [data-post-done]')} ?? ${q('[data-save-result]')} ?? document.body).scrollIntoView({ block: ${q('[data-save-result]')} ? 'center' : 'start' }), 1`);
     await wait(400);
     const r = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(`${SHOTS}/${name}-${w}.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
@@ -247,6 +247,7 @@ const message = () => text('[data-post-message]');
 console.log('--- 1. the video is made here, by a press ---');
 t.ok('the page opens', await visit(false));
 await wait(2000);
+await shot('page');
 t.ok('no script of the page holds the video library', !(await libraryIn(await scripts())));
 await type('[data-save-test] label input:not([type=radio])', `my key ${nip19.nsecEncode(B)}`);
 await wait(200);
