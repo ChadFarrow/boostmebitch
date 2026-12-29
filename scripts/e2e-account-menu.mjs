@@ -209,6 +209,16 @@ console.log('\n8. Streaming sats');
     t.equal(why, await P.value('streaming'), says);
   }
 
+  // A store with no room: the switch works for this visit, and the row says so. Off as well: a
+  // reload would stream again.
+  await open({ 'bmb:stream_on': '1' });
+  await js(`(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'bmb:stream_on') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
+  const note = () => js(`${row('streaming')}?.querySelector('[data-row-note]')?.textContent ?? null`);
+  t.equal('stored: the row says nothing about a reload', await note(), null);
+  await press(row('streaming'));
+  await until(`${row('streaming')}?.getAttribute('aria-checked') === 'false'`, 3000);
+  t.equal('off, but not stored: it says so', [(await seen()).box, await note(), await P.ls('bmb:stream_on')], ['Off', 'Not saved: a reload undoes it.', '1']);
+
   // The sizes: Chad's iPhone 11, a small iPhone with something playing, the smallest screen, a desktop.
   for (const [w, h] of [[414, 896], [375, 667], [320, 568], [1280, 900]]) {
     await P.size(w, h, w < 1000);

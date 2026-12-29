@@ -1134,7 +1134,7 @@ export function StreamMenuRow() {
       value={!on && shows > 0 ? `Off, but on for ${shows} ${shows === 1 ? 'show' : 'shows'}`
         : !pays ? 'Both amounts are off: pays nothing'
           : on ? `Pays ${pays}` : `When on: ${pays}`}
-      note={storage.streaming.isEphemeral() ? 'Not saved: storage is full. A reload undoes it.' : undefined}
+      note={storage.streaming.isEphemeral() ? 'Not saved: a reload undoes it.' : undefined}
       trailing={<OnOffBox on={on} tone="bolt" />}
     />
   );
