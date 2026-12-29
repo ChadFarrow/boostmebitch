@@ -11,6 +11,7 @@ import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { clipVideoFile, clipVideoOf, episodeVideo, withClipVideo } from '../lib/util.ts';
+import { videoDataUse } from '../lib/clip-video/looks.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -321,6 +322,14 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   check('the RSS feed names the file that the times belong to', clipAudioUrl({ ...row, snapshot: { ...row.snapshot, video: clip } }) === `${EXTRA}#t=120,174`);
   check('...with its type', entry(clip).audioType === 'video/mp4' && entry({ file: 'main', url: 'https://cdn.example/x', type: 'video/webm; codecs="vp9"' }).audioType === 'video/webm'
     && entry({ file: 'main', url: MP4, type: '"><x' }).audioType === 'video/mp4' && entry(undefined).audioType === 'audio/mpeg');
+}
+
+{
+  // Bowl After Bowl 470: 6.1 GB, 3:45:26. Its first two minutes read 85 MB (Chad's iPhone, 2026-12-29).
+  const mb = (n) => n === null ? null : Math.round(n / 1e6);
+  check('SAVE VIDEO: about how much data a video reads', mb(videoDataUse(6137227661, 13525.63, 120)) === 71 && videoDataUse(4.6e6, 240, 12) === 4.6e6);
+  check('...and nothing is said for a size that is not there, or does not fit the length',
+    [videoDataUse(0, 600, 10), videoDataUse(NaN, 600, 10), videoDataUse(9e5, 600, 10), videoDataUse(6e9, 60, 10), videoDataUse(1e8, null, 10), videoDataUse(1e8, 0, 10), videoDataUse(1e8, 5, 10)].every((n) => n === null));
 }
 
 if (failed) {

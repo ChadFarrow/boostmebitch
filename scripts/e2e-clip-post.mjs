@@ -459,14 +459,13 @@ for (const [w, h] of [[390, 664], [375, 553]]) {
   await wait(300);
   t.equal('...the button says that the panel is shut', await js(`${q('[data-clip-save-video]')}.getAttribute('aria-expanded')`), 'false');
   await press('[data-clip-save-video]');
-  await until(`!!${q('[data-save-data]')}`, 5000);
-  await wait(500);
+  await wait(1000);
   const at = await js(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const p = r('[data-save-video]'), b = r('[data-save-make]');
     return { top: Math.round(p.top - document.querySelector('header').getBoundingClientRect().bottom), under: Math.round(r(${JSON.stringify(MINI_BAR)}).top - b.bottom), hit: !!document.elementFromPoint(b.x + 9, b.y + 9)?.closest('[data-save-make]') }; })()`);
   t.ok('...a press brings MAKE VIDEO over the player, and the panel starts under the header', at.under >= 0 && at.hit && (h < 600 || at.top >= 0), JSON.stringify(at));
   t.ok('...with the focus in the panel, and the button says that it is open', await focusIn('[data-save-video]') && await js(`${q('[data-clip-save-video]')}.getAttribute('aria-expanded')`) === 'true');
-  // 10 of the file's seconds: a part of the file, and not all of it.
-  t.ok('...and it says how much data it uses', /^Uses about [\d.]+ (KB|MB) of data\.$/.test(await text('[data-save-data]')), await text('[data-save-data]'));
+  // The file here is much smaller than its feed's length says. `e2e:clipvideo` has one that fits.
+  t.equal('...and no data line, because the size does not fit the length', await text('[data-save-data]'), '');
   t.equal('...no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-video] label, [data-save-make]')].filter((e) => e.getBoundingClientRect().height < 44).length]`), [0, 0]);
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });

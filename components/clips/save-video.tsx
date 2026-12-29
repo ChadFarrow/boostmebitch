@@ -2,8 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
-import { artCandidates } from '@/lib/util';
-import { LOOKS, MAKE_MAX_SEC, type LookId, type Picture } from '@/lib/clip-video/looks';
+import { artCandidates, httpUrl } from '@/lib/util';
+import { LOOKS, MAKE_MAX_SEC, videoDataUse, type LookId, type Picture } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
 import { clipTimeLabel, clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
 import { clipNoteFrom, plainLine } from '@/lib/nostr/clip-event';
@@ -79,26 +79,22 @@ export function SaveVideoButton({ open, panelId, onClick }: { open: boolean; pan
   );
 }
 
-/**
- * About how much a video of these seconds reads from the podcast host: their part of the file. The
- * size is the host's own answer to a HEAD, because a feed's `length` is often wrong. Null when the
- * host does not say it to a page, or when the two numbers cannot be of one file.
- */
-function useDataUse(url: string, seconds: number, fileSec: number | null | undefined, shown: boolean): number | null {
+/** About how much a video reads from the podcast host. The size is the host's own answer to a HEAD,
+ *  because a feed's `length` is often wrong. Null when the host does not tell it to a page. */
+function useDataUse(url: string, seconds: number, fileSec: number | null | undefined, ask: boolean): number | null {
   const [bytes, setBytes] = useState<number | null>(null);
   useEffect(() => {
-    if (!shown || !fileSec) return;
+    const file = ask && fileSec ? httpUrl(url) : null;
+    if (!file) return;
     const control = new AbortController();
     const timer = setTimeout(() => control.abort(), 8000);
-    // As `make.ts` reads it.
-    const file = location.protocol === 'https:' ? url.replace(/^http:/, 'https:') : url;
-    fetch(file, { method: 'HEAD', signal: control.signal }).then((r) => {
-      const size = r.ok ? Number(r.headers.get('content-length')) : 0;
-      const perSec = size / fileSec;
-      if (perSec > 2e3 && perSec < 6e6) setBytes(Math.min(size, perSec * seconds));
-    }).catch(() => {}).finally(() => clearTimeout(timer));
+    // https, as `make.ts` reads it.
+    fetch(location.protocol === 'https:' ? file.replace(/^http:/, 'https:') : file, { method: 'HEAD', signal: control.signal })
+      .then((r) => { if (r.ok) setBytes(videoDataUse(Number(r.headers.get('content-length')), fileSec, seconds)); })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
     return () => control.abort();
-  }, [url, seconds, fileSec, shown]);
+  }, [url, seconds, fileSec, ask]);
   return bytes;
 }
 
@@ -149,7 +145,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
     panel.current?.focus({ preventScroll: true });
     panel.current?.scrollIntoView({ block: 'nearest' });
   }, [shown]);
-  const dataUse = useDataUse(url, seconds, clip.durationSec, shown);
+  const dataUse = useDataUse(url, seconds, clip.durationSec, shown && !!video);
   const step = useStepFocus(busy ? 'busy' : made ? 'made' : 'ready');
   /** Both are drawn into the picture, where no later check can read them. */
   const secret = textHoldsSecret(`${title} ${show}`);
@@ -201,7 +197,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
       tabIndex={-1}
       // The header over it, and the player bar on the dock under it.
       style={inWindow ? undefined : { scrollMarginTop: '5rem', scrollMarginBottom: 'calc(var(--dock-b) + 6rem)' }}
-      className="card p-4 flex flex-col gap-4"
+      className="card p-4 flex flex-col gap-4 focus-visible:outline-none"
       aria-label="Save video"
       data-save-video
     >
@@ -245,9 +241,9 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
           <button ref={(el) => { if (!made) step.current = el; }} type="button" className="btn-bolt min-h-11 shrink-0 disabled:opacity-40" disabled={secret || posting} onClick={() => void make()} data-save-make>
             {made ? 'MAKE IT AGAIN' : 'MAKE VIDEO'}
           </button>
-          {/* Beside the button: it comes a moment later, and must not move it. The cover look of a video
-              reads the sound only, and how much of the file that is, nobody knows before. */}
-          {dataUse && !(video && look === 'sound') && <p className="text-xs text-muted" data-save-data>Uses about {fmtBytes(dataUse)} of data.</p>}
+          {/* Beside the button: it comes a moment later, and must not move it. A look with the sound
+              only reads much less, and how much nobody knows before. */}
+          {dataUse && look !== 'sound' && <p className="text-xs text-muted" data-save-data>Uses about {fmtBytes(dataUse)} of data.</p>}
         </div>
       )}
       {/* Always in the page, or a screen reader can miss its first words. The margin closes the gap. */}

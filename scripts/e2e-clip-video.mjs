@@ -147,6 +147,7 @@ async function saveInWindow(name, look) {
   await until(`!!${inWindow('[data-save-make]')}`, 5000);
   await wait(400);
   t.ok('...a press shows the panel, MAKE VIDEO on the screen (390 x 664), the focus in it', await js(`(() => { const b = ${inWindow('[data-save-make]')}.getBoundingClientRect(), box = ${q('[data-clip-saved]')}.getBoundingClientRect(); return b.top >= box.top && b.bottom <= Math.min(box.bottom, innerHeight) && ${inWindow('[data-save-video]')}.contains(document.activeElement); })()`));
+  t.ok('...and it says how much data the video uses', await until(`/^Uses about [\\d.]+ (KB|MB) of data\\.$/.test(${inWindow('[data-save-data]')}?.innerText ?? '')`, 5000), await js(`${inWindow('[data-save-data]')}?.innerText ?? ''`));
   await shot(`saved-${name}-panel`);
   // The podcast host waits, so the work can be looked at.
   await js(`(() => { const f = window.fetch; const wait = new Promise((r) => { window.__hostGo = r; }); window.fetch = (...a) => (/\\.mp4/.test(String(a[0]?.url ?? a[0])) && a[1]?.method !== 'HEAD' ? wait.then(() => f(...a)) : f(...a)); return 1; })()`);
