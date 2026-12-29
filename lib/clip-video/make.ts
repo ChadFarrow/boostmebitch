@@ -59,6 +59,8 @@ export interface MadeClip {
   readBytes: number;
   /** The words that are said were asked for and are not on it: the transcript did not come, or it has no times. */
   noWords?: 'late' | 'untimed';
+  /** The cover did not come: what each of its addresses did (`Cover.why`). */
+  noCover?: string;
 }
 
 export interface MakeOptions {
