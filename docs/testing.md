@@ -815,7 +815,7 @@ shipped the same fault, 117cb8ad). Two pins, one per half:
 **A control the crawl cannot reach** — it exists only after a flow (a saved
 clip, a signed-in menu, the full player) or it is a button — **gets a step in
 that flow's own e2e that presses it and reads `location.pathname`**, as
-`e2e:npmenu` does for "my boosts" (and `e2e:clips` 6, on `ui-batch`, for "See all
+`e2e:npmenu` does for "Downloads" (and `e2e:clips` 6, on `ui-batch`, for "See all
 my clips"). A new
 control that navigates is not tested until something has pressed it and read
 the address.

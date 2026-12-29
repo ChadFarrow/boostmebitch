@@ -42,7 +42,7 @@ const WORDS: Record<SettingsGroup, string> = {
   wallet: 'What you pay, and with which name.',
   nostr: 'All that the app sends to Nostr in your name.',
   favorites: 'Who sees your list, and a copy of it.',
-  account: 'Who you are on Nostr.',
+  account: 'Where your key is, and the way out.',
   help: '',
 };
 
