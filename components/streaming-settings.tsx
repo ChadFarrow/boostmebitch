@@ -239,17 +239,11 @@ interface StreamRateView {
  * expensive direction; see the notes on each.
  */
 function streamRateDescription(v: StreamRateView): string {
-  // Per-track alone pays when the payment TARGET changes, so a show that never
-  // switches target has nothing to trigger on and streams nothing at all. An
-  // album is one of those: it has no redirect. (This named "music albums" as
-  // shows that pay until 2026-12-29, and they never did.)
-  // Saying so is the same obligation the global switch carries: a settings
-  // screen must never let a user believe money is moving when it isn't.
-  const trackCaveat =
-    ' Only pays on shows that switch payment target (live V4V shows, podcasts that play V4V music) — with this alone, an ordinary podcast or an album streams nothing.';
-  // "Can tell is music": a song that it cannot tell pays by the minute, and so does one that is
-  // left before its 30 seconds.
-  const both = `A song that the app can tell is music pays ${v.amount.toLocaleString()} sats once, after 30 seconds. All else pays ${v.rate.toLocaleString()} sats/min, ~${(
+  // What pays nothing is named here: a settings screen must never let a user believe money
+  // is moving when it isn't.
+  const trackCaveat = ' A track that you skip pays nothing. With this alone, an ordinary podcast streams nothing.';
+  // "Can tell is music": a song that it cannot tell pays by the minute.
+  const both = `A song that the app can tell is music pays ${v.amount.toLocaleString()} sats once, when it ends. One that you skip pays only the minutes that you heard. All else pays ${v.rate.toLocaleString()} sats/min, ~${(
     v.rate * 60
   ).toLocaleString()} sats/hour.`;
 
@@ -258,7 +252,7 @@ function streamRateDescription(v: StreamRateView): string {
     if (v.mode === 'none') return 'Follows your default: both amounts are off, so nothing streams.';
     if (v.mode === 'both') return `Follows your default. ${both}`;
     return v.mode === 'track'
-      ? `Follows your default: ${v.amount.toLocaleString()} sats per target change, after 30 seconds.${trackCaveat}`
+      ? `Follows your default: ${v.amount.toLocaleString()} sats when a track ends.${trackCaveat}`
       : `Follows your default: ${v.globalRate.toLocaleString()} sats/min.`;
   }
   if (v.perShow && !v.on) {
@@ -291,15 +285,12 @@ function streamRateDescription(v: StreamRateView): string {
     return v.perShow ? `On this show, overriding your default: ${both[0].toLowerCase()}${both.slice(1)}` : both;
   }
   if (v.mode === 'track') {
-    // "each track" was wrong, and wrong in the expensive direction: what
-    // triggers a payment is the payment TARGET changing, and on a live show the
-    // host's segments between songs are targets of their own, so an interstitial
-    // earns the full amount exactly like a song. A line implying otherwise
-    // understates the hourly cost.
-    const per = `${v.amount.toLocaleString()} sats each time the paid target changes, once it has run 30 seconds`;
+    // The host's segments between the songs of a live show are targets of their own, and each
+    // earns the full amount like a song. A line that says "songs" alone understates the cost.
+    const amount = `Sends ${v.amount.toLocaleString()} sats when a track ends`;
     return v.perShow
-      ? `Sends ${per} on this show, overriding your default.${trackCaveat}`
-      : `Sends ${per} — every track, plus any host segment between them on a live show. Length doesn't matter beyond that: a two-minute song and a six-minute one earn the same, and anything the host flicks past earns nothing.${trackCaveat}`;
+      ? `${amount} on this show, overriding your default.${trackCaveat}`
+      : `${amount}, whatever its length: each song in a show, an album or a playlist, and on a live show also each segment of the host that runs 30 seconds.${trackCaveat}`;
   }
   if (v.perShow) {
     return `Streams ${v.rate.toLocaleString()} sats/min for this show, overriding your default.`;
@@ -951,10 +942,10 @@ export function StreamMeter({ className = '' }: { className?: string }) {
       {usd && <span className="text-muted tabular-nums" data-stream-usd> {usd}</span>}
       {/* Per track alone, with nothing to pay for. The rate path always accrues, so a
           rising number is its own proof it's working; this mode can sit at zero
-          forever on a show with no per-track splits, and silence there reads as
+          forever on a show with no tracks, and silence there reads as
           "working" too. */}
       {status.trackModeIdle && (
-        <span className="text-muted"> · no per-track splits on this show — nothing is sent</span>
+        <span className="text-muted"> · no tracks to pay on this show — nothing is sent</span>
       )}
       {status.active && !status.trackModeIdle && (
         <span className="text-muted">
@@ -983,6 +974,9 @@ export function StreamMeter({ className = '' }: { className?: string }) {
                never the answer. Name the edge instead. */
             : status.settlesOnBlockChange
               ? ' · sends when the block changes'
+              /* A song pays when it ends, and what it has cost so far is what a skip costs. */
+              : status.paysAtEnd
+              ? ' · sends when the track ends'
               : status.msUntilSettle > 0
                 ? ` · next in ${mins}m`
                 : ' · due'}

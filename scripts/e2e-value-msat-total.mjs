@@ -804,8 +804,9 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
 }
 
 // ---------------------------------------------------------------------------
-if (section(9, 'Per-track streaming: a pause is not play time')) {
-  const credited = async () => (await js(STREAM_PENDING))?.creditedRun ?? null;
+if (section(9, 'Per-track streaming: a song pays when it ends, and a pause is not play time')) {
+  /** Msat that are owed now. The song that plays stands beside them, in `run`. */
+  const owed = async () => Object.values((await js(STREAM_PENDING))?.buckets ?? {}).reduce((n, v) => n + v, 0);
   t.ok('the episode page opens with streaming on at 100 sats a track',
     await open(EPISODE, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100', 'e2e:unpicked': '1' }));
   const SIGN_IN = `[...document.querySelectorAll('button')].find((b) => /^sign in/i.test(b.textContent.trim()))`;
@@ -834,15 +835,23 @@ if (section(9, 'Per-track streaming: a pause is not play time')) {
   await wait(6000);
   const at = await js(`Math.round(document.querySelector('audio')?.currentTime ?? -1)`);
   t.ok('still inside the song window, ~10 s of it played', at >= 50 && at < 65, `at ${at} s`);
-  t.equal('the song has earned nothing yet', await credited(), null);
+  t.equal('the song has earned nothing yet', await owed(), 0);
   t.equal('...and nothing was paid', (await js('window.__legs.length')) - mark, 0);
-  const earned = await until(`!!${STREAM_PENDING}?.creditedRun`, 45000, 500);
-  const earnedAt = await js(`Math.round(document.querySelector('audio')?.currentTime ?? -1)`);
-  t.ok('it earns after ~30 s of play', !!earned && earnedAt >= INSIDE_FIRST_WINDOW + 28,
-    `at ${earnedAt} s; ${await js(`JSON.stringify(Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('bmb:stream'))))`)}`);
-  await pauseThenPlay();
+  // Its window is 33 to 353 s. A jump to 5 s before the end and a pause of 12 s: 5 s played.
+  const END = 353;
+  const jump = (sec) => js(`(() => { document.querySelector('audio').currentTime = ${sec}; return 1; })()`);
+  await jump(END - 5);
+  await wait(1500);
+  await js(`(${shown('Pause')}).click()`);
+  await wait(12000);
+  await js(`(${shown('Play')}).click()`);
+  t.ok('its end is reached', await until(`document.querySelector('audio')?.currentTime > ${END + 2}`, 15000));
+  t.equal('5 seconds played after a jump to its end, with a pause of 12: that is a skip', [await owed(), (await js('window.__legs.length')) - mark], [0, 0]);
+  // Back into it, and its last 14 seconds are heard.
+  await jump(END - 14);
+  t.ok('its end is reached again', await until(`document.querySelector('audio')?.currentTime > ${END + 2}`, 30000));
   const legs = await legsAfter(mark, 30000);
-  t.equal('the press after a pause pays its 100 sats, once', sumMsat(legs), 100000);
+  t.equal('its end, heard, pays its 100 sats, once', sumMsat(legs) + await owed(), 100000);
 }
 
 // ---------------------------------------------------------------------------
