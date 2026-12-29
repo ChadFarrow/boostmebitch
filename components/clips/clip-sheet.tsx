@@ -570,7 +570,7 @@ export function ClipSheet({
               </div>
               </>) : (
                 <div className="flex flex-col gap-3" data-clip-left>
-                  <p className="text-sm" role="status">The player went on to another episode. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</p>
+                  <p className="text-sm line-clamp-3" role="status">The player went on. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</p>
                   <button type="button" className="btn min-h-11 self-start" onClick={() => play(episode, podcast, start)} data-clip-return>▶ PLAY THIS EPISODE</button>
                 </div>
               )}
