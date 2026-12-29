@@ -44,7 +44,7 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   env       values for the script. `$SITE_KEY` is a throwaway key made for this one run
  *   server    values for the app server: the test gets a server of its own
  *   db        an empty Postgres with scripts/community-schema.sql, and a server of its own
- *   needs     `ffmpeg`, `pi` (a Podcast Index key), `pgbin`: no such thing on this machine, no run
+ *   needs     `ffmpeg`, `pi` (a Podcast Index key), `webkit` (scripts/webkit.mjs), `pgbin`: no such thing on this machine, no run
  *   minutes   its time limit (default 6)
  *   parts     a long script that can run some of its sections: one run per list, side by side. `by` is
  *             how it takes the list (a value, or a flag); `found` finds the sections in the
@@ -97,6 +97,7 @@ export const TESTS = {
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
   clippost: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }] },
+  clipread: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg', 'webkit'] }, // Playwright's WebKit, not Chrome
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },

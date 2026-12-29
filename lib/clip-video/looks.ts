@@ -26,6 +26,17 @@ export function videoDataUse(fileBytes: number, fileSec: number | null | undefin
   return Math.min(fileBytes, perSec * seconds + fileSec * 600 + 8 * 1024 ** 2);
 }
 
+/**
+ * The most bytes that one video may take from the podcast host, whatever goes wrong. About twice what
+ * the screen said, because a part of a file can hold more than its average, and never 100 MB more than
+ * it said. Nothing said: 10 Mbit a second, twice a usual 1080p podcast. The sound alone needs a few MB,
+ * but an MP3 of more than one bitrate is read from its start up to the clip.
+ */
+export function readLimit(seconds: number, about: number | null | undefined, soundOnly = false): number {
+  if (soundOnly) return 100e6;
+  return about ? Math.min(2 * about + 16e6, about + 100e6) : seconds * 1.25e6 + 16e6;
+}
+
 /** How far a video is while it is made. */
 export interface MakeStep {
   /** 0..1 of the frames that are drawn. */

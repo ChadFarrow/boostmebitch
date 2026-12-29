@@ -31,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANNOT, COMMUNITY_PORT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, SETS, TESTS } from './browser-tests-map.mjs';
 import { heldUntil, withPiCache } from './pi-cache.mjs';
 import { SENDING_ENV, testServerEnv } from './test-server.mjs';
+import { webkitHere } from './webkit.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(SELF), '..');
@@ -821,6 +822,7 @@ export const KEY_AWAY = 'needs a Podcast Index key (.env.local), and this machin
 const HAVE = {
   ffmpeg: () => (has('ffmpeg') ? '' : 'needs ffmpeg, which is not on this machine'),
   pi: () => (existsSync(join(ROOT, '.env.local')) || process.env.PODCAST_INDEX_KEY ? '' : KEY_AWAY),
+  webkit: () => (webkitHere() ? '' : 'needs playwright-core and its WebKit, which are not on this machine'),
   pgbin: () => (PG_BIN ? '' : 'needs the programs of Postgres 17: set PG_BIN to their folder'),
 };
 /** The programs of Postgres 17: `PG_BIN`, or where Homebrew and Debian put them. */
