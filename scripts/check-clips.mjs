@@ -220,7 +220,7 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
     const ctx = {
       font: '10px x', textAlign: 'left', fillStyle: '',
       measureText: (s) => ({ width: [...s].length * size() * 0.55 }),
-      fillText: (s, x, y) => { const w = [...s].length * size() * 0.55; calls.push({ do: 'text', s, x: ctx.textAlign === 'center' ? x - w / 2 : x, y, w, h: size(), color: ctx.fillStyle }); },
+      fillText: (s, x, y) => { const w = [...s].length * size() * 0.55; calls.push({ do: 'text', s, x: ctx.textAlign === 'center' ? x - w / 2 : ctx.textAlign === 'right' ? x - w : x, y, w, h: size(), color: ctx.fillStyle }); },
       drawImage: (image, sx, sy, sw, sh, x, y, w, h) => calls.push({ do: 'image', image, x, y, w, h }),
       fillRect: (x, y, w, h) => calls.push({ do: 'rect', x, y, w, h, color: ctx.fillStyle }),
       roundRect: (x, y, w, h) => calls.push({ do: 'round', x, y, w, h }),
@@ -239,6 +239,7 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
     return calls;
   };
   const over = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+  const PLAIN_TITLE = `rgb(${PLAIN.title.join(', ')})`;
   const LAST = { square: 1080, sound: 1080, vertical: 1520, 'sound-tall': 1520 };
   const bad = [];
   for (const id of ['square', 'vertical']) for (const [w, h] of [[1920, 1080], [960, 720], [720, 720], [608, 1080], [1920, 816]]) for (const title of titles) for (const cover of [null, { image: 'cover', w: 640, h: 640 }]) for (const t of [0, 3, 7, 9.5]) {
@@ -251,8 +252,13 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
     for (const c of calls.slice(calls.indexOf(picture) + 1)) if (['text', 'round', 'rect', 'image'].includes(c.do) && c.w > 0 && over(c, picture)) bad.push(`${where}: ${c.do} ${c.s ?? ''} on the picture`);
     for (const c of calls) if (c.do === 'text' && (c.x < 0 || c.x + c.w > 1081 || c.y + c.h > LAST[id] || c.y < (id === 'vertical' ? 200 : 0))) bad.push(`${where}: "${c.s}" is out at ${c.x},${c.y}`);
     if (art && texts.some((c) => over(c, art))) bad.push(`${where}: words on the cover`);
-    if (t < 9 && !calls.some((c) => c.s === 'boostmebuddy.com')) bad.push(`${where}: no site`);
-    if (t > 9 && calls.filter((c) => /boostmebuddy/.test(c.s)).map((c) => c.s).join() !== 'Listen at boostmebuddy.com') bad.push(`${where}: not one line where nothing is said`);
+    // The site's name: once, small, in the bottom right corner, clear of the words and of a phone app's buttons.
+    const names = calls.filter((c) => /boostmebuddy/.test(c.s));
+    const [n] = names;
+    if (names.length !== 1 || n.s !== 'boostmebuddy.com' || n.h > 40 || n.x < 540 || n.x + n.w > (id === 'vertical' ? 960 : 1050) || LAST[id] - n.y > 80) bad.push(`${where}: the name is not one small one in the corner`);
+    else if (calls.some((c) => c.do === 'text' && c !== n && over(c, n))) bad.push(`${where}: words on the name`);
+    if (n?.color !== PLAIN_TITLE) bad.push(`${where}: the name has another colour than the title`);
+    if (t > 9 && calls.some((c) => c.do === 'text' && c !== n && c.y > picture.y + picture.h)) bad.push(`${where}: words where nothing is said`);
   }
   const lines = (t) => draw('square', 'x', 1920, 1080, t, { spoken }).filter((c) => c.do === 'text' && c.y > 860 && c.s !== 'boostmebuddy.com' && c.h > 40);
   const shown = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((t) => lines(t).map((c) => c.s)));

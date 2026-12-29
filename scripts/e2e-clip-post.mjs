@@ -573,24 +573,24 @@ for (const [look, w, h] of [['vertical', 720, 1280], ['square', 720, 720]]) {
   t.ok(`...and it is small: 2 minutes of it are under 22 MB`, mb > 0.1 && mb * 12 < 22, `${mb.toFixed(2)} MB in 10 s`);
   await shot(`look-${look}`);
 }
-// The said words begin at the left edge, over the site's name; "Listen at" is one line in the middle.
-const WORDS_AT = [[0.03, 0.81, 0.07, 0.93], [0.3, 0.945, 0.7, 0.985]];
+// What is said has the whole width under the picture; the site's name is small in the right corner, never in the left one.
+const WORDS_AT = [[0.03, 0.81, 0.97, 0.93], [0.62, 0.94, 0.97, 0.985], [0.03, 0.94, 0.5, 0.985]];
 const inkOf = async () => { const out = []; for (const a of WORDS_AT) out.push((await area(...a)).ink > 0.02); return out; };
 const wordsBox = () => js(`${q('[data-save-words]')} ? ${q('[data-save-words]')}.checked : null`);
 t.ok('"Show the words" is there for an episode with a transcript, and on', await until(`${q('[data-save-words]')}?.checked`, 5000));
-t.equal('...the words that are said stand under the picture, and the site under them', await inkOf(), [true, true]);
-t.equal('...turned off and made again, one line stands there', [await press('[data-save-words]'), await make('square'), await wordsBox(), await inkOf()], [true, true, false, [false, false]]);
+t.equal('...the words that are said stand under the picture, and the small site name in the right corner', await inkOf(), [true, true, false]);
+t.equal('...turned off and made again, only the small name stands there', [await press('[data-save-words]'), await make('square'), await wordsBox(), await inkOf()], [true, true, false, [false, true, false]]);
 await shot('look-no-words');
 const noWords = () => text('[data-save-no-words]');
 const transcriptAnswers = (r) => js(`(() => { window.__fetch ??= window.fetch; window.fetch = (u, ...a) => ${r} && String(u?.url ?? u).includes('/api/transcript') ? Promise.resolve(${r}) : window.__fetch(u, ...a); })()`);
 t.equal('...no word about missing words, for a video that was made without them', await noWords(), '');
 await transcriptAnswers(`new Response('', { status: 502 })`);
-t.equal('...a transcript that does not come: a video, one line on it, and the panel says why', [await press('[data-save-words]'), await make('square'), /The transcript did not come, so this video has no words/.test(await noWords()), await inkOf()], [true, true, true, [false, false]]);
+t.equal('...a transcript that does not come: a video with the small name only, and the panel says why', [await press('[data-save-words]'), await make('square'), /The transcript did not come, so this video has no words/.test(await noWords()), await inkOf()], [true, true, true, [false, true, false]]);
 await shot('look-late');
 await transcriptAnswers(`new Response('A talk with no times.')`);
 t.equal('...one with no times too', [await make('square'), /has no times, so this video has no words/.test(await noWords())], [true, true]);
 await transcriptAnswers('null');
-t.equal('...made again, the words are on it and the line is gone', [await make('square'), await noWords(), await inkOf()], [true, '', [true, true]]);
+t.equal('...made again, the words are on it and the line is gone', [await make('square'), await noWords(), await inkOf()], [true, '', [true, true, false]]);
 t.equal('...a look with no words does not offer them', [await press('input[name=look][value=original]'), await wait(100), await wordsBox(), await press('input[name=look][value=sound]'), await wait(100), await wordsBox()], [true, undefined, null, true, undefined, null]);
 t.ok('a clip with a wallet connection in its words', await visit(false, CLIPS.said) && await until(`${q('[data-save-words]')}?.checked`, 5000));
 t.equal('...makes no video with them', [await make('square'), /The words of the transcript hold a secret key.*Turn off “Show the words”/.test(await text('[data-save-message]')), await made()], [true, true, false]);

@@ -79,7 +79,7 @@ const inTime = <T>(p: Promise<T>, late: T): Promise<T> =>
   Promise.race([p.catch(() => late), new Promise<T>((r) => { setTimeout(() => r(late), 9000); })]);
 
 /** What is said in the clip, from the episode's own transcript. A video never fails without it, but it
- *  says so (`missing`): "Listen at" where words were asked for reads as a fault of the app. */
+ *  says so (`missing`): an empty band where words were asked for reads as a fault of the app. */
 interface Spoken { lines: SpokenLine[]; missing?: MadeClip['noWords'] }
 const spokenOf = (clip: StoredClip): Promise<Spoken> => inTime((async (): Promise<Spoken> => {
   const episode = await resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid);
