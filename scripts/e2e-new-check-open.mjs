@@ -52,6 +52,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -91,8 +92,12 @@ const EPISODES_RECORD = (checkedAt) => JSON.stringify({ checkedAt, marks: marks(
 // ---- the browser ----------------------------------------------------------
 const { page } = await launchChrome({
   name: 'newopen',
+  // Only the waits in which NOTHING may be asked skip. When a pass starts is measured on the real clock.
+  clock: true,
   args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
+/** `ms` of the page's time, then REST_MS of real time for what a skip does not wait for. */
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 const { send, js, until } = page;
 const t = checker();
 const pageErrors = [];
@@ -185,7 +190,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 
 // ---- helpers --------------------------------------------------------------
 async function seed(entries, { clear = true } = {}) {
-  await send('Page.navigate', { url: `${APP}/privacy` });
+  await send('Page.navigate', { url: `${APP}/robots.txt` }); // no app code: nothing writes after the seed
   await until('document.readyState === "complete"');
   await js(`(() => { ${clear ? 'localStorage.clear();' : ''} const s = ${JSON.stringify(entries)};
     for (const k in s) { if (s[k] === null) localStorage.removeItem(k); else localStorage.setItem(k, s[k]); } return true; })()`);
@@ -208,8 +213,13 @@ const badge = () => js(BOTH);
 const tabName = () => js(`['/music', '/podcasts'].map((h) => { const a = document.querySelector('nav[aria-label="Main"] a[href="' + h + '"]').cloneNode(true);
   a.querySelectorAll('[aria-hidden]').forEach((n) => n.remove());
   return a.textContent.replace(/\\s+/g, ' ').trim(); }).join(' | ')`);
-const staleEpisodes = () => js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:newmarks:guest'));
-  r.checkedAt = 0; localStorage.setItem('bmb:newmarks:guest', JSON.stringify(r)); return true; })()`);
+const MARKS = `JSON.parse(localStorage.getItem('bmb:newmarks:guest') ?? '{}')`;
+/** Make the next pass due. A pass that has only ASKED writes its `checkedAt` when its answer lands, and
+ *  then nothing is due again: wait for that write first. */
+const staleEpisodes = async () => {
+  await until(`${MARKS}.checkedAt > 0`, 5000);
+  return js(`(() => { const r = ${MARKS}; r.checkedAt = 0; localStorage.setItem('bmb:newmarks:guest', JSON.stringify(r)); return true; })()`);
+};
 const sinceCount = () => asked.since.length;
 const waitForSince = async (n, ms) => {
   const end = Date.now() + ms;
@@ -253,7 +263,7 @@ console.log('\n2. A reload inside the throttle asks nothing');
 {
   const before = { since: sinceCount(), publisher: asked.publisher.length };
   await openRoute('/downloads');
-  await wait(6000);
+  await pause(6000);
   t.equal('no episodes request', sinceCount(), before.since);
   t.equal('no artist request', asked.publisher.length, before.publisher);
   t.equal('the number stays', await badge(), '3');
@@ -289,7 +299,7 @@ console.log('\n4. The switch OFF: no number, no check on open');
   const before = sinceCount();
   await staleEpisodes();
   await openRoute('/downloads');
-  await wait(6000);
+  await pause(6000);
   t.equal('a due pass does not run on open', sinceCount(), before);
   t.equal('after a reload, still no number', await badge(), null);
 }
@@ -314,7 +324,7 @@ console.log('\n6. Offline: no pass until the browser is online');
   await openRoute('/downloads');
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   const before = sinceCount();
-  await wait(6000);
+  await pause(6000);
   t.equal('no pass while offline', sinceCount(), before);
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   t.ok('back online, the due pass runs', await waitForSince(before + 1, 8000));
@@ -331,7 +341,7 @@ console.log('\n7. On New, the page and the app share ONE pass');
   // New's own check asks after 1.2 s and the app's after 3 s; the first answer
   // is held past both, so a second pass would have asked by now.
   t.ok('a pass asked', await waitForSince(before + 1, 8000));
-  await wait(5000);
+  await pause(5000);
   t.equal('exactly one request while it was held', sinceCount() - before, 1);
   holdSince = false;
   for (const r of held.splice(0)) r();
@@ -354,7 +364,7 @@ console.log('\n7b. The app\'s pass is running when the reader taps New');
   t.ok('the tap opened Podcasts without a reload', await until(`location.pathname === '/podcasts'`, 8000));
   const NEW_TEXT = `(document.querySelector('main') ?? document.body).innerText`;
   t.ok('New shows the running pass as checking', await until(`/checking/i.test(${NEW_TEXT})`, 5000));
-  await wait(5000);
+  await pause(5000);
   t.equal('New started no second pass', sinceCount() - before, 1);
   holdSince = false;
   for (const r of held.splice(0)) r();
@@ -497,7 +507,7 @@ console.log('\n9. Signed in: no pass until the shows are read AND resolved, then
   const before = sinceCount();
   const tracksBefore = asked.tracks.length;
   await openRoute('/downloads');
-  await wait(3200);
+  await pause(3200);
   t.equal('no pass while the relay read is held', sinceCount(), before);
   holdRelay = false;
   for (const deliver of relayHeld.splice(0)) deliver();
@@ -507,7 +517,7 @@ console.log('\n9. Signed in: no pass until the shows are read AND resolved, then
     return asked.batch.includes(S[2]);
   };
   t.ok('the read landed, and Podcast Index was asked about the uncached show', await batchAsked());
-  await wait(6000);
+  await pause(6000);
   t.equal('no pass on the two shows resolved so far (6 s past the read)', sinceCount(), before);
   holdBatch = false;
   const releasedAt = Date.now();
@@ -522,7 +532,7 @@ console.log('\n9. Signed in: no pass until the shows are read AND resolved, then
   t.equal('it asks about all three shows', asked.since[before]?.ids.slice().sort(), [7201, 7202, 7203]);
   holdTracks = false;
   for (const r of heldTracks.splice(0)) r();
-  await wait(4000);
+  await pause(4000);
   t.equal('exactly one pass, also after the tracks resolve', sinceCount() - before, 1);
   t.ok('the tab counts the 2 new episodes', await until(SIGNED_IN_BADGE(2), 8000));
 
@@ -570,7 +580,7 @@ for (const [w, h, mobile, base] of [[1280, 900, false, 7300], [390, 844, true, 7
   const latestBefore = asked.latest.length;
   const sinceBefore = sinceCount();
   await openRoute('/downloads');
-  await wait(4000);
+  await pause(4000);
   t.equal('signed out with nothing saved: no pass', [asked.latest.length, sinceCount()], [latestBefore, sinceBefore]);
   t.ok('the menu signs in with the extension',
     (await press(signInMenu)) && (await press(nostrRow)) && (await press(extensionRow)));
@@ -609,7 +619,7 @@ console.log('\n11. A signed-in reload inside the throttle asks nothing, and the 
   const before = [asked.latest.length, sinceCount()];
   await openRoute('/downloads');
   t.ok('the number is back after the reload', await until(SIGNED_IN_BADGE(3), 10000));
-  await wait(7000);
+  await pause(7000);
   t.equal('no request', [asked.latest.length, sinceCount()], before);
   t.equal('the number stays', await badge(), '3');
 }
@@ -624,7 +634,7 @@ console.log('\n12. Signed in with an empty list: no pass, no number, no error');
   await seed({ 'bmb:relays': JSON.stringify([frontUrl]), 'bmb:npub': me.npub, 'bmb:signer': 'nip07' });
   const before = [asked.latest.length, sinceCount(), asked.publisher.length];
   await openRoute('/downloads');
-  await wait(7000);
+  await pause(7000);
   t.equal('no pass', [asked.latest.length, sinceCount(), asked.publisher.length], before);
   t.equal('no number on the tab', await badge(), null);
   t.equal('the tabs are named plainly', await tabName(), 'Music | Podcasts');

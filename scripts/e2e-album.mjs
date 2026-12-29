@@ -196,7 +196,7 @@ section('1. An album that cannot fit is refused WHOLE, before one request');
   await wait(2500);
   const c = await control();
   t.ok('the refusal is a sentence that names the album and its size',
-    !!c.alert && c.alert.includes(`Not enough space for this album (${ALBUM_SIZE})`), JSON.stringify(c));
+    !!c.alert && c.alert.includes(`these tracks need ${ALBUM_SIZE}.`), JSON.stringify(c));
   t.equal('...and not one enclosure was requested', requests.length, 0);
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
 }
