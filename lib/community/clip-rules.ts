@@ -41,6 +41,19 @@ export const CLIP_ID_LEN = 10;
 
 export type ClipVisibility = 'public' | 'link';
 
+/** Which of the episode's files a video clip was made from: its main file, or the video
+ *  `<podcast:alternateEnclosure>` beside an audio one. */
+export type ClipVideoFile = 'main' | 'alternate';
+
+/** The tag of a VIDEO clip (Chad, 2026-12-28: "if you're ... clipping video, I feel like we could
+ *  tag that somehow when we make the clip"). The start and the end are times of THIS file. */
+export interface ClipVideo {
+  file: ClipVideoFile;
+  /** As the server read it for the episode at the save, never as the request says. */
+  url: string;
+  type?: string;
+}
+
 /** What the clip page shows even after the episode leaves its feed. */
 export interface ClipSnapshot {
   episodeTitle: string;
@@ -52,6 +65,8 @@ export interface ClipSnapshot {
   feedUrl?: string;
   /** Unix seconds. */
   pubDate?: number;
+  /** Only on a clip made while the picture was on. */
+  video?: ClipVideo;
   /**
    * Not stored any more: the server keeps only what Podcast Index gives (a guest could
    * otherwise put words in a real show's mouth), and the clip page reads the episode's live
@@ -79,6 +94,9 @@ export interface ClipDraft {
    *  no profile and no owner key (`publicClip`). The server keeps the key, so only the
    *  owner can still change or delete the clip. Absent is false. */
   hideName?: boolean;
+  /** The request's word that the picture was on, and of which file. It is not stored: the
+   *  server looks the file up and writes `snapshot.video` (`POST /api/clips`). */
+  video?: ClipVideoFile;
 }
 
 export interface StoredClip extends ClipDraft {
@@ -172,6 +190,19 @@ export function clipTimeProblems(startSec: number, endSec: number, durationSec: 
   return out;
 }
 
+const videoFile = (raw: unknown): ClipVideoFile | undefined =>
+  raw === 'main' || raw === 'alternate' ? raw : undefined;
+
+function cleanVideo(raw: unknown): ClipVideo | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const file = videoFile(r.file);
+  const url = mediaUrl(r.url);
+  if (!file || !url) return undefined;
+  const type = clip(foldLine(r.type), 100);
+  return type ? { file, url, type } : { file, url };
+}
+
 function cleanSnapshot(raw: unknown): ClipSnapshot | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -189,6 +220,8 @@ function cleanSnapshot(raw: unknown): ClipSnapshot | null {
   if (pubDate) out.pubDate = pubDate;
   const transcript = clip(foldLine(r.transcript), CLIP_TRANSCRIPT_MAX);
   if (transcript) out.transcript = transcript;
+  const video = cleanVideo(r.video);
+  if (video) out.video = video;
   return out;
 }
 
@@ -230,6 +263,8 @@ export function validateClipDraft(
   if (itemId) draft.itemId = itemId;
   // Only a literal true hides: a string "false" or 1 from a hostile client changes nothing.
   if (r.hideName === true) draft.hideName = true;
+  const video = videoFile(r.video);
+  if (video) draft.video = video;
   return { ok: true, draft };
 }
 
@@ -357,6 +392,25 @@ export function clipTimeLabel(totalSec: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
+/** A typed time in seconds: `5:45`, `1:02:03`, or digits alone, read as on a microwave (Chad, 2026-12-29):
+ *  the last two are the seconds, so `200` is 2:00 and `14512` is 1:45:12. One or two digits are seconds,
+ *  also over 59 (`90` is 1:30). Null for anything else. */
+export function parseClipTime(text: string): number | null {
+  const colons = text.replace(/^(\d{1,2})(\d\d)$/, '$1:$2').replace(/^(\d{1,4})(\d\d)(\d\d)$/, '$1:$2:$3');
+  const m = /^(?:(?:(\d{1,4}):)?(\d{1,5}):)?(\d{1,2})$/.exec(colons);
+  if (!m) return null;
+  const [h, min, s] = [m[1], m[2], m[3]].map((x) => (x === undefined ? null : Number(x)));
+  if (min !== null && s! > 59) return null;
+  if (h !== null && (m[2].length > 2 || min! > 59)) return null;
+  const sec = (h ?? 0) * 3600 + (min ?? 0) * 60 + s!;
+  return sec <= CLIP_TIME_MAX_SEC ? sec : null;
+}
+
+/** A clip's times in words, "12:34 to 13:32", as the RSS feed and the note on Nostr say them. */
+export function clipRangeLabel(startSec: number, endSec: number): string {
+  return `${clipTimeLabel(startSec)} to ${clipTimeLabel(endSec)}`;
+}
+
 /**
  * The name a clip shows: its title, else "(Clip) <episode title>". A title is required since
  * 2026-12-16 (`title-empty`); the fallback stays for the rows saved before, which keep "".
@@ -397,10 +451,14 @@ function audioTypeOf(url: string): string {
   return 'audio/mpeg';
 }
 
+/** The file that the clip's times belong to: the video of a video clip, else the enclosure.
+ *  The two can be different cuts. */
+const clipFile = (c: Pick<StoredClip, 'enclosureUrl' | 'snapshot'>): string => c.snapshot.video?.url ?? c.enclosureUrl;
+
 /** The episode file at the clip's range (`#t=<start>,<end>`). A player that does not know the
  *  fragment plays the whole episode; a server never receives it. */
-export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | 'endSec'>): string {
-  return `${c.enclosureUrl.split('#')[0]}#t=${c.startSec},${c.endSec}`;
+export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | 'endSec' | 'snapshot'>): string {
+  return `${clipFile(c).split('#')[0]}#t=${c.startSec},${c.endSec}`;
 }
 
 /**
@@ -428,7 +486,7 @@ export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string)
   const s = c.snapshot;
   const makerName = inertText(clip(foldLine(c.ownerName), CLIP_NAME_MAX));
   const from = inertText(s.showTitle ? `From "${s.episodeTitle}", ${s.showTitle}` : `From "${s.episodeTitle}"`);
-  const times = `${clipTimeLabel(c.startSec)} to ${clipTimeLabel(c.endSec)}`;
+  const times = clipRangeLabel(c.startSec, c.endSec);
   const entry: ClipFeedEntry = {
     id: c.id,
     title: inertText(clipDisplayTitle(c)),
@@ -440,7 +498,7 @@ export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string)
     episodeTitle: s.episodeTitle,
     showTitle: s.showTitle,
     audioUrl: clipAudioUrl(c),
-    audioType: audioTypeOf(c.enclosureUrl),
+    audioType: s.video ? /^video\/[\w.+-]+/i.exec(s.video.type ?? '')?.[0] ?? 'video/mp4' : audioTypeOf(c.enclosureUrl),
     startSec: c.startSec,
     durationSec: Math.round((c.endSec - c.startSec) * 100) / 100,
     createdAt: c.createdAt,
