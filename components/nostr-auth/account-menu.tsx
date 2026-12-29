@@ -1,5 +1,6 @@
 'use client';
 import { CLIPS_ON } from '@/lib/clips-flag';
+import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useMenuKeys } from '../use-menu-keys';
 import { usePathname, useRouter } from 'next/navigation';
@@ -13,7 +14,7 @@ import { SETTINGS_PATH, originOf } from '@/lib/settings-groups';
 import { ProfileEditor } from '../profile-editor';
 import { ThemeRow } from '../theme-toggle';
 import { MenuRowFrame, RowChevron } from '../menu-row';
-import { BugIcon, ScissorsIcon, SignOutIcon } from '../icons';
+import { BugIcon, PlaylistIcon, ScissorsIcon, SignOutIcon } from '../icons';
 import { useFavoritesTotal } from '../favorites-settings';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
@@ -173,6 +174,22 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
   );
 }
 
+/**
+ * Close the player, and show `section` of the page under it. The player holds the page still and
+ * puts its old scroll back when it closes (lib/scroll-lock.ts), so the jump that the address
+ * itself asks for is lost there: this one waits for the player to let go.
+ */
+function closePlayerAt(section?: string) {
+  useApp.getState().setPlayerExpanded(false);
+  if (!section) return;
+  let tries = 60;
+  const land = () => {
+    if (document.body.style.position === 'fixed' && tries-- > 0) { requestAnimationFrame(land); return; }
+    document.getElementById(section)?.scrollIntoView();
+  };
+  requestAnimationFrame(land);
+}
+
 /** Two beside each other, each 44px high. */
 const MENU_BUTTON = 'btn-ghost min-h-11 min-w-0 !px-2 text-xs flex items-center justify-center gap-2';
 
@@ -240,9 +257,10 @@ export function AccountMenu({
   // that page is gone and its effect cannot run.
   const collapseOnArrival = useRef<string | null>(null);
   useEffect(() => {
-    if (collapseOnArrival.current && pathname === collapseOnArrival.current) {
+    const [path, section] = collapseOnArrival.current?.split('#') ?? [];
+    if (path && pathname === path) {
       collapseOnArrival.current = null;
-      useApp.getState().setPlayerExpanded(false);
+      closePlayerAt(section);
     }
   }, [pathname]);
   // The settings page is a prefetched shell, so the step works with no connection.
@@ -327,7 +345,8 @@ export function AccountMenu({
       rememberListPlace();
     }
     if (overlay) {
-      if (pathname === to) useApp.getState().setPlayerExpanded(false);
+      const [path, section] = to.split('#');
+      if (pathname === path) closePlayerAt(section);
       else collapseOnArrival.current = to;
     }
     router.push(to);
@@ -500,6 +519,9 @@ export function AccountMenu({
               onClick={() => goTo('/favorites')}
               trailing={<RowChevron />}
             />
+            {/* The visitor's own section of the page (Chad, 2026-12-29: "Let's add my playlists here
+                also"). No count: the number is known only after a request to our store. */}
+            {COMMUNITY_PLAYLISTS_ON && <MenuRowFrame role="menuitem" id="my-playlists" glyph={<PlaylistIcon className="w-4 h-4" />} label="My playlists" onClick={() => goTo('/playlists#my-playlists')} trailing={<RowChevron />} />}
             {/* Alpha only (NEXT_PUBLIC_CLIPS): the listener's own clips, link-only ones too. */}
             {CLIPS_ON && <MenuRowFrame role="menuitem" id="my-clips" glyph={<ScissorsIcon />} label="My clips" onClick={() => goTo('/podcasts/clips')} trailing={<RowChevron />} />}
             {/* Not in the overlay form: the fullscreen player is a media surface, and the

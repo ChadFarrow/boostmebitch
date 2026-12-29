@@ -16,6 +16,8 @@
 //   3. All favorites goes to /favorites with the page's own count, never "0".
 //   4. The keyboard: arrows move, Enter opens the settings, Escape closes the menu.
 //   5. Signed out, with and without a wallet: the ways in, the theme, Settings, the bug report.
+//   7. PLAYLISTS=1, a build with community playlists: "My playlists" stands after All favorites and
+//      opens the visitor's own section of /playlists, its heading just under the pinned switch.
 //   6. 320 x 568 and 390: no horizontal overflow, and the last row is in reach above the dock.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { checker, exit, wait } from './cdp.mjs';
@@ -32,7 +34,7 @@ await P.size(390, 844);
 console.log('\n1. The rows');
 await P.start();
 t.ok('the menu opens', await P.openMenu());
-t.equal('what is used often, and nothing else', await rows(), ['all-favorites', 'theme', 'settings', 'bug', 'signout']);
+t.equal('what is used often, and nothing else', await rows(), ['all-favorites', ...(process.env.PLAYLISTS ? ['my-playlists'] : []), 'theme', 'settings', 'bug', 'signout']);
 t.ok('the header has the stamp, Edit profile and My boosts', await js(`/NOSTR ACCOUNT/.test(${MENU}.querySelector('[data-menu-stamp]')?.textContent ?? '') && /edit profile/i.test(${MENU}.textContent) && /my boosts/i.test(${MENU}.textContent)`));
 const look = await js(`[...${MENU}.querySelectorAll('[data-menu-row]')].map((b) => { const l = b.querySelector('[data-row-label]'); const g = b.querySelector('[data-row-glyph]');
   return { id: b.dataset.menuRow, role: b.getAttribute('role'), h: Math.round(b.getBoundingClientRect().height), x: l && Math.round(l.getBoundingClientRect().left), glyph: !!(g?.textContent.trim() || b.querySelector('svg')) }; })`);
@@ -118,6 +120,34 @@ for (const signedIn of [true, false]) {
     t.equal(`${w}, ${signedIn ? 'signed in' : 'signed out'}: inside the screen, above the dock, the last row in reach`, reach, { over: 0, inside: true, above: true, hit: true });
     await P.closeMenu();
   }
+}
+
+if (process.env.PLAYLISTS) {
+  console.log('\n7. My playlists');
+  // The heading's distance from the foot of the switch: 16px is the section's own margin.
+  const GAP = `Math.round(document.querySelector('#my-playlists h2').getBoundingClientRect().top - document.querySelector('nav[aria-label="Music"]').getBoundingClientRect().bottom)`;
+  for (const [w, h] of [[390, 844], [320, 568], [1280, 900]]) {
+    await P.size(w, h, w < 1000);
+    await P.start(); await P.openMenu();
+    t.equal(`${w}: no count, because no number is known without a request`, await P.value('my-playlists'), null);
+    await press(row('my-playlists'));
+    t.ok(`${w}: it opens /playlists at the section, the menu closed`, await until(`location.pathname + location.hash === '/playlists#my-playlists' && !${MENU} && !!document.querySelector('#my-playlists h2')`, 15000));
+    t.equal(`${w}: ...whose heading has the row's words, with "music"`, await js(`document.querySelector('#my-playlists h2').textContent`), 'My music playlists');
+    t.ok(`${w}: ...just under the pinned switch`, await until(`Math.abs(${GAP} - 16) <= 2`, 4000), String(await js(GAP)));
+    await wait(1500);
+    t.ok(`${w}: ...and it stays there while the lists load`, await js(`Math.abs(${GAP} - 16) <= 2`), String(await js(GAP)));
+    await js('window.scrollTo(0, 0)'); await wait(200);
+    await P.openMenu(); await press(row('my-playlists'));
+    t.ok(`${w}: a press on the page itself goes there again`, await until(`Math.abs(${GAP} - 16) <= 2 && !${MENU}`, 4000), String(await js(GAP)));
+    t.ok(`${w}: no sideways scroll`, await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
+    if (process.env.SHOTS) {
+      mkdirSync(process.env.SHOTS, { recursive: true });
+      writeFileSync(`${process.env.SHOTS}/my-playlists-${w}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    }
+  }
+  await P.start(); await P.openMenu(); await press(row('my-playlists'));
+  await until(`location.pathname === '/playlists'`, 15000); await js('history.back()');
+  t.ok('Back returns to the page before, in one step', await until(`location.pathname === '/listen'`, 8000));
 }
 
 if (process.env.SHOTS) {

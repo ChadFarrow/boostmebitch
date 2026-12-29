@@ -244,6 +244,19 @@ t.ok('…closed only once the address was the boosts page, so a live page cannot
   ((await js('window.__closedAt')) ?? '').startsWith('/npub/'), await js('window.__closedAt'));
 
 // ---------------------------------------------------------------------------
+if (process.env.PLAYLISTS) { // a build with community playlists
+  console.log('\n3b. "My playlists" closes the player and shows the section under it');
+  await signedInPlayerOpen(() => js(`(() => { document.body.style.minHeight = '3000px'; window.scrollTo(0, 60); return 1; })()`));
+  await js(`${TRIGGER}.click()`);
+  await until(`!!${MENU}`, 5000);
+  await js(`${MENU}.querySelector('[data-menu-row="my-playlists"]').click()`);
+  t.ok('the playlists page opens, and the player is closed', await until(`location.pathname === '/playlists' && !${PLAYER_UP}`, 15000), await js('location.pathname'));
+  const GAP = `Math.round(document.querySelector('#my-playlists h2').getBoundingClientRect().top - document.querySelector('nav[aria-label="Music"]').getBoundingClientRect().bottom)`;
+  await wait(1200); // past the slide, and the scroll that the player's lock puts back
+  t.ok('...with "My music playlists" just under the pinned switch', await js(`Math.abs(${GAP} - 16) <= 2`), String(await js(GAP)));
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n4. "sign out" from this menu signs out');
 await signedInPlayerOpen();
 await js(`${TRIGGER}.click()`);
