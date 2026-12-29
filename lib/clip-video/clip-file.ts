@@ -32,7 +32,8 @@ function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
  *  than "l", and the names of a sound look are drawn once, so a late file would never be seen. */
 async function canvasFont(name: string, words: string): Promise<string> {
   const family = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'sans-serif';
-  await inTime(Promise.all([600, 800].map((w) => document.fonts.load(`${w} 40px ${family}`, `${words} abc`))), []);
+  // Each family alone: the last one is the device's own Arial, and a device without it (Android) ended the wait for all.
+  await inTime(Promise.allSettled(family.split(',').flatMap((f) => [600, 800].map((w) => document.fonts.load(`${w} 40px ${f}`, `${words} abc`)))), []);
   return family;
 }
 
