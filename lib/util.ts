@@ -8126,6 +8126,17 @@ export function artCandidates(
 }
 
 /**
+ * The addresses of the cover for a clip's video, in their order. Under a picture the cover is a small tile, and
+ * the copy of 640 is one that the page shows already. With `large` (a sound look) it fills a frame of 1080, so
+ * the largest copy comes first, and the one of 640 is its reserve: a large copy that is late or refused must
+ * not cost the video its cover (Chad's iPhone, 2026-12-29).
+ */
+export function clipCoverUrls({ episodeArt, showArt }: { episodeArt?: string; showArt?: string }, large: boolean): string[] {
+  const at = (width: ArtWidth) => artCandidates(episodeArt, showArt, width, { smallFirst: true });
+  return large ? [...new Set([...at(1024).slice(0, 1), ...at(640).slice(0, 1), ...at(1024)])] : at(640);
+}
+
+/**
  * Whether /api/art should hand a response body to the image decoder.
  *
  * `'decode'` — a declared image type, or one so vague it declares nothing.
