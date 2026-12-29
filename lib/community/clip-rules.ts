@@ -392,6 +392,17 @@ export function clipTimeLabel(totalSec: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
+/** A typed time in seconds: `5:45`, `1:02:03`, or seconds alone (`345`). Null for anything else. */
+export function parseClipTime(text: string): number | null {
+  const m = /^(?:(?:(\d{1,4}):)?(\d{1,5}):)?(\d{1,8})$/.exec(text);
+  if (!m) return null;
+  const [h, min, s] = [m[1], m[2], m[3]].map((x) => (x === undefined ? null : Number(x)));
+  if (min !== null && (m[3].length > 2 || s! > 59)) return null;
+  if (h !== null && (m[2].length > 2 || min! > 59)) return null;
+  const sec = (h ?? 0) * 3600 + (min ?? 0) * 60 + s!;
+  return sec <= CLIP_TIME_MAX_SEC ? sec : null;
+}
+
 /** A clip's times in words, "12:34 to 13:32", as the RSS feed and the note on Nostr say them. */
 export function clipRangeLabel(startSec: number, endSec: number): string {
   return `${clipTimeLabel(startSec)} to ${clipTimeLabel(endSec)}`;

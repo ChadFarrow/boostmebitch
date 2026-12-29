@@ -214,6 +214,13 @@ try {
     }
     await PHONE();
     await wait(500);
+    // Typed on a video clip too, over a picture that is paused (Chad, 2026-12-29).
+    for (const [box, v] of [['start', '1:05'], ['end', '1:17']]) {
+      await js(`${q(`[data-clip-value=${box}]`)}.focus()`);
+      await send('Input.insertText', { text: v });
+    }
+    await js(`document.activeElement.blur()`);
+    t.equal('START and END can be typed with the picture on', await js(`['start', 'end'].map((b) => document.querySelector('[data-clip-value=' + b + ']').value)`), ['1:05', '1:17']);
     const main = await saveClip('Main picture', 60, 72);
     made.push(main);
     const mainRow = main ? await stored(main) : null;

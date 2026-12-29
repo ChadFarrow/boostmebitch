@@ -13,8 +13,8 @@ import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest-key';
 import { clipErrorLine, publishClip } from '@/lib/community/clip-client';
 import {
-  CLIP_DEFAULT_SEC, CLIP_NAME_MAX, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, validateClipFields,
-  cueEnd, type ClipDraft, type ClipProblem,
+  CLIP_DEFAULT_SEC, CLIP_NAME_MAX, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, parseClipTime,
+  validateClipFields, cueEnd, type ClipDraft, type ClipProblem,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
 import { clipVideoOf } from '@/lib/util';
@@ -40,9 +40,10 @@ const subscribeLg = (cb: () => void) => {
 /**
  * "Make a clip" (docs/ui.md, "Clips"; the spec's sketch in
  * docs/superpowers/specs/2026-12-12-clips-design.md). Chad's model is Podverse's mobile
- * clipper: it opens at the time playing, and a TAP ON A TIME BOX SETS IT TO NOW ("you
- * don't have to type in the times which is really nice"), so the listener plays, taps
- * START, plays on, taps END. A tap on a transcript line offers SET START / SET END.
+ * clipper: it opens at the time playing, and ONE TAP SETS A TIME TO NOW ("you don't have
+ * to type in the times which is really nice"), so the listener plays, taps NOW beside
+ * START, plays on, taps NOW beside END. The time itself is a field (Chad, 2026-12-29: "I
+ * can't edit the time for the clip"). A tap on a transcript line offers SET START / SET END.
  *
  * Below `lg:` a transcript gives the sheet TWO VIEWS (Chad, 2026-12-24: "the transcript box
  * is really small and it's hard to kinda scroll through"). It opens on the form, with a few
@@ -93,8 +94,17 @@ export function ClipSheet({
     const end = knownDuration ? Math.min(start + CLIP_DEFAULT_SEC, Math.floor(knownDuration)) : start + CLIP_DEFAULT_SEC;
     return { start, end: end > start ? end : start + CLIP_DEFAULT_SEC };
   });
-  const [start, setStart] = useState(initial.start);
-  const [end, setEnd] = useState(initial.end);
+  const [startSet, setStart] = useState(initial.start);
+  const [endSet, setEnd] = useState(initial.end);
+  /** The words in a time field, from the first key until the field is left. While they are a good
+   *  time they ARE that time, everywhere on the sheet: a phone can press SAVE with no blur first. */
+  const [typed, setTyped] = useState<{ box: Box; text: string } | null>(null);
+  const [timeError, setTimeError] = useState<{ box: Box; line: string } | null>(null);
+  const [typing, setTyping] = useState(false);
+  const typedSec = typed ? parseClipTime(typed.text) : null;
+  const typedGood = typedSec !== null && !(knownDuration && typedSec > Math.floor(knownDuration));
+  const start = typed?.box === 'start' && typedGood ? typedSec : startSet;
+  const end = typed?.box === 'end' && typedGood ? typedSec : endSet;
   const [title, setTitle] = useState('');
   // A guest's credit: typed, optional, shown on the clip with no link (makerCredit).
   const [guestName, setGuestName] = useState('');
@@ -132,7 +142,9 @@ export function ClipSheet({
   // always has (an end not yet past the start, and no title yet: a new sheet opens with no
   // title, so "Give the clip a title." would greet every listener); a louder problem, such
   // as a clip over 5 minutes, shows at once. After SAVE, every problem shows.
-  const shown = tried ? problems
+  // Half a time ("1:0" on the way to "1:02:03") is no problem yet.
+  const shown = typed ? []
+    : tried ? problems
     : problems.some((p) => p !== 'end' && p !== 'too-short' && p !== 'title-empty') ? problems.filter((p) => p !== 'title-empty')
     : [];
   const titleMissing = tried && problems.includes('title-empty');
@@ -171,11 +183,36 @@ export function ClipSheet({
   const myName = (identity?.profile?.display_name?.trim() || identity?.profile?.name?.trim() || '').slice(0, 80);
 
   const now = () => Math.floor(useApp.getState().positionSec);
-  const setStartAt = (t: number) => { setStart(Math.max(0, t)); setFlash('start'); };
-  const setEndAt = (t: number) => {
-    const cap = knownDuration ? Math.floor(knownDuration) + 1 : Infinity;
-    setEnd(Math.min(Math.max(0, t), cap));
-    setFlash('end');
+  const put = (box: Box, t: number) => {
+    const cap = box === 'end' && knownDuration ? Math.floor(knownDuration) + 1 : Infinity;
+    setTyped(null);
+    (box === 'start' ? setStart : setEnd)(Math.min(Math.max(0, t), cap));
+    setFlash(box);
+  };
+  /** The typed time is set, or the old one stays and a line says why. False: it stayed. */
+  const keepTyped = (): boolean => {
+    if (!typed) return true;
+    const { box, text } = typed;
+    if (typedGood) { put(box, typedSec); return true; }
+    setTyped(null);
+    const stays = `${box.toUpperCase()} stays ${clipTimeLabel(box === 'start' ? startSet : endSet)}`;
+    setTimeError({
+      box,
+      line: !text ? `No time typed. ${stays}.`
+        : typedSec === null ? `“${text}” is not a time. ${stays}.`
+        : `Past the end (${clipTimeLabel(knownDuration!)}). ${stays}.`,
+    });
+    return false;
+  };
+  /** SAVE was pressed over a time that cannot be read. The press takes the focus from the field
+   *  first, so at the click the old time stands again, and it would be saved unseen. */
+  const pressedOnBad = useRef(false);
+  /** NOW, or a line of the transcript. What is typed in the OTHER box counts first, as when its
+   *  field is left, and a reason about that box stays: only its own box is new. */
+  const setAt = (box: Box, t: number) => {
+    if (typed && typed.box !== box) keepTyped();
+    setTimeError((e) => (e?.box === box ? null : e));
+    put(box, t);
   };
 
   const preview = (from: number, to: number) => {
@@ -226,6 +263,9 @@ export function ClipSheet({
   };
 
   const save = async () => {
+    const bad = pressedOnBad.current;
+    pressedOnBad.current = false;
+    if (!keepTyped() || bad) return;
     setTried(true);
     // No title: the field takes the focus, so the keyboard is up where the words go.
     if (problems.includes('title-empty')) titleRef.current?.focus();
@@ -236,6 +276,9 @@ export function ClipSheet({
     if (await loadGuestKey().catch(() => null)) return send(true);
     setChoice(true);
   };
+
+  // Short enough for one line at 375 px: on a low screen the keyboard is right under it.
+  const timeErrorLine = timeError && <p id="clip-time-error" className="text-xs text-bone" role="alert" data-clip-time-error>{timeError.line}</p>;
 
   if (!target) return null;
   // Two columns on desktop only when there is a transcript for the right one (PR #902
@@ -269,7 +312,8 @@ export function ClipSheet({
           {saved ? (
             <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={onClose} data-clip-done>Done</button>
           ) : (
-            <button type="button" className="btn-inline min-h-11 px-3 text-bolt font-bold" onClick={() => { void save(); }} disabled={saving} aria-busy={saving} data-clip-save>
+            <button type="button" className="btn-inline min-h-11 px-3 text-bolt font-bold" onPointerDown={() => { pressedOnBad.current = !!typed && !typedGood; }}
+              onClick={() => { void save(); }} disabled={saving} aria-busy={saving} data-clip-save>
               {saving ? 'Saving…' : 'Save'}
             </button>
           )}
@@ -387,29 +431,40 @@ export function ClipSheet({
                 </label>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <TimeBox
-                  label="START" value={start} flash={flash === 'start'}
-                  onSet={() => setStartAt(now())}
-                  onPreview={() => preview(start, end)}
-                  previewLabel="Play the clip"
-                  attr="start"
-                />
-                <TimeBox
-                  label="END" value={end} flash={flash === 'end'}
-                  onSet={() => setEndAt(now())}
-                  onPreview={() => preview(Math.max(start, end - 3), end)}
-                  previewLabel="Play the last 3 seconds"
-                  attr="end"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                {(['start', 'end'] as const).map((box) => (
+                  <TimeBox
+                    key={box}
+                    box={box}
+                    text={typed?.box === box ? typed.text : clipTimeLabel(box === 'start' ? start : end)}
+                    flash={flash === box}
+                    bad={timeError?.box === box}
+                    onType={(text) => { pressedOnBad.current = false; setTimeError(null); setTyped({ box, text }); }}
+                    onFocus={() => setTyping(true)}
+                    onLeave={() => { setTyping(false); keepTyped(); }}
+                    onEnter={keepTyped}
+                    onUndo={typed ? () => setTyped(null) : undefined}
+                    onNow={() => setAt(box, now())}
+                    onPreview={() => preview(box === 'start' ? start : Math.max(start, end - 3), end)}
+                    previewLabel={box === 'start' ? 'Play the clip' : 'Play the last 3 seconds'}
+                  />
+                ))}
               </div>
-              {/* The transcript view has the length under the scrubber. */}
+              {/* The transcript view has the length under the scrubber. On a low screen there is
+                  one line: how to type while a time is typed, else the length. */}
               {!linesView && (
                 <div className="flex flex-col gap-1">
-                  <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
-                  <p className="text-xs text-muted max-lg:[@media(max-height:600px)]:hidden">Tap START or END to set it to the time playing now.</p>
+                  <p className={`text-sm font-mono${typing || timeError ? ' max-lg:[@media(max-height:600px)]:hidden' : ''}`} data-clip-length>Length {clipTimeLabel(length)}</p>
+                  {!timeError && (
+                    <p className={`text-xs text-muted${typing ? '' : ' max-lg:[@media(max-height:600px)]:hidden'}`} data-clip-time-words>
+                      {typing ? TYPE_HINT : 'Type a time, or NOW for the time playing.'}
+                    </p>
+                  )}
+                  {timeErrorLine}
                 </div>
               )}
+              {linesView && timeErrorLine}
+              <span id="clip-type-hint" className="hidden">{TYPE_HINT}</span>
               {shown.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
                   {[...new Set(shown.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
@@ -428,8 +483,8 @@ export function ClipSheet({
                 view={isLg ? 'column' : linesView ? 'open' : 'peek'}
                 onOpen={(i) => { setLinesOpen(true); setPicked(i); }}
                 onPick={setPicked}
-                onSetStart={(i) => { setStartAt(Math.floor(cues[i].startTime)); setPicked(null); }}
-                onSetEnd={(i) => { setEndAt(Math.ceil(cueEnd(cues, i))); setPicked(null); }}
+                onSetStart={(i) => { setAt('start', Math.floor(cues[i].startTime)); setPicked(null); }}
+                onSetEnd={(i) => { setAt('end', Math.ceil(cueEnd(cues, i))); setPicked(null); }}
               />
             ) : (
               <div className="flex-1 min-h-0" />
@@ -490,35 +545,76 @@ export function ClipSheet({
   );
 }
 
-/** START or END: the label and the time (a tap sets it to the time playing now) and ▶. No
+type Box = 'start' | 'end';
+
+/** A phone's number keys have a point and no colon, so the point types the colon. */
+const TYPE_HINT = '5:45 or 1:02:03. Press . for a colon.';
+
+/** START or END: the time, which can be typed, NOW (sets it to the time playing) and ▶. No
  *  ±1s buttons in the box (Chad, 2026-12-12: they took too much room): fine-tune with the
- *  sheet's own −1 / +1 skip buttons, then tap the box again. */
+ *  sheet's own −1 / +1 skip buttons and NOW, or type the time. */
 function TimeBox({
-  label, value, flash, onSet, onPreview, previewLabel, attr,
+  box, text, flash, bad, onType, onFocus, onLeave, onEnter, onUndo, onNow, onPreview, previewLabel,
 }: {
-  label: string;
-  value: number;
+  box: Box;
+  text: string;
   flash: boolean;
-  onSet: () => void;
+  bad: boolean;
+  onType: (text: string) => void;
+  onFocus: () => void;
+  onLeave: () => void;
+  /** False: the time was not taken, and the field keeps the focus. */
+  onEnter: () => boolean;
+  /** Set while something is typed: Escape takes it back, and does not close the sheet. */
+  onUndo?: () => void;
+  onNow: () => void;
   onPreview: () => void;
   previewLabel: string;
-  attr: 'start' | 'end';
 }) {
+  // 1:02:03 always fits its field. The two buttons share the rest, up to 44 px each: 42 px at a
+  // width of 390, 38 at 375, 24 at 320.
+  const small = 'basis-6 grow-[1000] max-w-11 flex items-center justify-center rounded active:bg-bone/10';
   return (
-    <div className={`card p-1 transition-colors ${flash ? 'border-bolt' : ''}`} data-clip-box={attr}>
-      <div className="flex items-stretch gap-1">
-        <button
-          type="button"
-          className="flex-1 min-h-11 text-left px-2 rounded active:bg-bone/10"
-          onClick={onSet}
-          aria-label={`Set ${label.toLowerCase()} to the time playing now (${clipTimeLabel(value)})`}
-          data-clip-set={attr}
-        >
-          <span className="block text-[11px] uppercase tracking-widest text-muted">{label}</span>
-          <span className="block font-mono text-lg" data-clip-value={attr}>{clipTimeLabel(value)}</span>
-        </button>
-        <button type="button" className="min-h-11 min-w-11 flex items-center justify-center text-bone/80 hover:text-bone rounded active:bg-bone/10" onClick={onPreview} aria-label={previewLabel} data-clip-preview={attr}>▶</button>
-      </div>
+    <div className={`card flex items-stretch transition-colors ${flash ? 'border-bolt' : ''}`} data-clip-box={box}>
+      {/* The label is inside the field's own box, so all of it takes the tap. */}
+      <label className="relative basis-[4.5rem] shrink-0 grow">
+        <span className="absolute left-[3px] top-1 text-[11px] leading-4 uppercase tracking-widest text-muted pointer-events-none">{box}</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          enterKeyHint="done"
+          maxLength={10}
+          className={`block w-full h-12 pt-4 pl-[3px] bg-transparent font-mono text-base rounded-none underline decoration-dotted underline-offset-4 focus:no-underline focus-visible:-outline-offset-2 ${bad ? 'decoration-stop' : 'decoration-bone/70'}`}
+          value={text}
+          onChange={(e) => onType(e.target.value.replace(/\s/g, '').replace(/[.,;]/g, ':'))}
+          onFocus={(e) => { onFocus(); e.currentTarget.select(); }}
+          onBlur={onLeave}
+          onKeyDown={(e) => {
+            const field = e.currentTarget;
+            if (e.key === 'Escape' && onUndo) {
+              e.stopPropagation(); e.preventDefault(); onUndo();
+              requestAnimationFrame(() => field.select());
+            }
+            if (e.key !== 'Enter') return;
+            if (onEnter()) field.blur();
+            else requestAnimationFrame(() => field.select());
+          }}
+          aria-invalid={bad || undefined}
+          aria-describedby={bad ? 'clip-time-error clip-type-hint' : 'clip-type-hint'}
+          data-clip-value={box}
+        />
+      </label>
+      <button
+        type="button"
+        className={`${small} text-xs font-bold tracking-wide text-bolt`}
+        onClick={onNow}
+        aria-label={`Now: set the ${box} to the time playing`}
+        data-clip-set={box}
+      >
+        NOW
+      </button>
+      <button type="button" className={`${small} text-bone/80 hover:text-bone`} onClick={onPreview} aria-label={previewLabel} data-clip-preview={box}>▶</button>
     </div>
   );
 }
