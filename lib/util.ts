@@ -237,7 +237,7 @@ export function readTrackCounts(body: unknown, asked: readonly string[]): Record
  *
  * Only keys the client ASKED about, only lower-case 64-hex pubkeys, at most four
  * a feed: anything else is dropped, never guessed. `/playlists` compares them to
- * the signed-in key, and a match lists the feed under "Your music playlists"
+ * the signed-in key, and a match lists the feed under "My music playlists"
  * (Chad, 2026-12-14). An absent URL is "names no maker, or could not read it".
  */
 export function readPlaylistMakers(body: unknown, asked: readonly string[]): Record<string, string[]> {
@@ -2861,12 +2861,12 @@ export function planKnownLiveReads<T extends { id: number; alwaysOn: boolean; ha
  * updater twice with the same previous state, and that showed as a jump of
  * two in development. Nothing here is changed in place.
  */
-export function mergeUpcomingSeen(
-  prev: Readonly<Record<number, readonly LiveShow[]>>,
+export function mergeUpcomingSeen<T extends LiveShow>(
+  prev: Readonly<Record<number, readonly T[]>>,
   askedIds: readonly number[],
-  items: readonly LiveShow[],
-): Record<number, LiveShow[]> {
-  const next: Record<number, LiveShow[]> = {};
+  items: readonly T[],
+): Record<number, T[]> {
+  const next: Record<number, T[]> = {};
   for (const [id, list] of Object.entries(prev)) next[Number(id)] = [...list];
   for (const id of askedIds) delete next[id];
   for (const s of items) delete next[s.feedId];
@@ -7178,6 +7178,57 @@ export function episodeVideo(
   // picture, and only a FILE can come from a download, or fall back to its sound.
   if (alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '')) return alt;
   return { source: ep.enclosureUrl, type: ep.enclosureType };
+}
+
+/**
+ * The video FILE of an episode that a listener clip can name (docs/feeds.md, "Video clips").
+ * `main`: the main file, when it is a video. `alternate`: the one that `pickVideoAlternate`
+ * takes. Undefined for a stream (HLS), which has no fixed file to name a time in.
+ */
+export function clipVideoFile(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+  file: 'main' | 'alternate',
+): AlternateEnclosure | undefined {
+  if (file === 'main') return mainFileIsVideo(ep) ? { source: ep.enclosureUrl, type: ep.enclosureType } : undefined;
+  const alt = pickVideoAlternate(ep);
+  return alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '') ? alt : undefined;
+}
+
+/** Which of its files the picture of this episode comes from, in the words of a clip. */
+export function clipVideoOf(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): 'main' | 'alternate' | undefined {
+  const video = episodeVideo(ep)?.source;
+  if (!video) return undefined;
+  return (['main', 'alternate'] as const).find((file) => clipVideoFile(ep, file)?.source === video);
+}
+
+/** The same address, also when one of them was written another way (`new URL()` escapes it). */
+export function sameFile(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  try { return a === b || new URL(a).toString() === new URL(b).toString(); } catch { return false; }
+}
+
+/**
+ * The episode with the file of a video clip as its video (`episodeVideo`), so that the clip
+ * plays the file its times belong to. An episode that Podcast Index built has no alternates:
+ * the clip brings its own. Where the feed's list is known and no longer names that file, the
+ * feed wins. The same object when nothing changes.
+ */
+export function withClipVideo<E extends Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>>(
+  ep: E,
+  clip: { file: 'main' | 'alternate'; url: string; type?: string },
+): E {
+  const now = episodeVideo(ep)?.source;
+  const listed = ep.alternateEnclosures;
+  if (clip.file === 'main') {
+    if (!mainFileIsVideo(ep) || now === ep.enclosureUrl) return ep;
+    return { ...ep, alternateEnclosures: listed?.filter((a) => !isVideoAlternate(a)) };
+  }
+  if (sameFile(now, clip.url)) return ep;
+  const own = listed ? listed.find((a) => sameFile(a.source, clip.url)) : { source: clip.url, type: clip.type };
+  if (!own) return ep;
+  return { ...ep, alternateEnclosures: [...(listed ?? []).filter((a) => !isVideoAlternate(a)), own] };
 }
 
 /** Above this a file is lossless or nearly so: many times the data, no gain on a phone. */

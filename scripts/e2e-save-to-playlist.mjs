@@ -33,7 +33,7 @@
 // profile only).
 //
 //   NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on npm run dev -- -p 3173
-//   (no NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN: the stub's feeds are on the real one)
+//   (any NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN: the stub's feeds are where this app's own are)
 //   APP_URL=http://localhost:3173 node scripts/e2e-save-to-playlist.mjs   (--headed to watch)
 // The album is the fixture (Tinderbox, as e2e-album.mjs): any `medium=music` album
 // with two or more tracks works.
@@ -59,7 +59,11 @@ const seedDraft = (title) => JSON.stringify({
 const STUB_ID = 'e2e00000-0000-4000-8000-0000000000a1';
 const STUB_TITLE = 'Stub published';
 const stub = { owner: null, updatedAt: '2026-11-20T00:00:00.000Z', served: [], created: null, heldPost: null };
-const feedUrlOf = (id) => `https://www.boostmebuddy.com/feeds/playlists/${id}.xml`;
+// Where THIS app keeps its playlist feeds, in its own words: EDIT is on a row of that address only
+// (`communityIdFromFeedUrl`), and the address is a value of the build.
+const FEEDS = /`(https?:\/\/[^`\s]+\/feeds\/playlists\/)<id>\.xml`/.exec(await (await fetch(`${APP}/llms.txt`)).text())?.[1];
+if (!FEEDS) throw new Error('/llms.txt names no address for a playlist feed');
+const feedUrlOf = (id) => `${FEEDS}${id}.xml`;
 const stubSongs = Array.from({ length: 10 }, (_, i) => ({ feedGuid: `stub-feed-${i}`, itemGuid: `stub-item-${i}` }));
 const json = (v) => Buffer.from(JSON.stringify(v)).toString('base64');
 const summary = () => ({
@@ -168,7 +172,10 @@ async function escape(tab) {
 async function closeDialogs(tab) {
   // Keys go to the FRONT tab; a background tab's Escape can be lost.
   await tab.send('Page.bringToFront');
-  for (let i = 0; i < 6 && await tab.js(`!!document.querySelector('[role="dialog"]')`); i++) await escape(tab);
+  const open = () => tab.js(`[...document.querySelectorAll('[role="dialog"]')].map((d) => d.getAttribute('aria-label') || d.textContent.slice(0, 40)).join(' | ')`);
+  for (let i = 0; i < 6 && await open(); i++) await escape(tab);
+  // What stays open covers the maker, and a letter typed there goes nowhere.
+  if (await open()) throw new Error(`Escape did not close: ${await open()}; the focus: ${await tab.js(`document.activeElement?.getAttribute('aria-label') || document.activeElement?.tagName`)}`);
 }
 
 /** Type at the end of one of the maker's boxes. */
@@ -189,6 +196,9 @@ async function openSheet(tab) {
     await press(tab, more);
     await tab.until(`!!document.querySelector('[data-save-to-playlist]')`, 3000);
   }
+  // The menu takes the focus a frame after it is drawn (`useMenuKeys`). A press before that, which no
+  // person can make, opened the sheet first: the focus then went to the menu BEHIND it, and Escape was lost.
+  await tab.until(`!!document.activeElement?.closest('[role="menu"]')`, 3000);
   await press(tab, '[data-save-to-playlist]');
 }
 // The label turns to "Added to <title>" once the row is added (a screen reader hears the change).
@@ -324,7 +334,7 @@ try {
       const hs = [...document.querySelectorAll('main h2, h2')].map((h) => h.textContent.trim());
       return { first: hs[0], stub: y.textContent.includes(${JSON.stringify(STUB_TITLE)}), tracks: y.textContent.includes('10 tracks'),
         drafts: y.textContent.includes('Repro one'), empty: y.textContent.includes('No music playlists yet') }; })()`);
-    t.equal('/playlists: Your music playlists is the first section', page.first, 'Your music playlists');
+    t.equal('/playlists: My music playlists is the first section', page.first, 'My music playlists');
     t.ok('it lists the published playlist with its track count', page.stub && page.tracks, JSON.stringify(page));
     t.ok('and this device\'s drafts under it, with no "No music playlists yet"', page.drafts && !page.empty, JSON.stringify(page));
     t.equal('/playlists at 390 px: no sideways overflow', await C.js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`), 0);

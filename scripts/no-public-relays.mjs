@@ -48,6 +48,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename } from 'node:path';
+import { fixedDns, fixedFetch } from './fixed-feeds.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -114,7 +115,8 @@ export const pageFence = (relay = 'ws://127.0.0.1:9/') => `(() => {
   function Local(url, protocols) {
     let target = url;
     if (socketRefused(abs(url))) { report('socket', abs(url)); target = ${JSON.stringify(relay)}; }
-    return protocols === undefined ? new Real(target) : new Real(target, protocols);
+    // As what was asked for (\`new.target\`): a stand-in that \`extends\` this one keeps its own \`send\`.
+    return Reflect.construct(Real, protocols === undefined ? [target] : [target, protocols], new.target ?? Local);
   }
   Local.prototype = Real.prototype;
   Real.prototype.constructor = Local;
@@ -249,6 +251,9 @@ for (const [mod, scheme] of [[http, 'http:'], [https, 'https:']]) {
 syncBuiltinESMExports();
 
 if (IS_SERVER) {
+  // The invented shows of the tests. In front of the fence: what it answers goes nowhere.
+  fixedDns();
+  globalThis.fetch = fixedFetch(globalThis.fetch);
   // Answered before Next sees the request, so no build and no route of the app knows it.
   const emit = http.Server.prototype.emit;
   http.Server.prototype.emit = function (event, req, res, ...rest) {
