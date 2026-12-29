@@ -11,7 +11,8 @@
 // WHAT IT PINS, at 390 x 844 (mobile: true), and at 1280 x 800 where the layout differs:
 //   1. The clip maker shows the picture of an episode whose main file is a video, in the form and
 //      in the transcript view, with every control on the screen; also at 375 x 553 and on desktop.
-//      SAVE tags the clip `main`, with the file's address as the SERVER read it.
+//      SAVE tags the clip `main`, with the file's address as the SERVER read it. SAVE VIDEO in the
+//      "Clip saved" window makes the video there, and nothing closes the window by accident.
 //   2. An episode with an extra video: a clip made on Video is tagged `alternate`; one made on
 //      Audio has no tag. (`e2e:clipsapi` sends a false address.)
 //   3. The clip page shows the art and asks for no video before ▶, the picture after it, from
@@ -134,6 +135,49 @@ async function saveClip(title, from, to) {
   await until(`!!document.querySelector('[data-clip-saved]')`, 20000);
   return (await js(`${q('[data-clip-url]')}?.innerText ?? ''`)).split('/clip/')[1]?.trim();
 }
+const inWindow = (sel) => q(`[data-clip-saved] ${sel}`);
+const dialogButton = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === '${label}')`;
+/** SAVE VIDEO in the "Clip saved" window (Chad, 2026-12-29: "Could I have a save button here also?"). */
+/** The podcast host waits until `__hostGo()`, so the work can be looked at. */
+const holdHost = () => js(`(() => { window.__f ??= window.fetch; const wait = new Promise((r) => { window.__hostGo = r; }); window.fetch = (...a) => (/\\.mp4/.test(String(a[0]?.url ?? a[0])) && a[1]?.method !== 'HEAD' ? wait.then(() => window.__f(...a)) : window.__f(...a)); return 1; })()`);
+async function saveInWindow(name, look) {
+  await size(390, 664);
+  await wait(300);
+  await shot(`saved-${name}`);
+  t.ok('the "Clip saved" window has SAVE VIDEO in the row of COPY LINK', await js(`${q('[data-clip-copy]')}.parentElement.contains(${inWindow('[data-clip-save-video]')})`));
+  await click('[data-clip-saved] [data-clip-save-video]');
+  await until(`!!${inWindow('[data-save-make]')}`, 5000);
+  await wait(400);
+  t.ok('...a press shows the panel, MAKE VIDEO on the screen (390 x 664), the focus in it', await js(`(() => { const b = ${inWindow('[data-save-make]')}.getBoundingClientRect(), box = ${q('[data-clip-saved]')}.getBoundingClientRect(); return b.top >= box.top && b.bottom <= Math.min(box.bottom, innerHeight) && ${inWindow('[data-save-video]')}.contains(document.activeElement); })()`));
+  t.ok('...and it says how much data the video uses', await until(`/^Uses about [\\d.]+ (KB|MB) of data\\.$/.test(${inWindow('[data-save-data]')}?.innerText ?? '')`, 5000), await js(`${inWindow('[data-save-data]')}?.innerText ?? ''`));
+  await shot(`saved-${name}-panel`);
+  if (SHOTS) { await size(1280, 800); await shot(`saved-${name}-panel-desktop`); await size(390, 664); }
+  await holdHost();
+  await click(`[data-clip-saved] input[name=look][value=${look}]`);
+  await click('[data-clip-saved] [data-save-make]');
+  t.ok('MAKE VIDEO works in the window', await until(`!!${inWindow('[role=progressbar]')}`, 5000));
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await js('history.back(), 1');
+  await js(`${q('[data-clip-sheet]')}.closest('[role=dialog]').parentElement.click(), 1`);
+  await wait(500);
+  t.ok('...Escape, Back and a press beside it do not close it', await js(`!!${inWindow('[role=progressbar]')} && !(${dialogButton('stop the video')})`));
+  for (const way of ['[data-clip-done]', '[data-clip-cancel]', '[data-clip-mine]']) {
+    await click(way);
+    t.ok(`...${way} asks first`, await until(`!!(${dialogButton('stop the video')})`, 5000));
+    await js(`(${dialogButton('keep it going')}).click(), 1`);
+    await until(`!(${dialogButton('stop the video')})`, 5000);
+  }
+  await js('window.__hostGo(), 1');
+  t.ok('...the video is made there', await until(`!!${inWindow('[data-save-result] video')}`, 60000), await js(`${inWindow('[data-save-message]')}?.innerText ?? ''`));
+  t.ok('...to save, and not to post: the window has its own line for Nostr', await js(`!!${inWindow('[data-save-result] a[download]')} && !${inWindow('[data-post-open]')}`));
+  await wait(400);
+  await shot(`saved-${name}-made`);
+  t.ok('...no sideways scroll', await js(`${q('[data-clip-saved]')}.scrollWidth <= ${q('[data-clip-saved]')}.clientWidth`));
+  await click('[data-clip-done]');
+  t.ok('...and Done closes the window with no question', await until(`!${q('[data-clip-sheet]')}`, 5000));
+  await PHONE();
+}
 const stored = async (id) => (await (await fetch(`${APP}/api/clips/${id}`)).json()).clip;
 /** Postgres gives the keys back in an order of its own. `'no clip'` is not `undefined`, which is a sound clip. */
 const tagOf = (c) => { const v = c ? c.snapshot.video : 'no clip'; return v?.file ? { file: v.file, url: v.url, type: v.type } : v; };
@@ -225,6 +269,7 @@ try {
     made.push(main);
     const mainRow = main ? await stored(main) : null;
     t.equal('the clip is tagged with the main file', tagOf(mainRow), { file: 'main', url: MAIN.enclosure, type: 'video/mp4' });
+    await saveInWindow('video', 'original');
   }
   if (runs(2)) {
     section('2. An episode with an extra video');
@@ -235,6 +280,8 @@ try {
     const sound = await saveClip('Only the sound', 60, 72);
     made.push(sound);
     t.equal('a clip made on Audio has no tag', tagOf(await stored(sound)), undefined);
+    await click('[data-clip-save-video]');
+    t.ok('...and the "Clip saved" window has the panel of a sound clip: one look', await until(`!!${q('[data-clip-saved] [data-save-make]')}`, 5000) && await js(`document.querySelectorAll('input[name=look]').length`) === 0);
     await click('[data-clip-done]');
     await wait(600);
     await js(`(${TOGGLE('Video')}).click()`);
@@ -436,6 +483,37 @@ try {
     await js(`[...document.querySelectorAll('button[aria-label^="Next"]')].find((b) => b.offsetParent && !b.disabled)?.click()`);
     t.ok('⏭ goes to Up Next', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`, 20000), JSON.stringify(await plays()));
     t.ok('...and the clip page has ▶ and its art again', await js(`/PLAY CLIP/.test(${q('[data-clip-play]')}.textContent) && !${q('[data-clip-picture=page]')}.querySelector('video')`));
+
+    // The "Clip saved" window over a player that goes on to another episode: the video is still the clip's.
+    await queueBoth();
+    t.ok('the first episode plays, with the next one in Up Next', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60));
+    t.ok('a sound clip of it', await openSheet() && !!made.push(await saveClip('Stays itself', 60, 72)));
+    await click('[data-clip-saved] [data-clip-save-video]');
+    await until(`!!${inWindow('[data-save-make]')}`, 5000);
+    await js(`(() => { window.__read = []; const f = window.fetch; window.fetch = (...a) => { const u = String(a[0]?.url ?? a[0]); if (/^https?:/.test(u) && !u.startsWith(location.origin)) window.__read.push(new URL(u).pathname); return f(...a); }; })()`);
+    await js(`[...document.querySelectorAll('button[aria-label^="Next"]')].find((b) => b.offsetParent && !b.disabled)?.click()`);
+    t.ok('...the player goes on under the window', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`, 20000), JSON.stringify(await plays()));
+    await js('window.__read.length = 0, 1');
+    await click('[data-clip-saved] [data-save-make]');
+    const file = new URL(EXTRA.enclosure).pathname;
+    t.ok('...and the video is made of the clip\'s own file', await until(`window.__read.includes(${JSON.stringify(file)})`, 20000) && !(await js(`window.__read.includes('/main.mp4')`)), JSON.stringify(await js('window.__read')));
+
+    // "See all my clips" with "Stop the video" must arrive there: the question's own step back undid it.
+    await fresh(`${APP}/privacy`);
+    await playEpisode(MAIN);
+    await openSheet();
+    made.push(await saveClip('Stopped', 60, 72));
+    await click('[data-clip-saved] [data-clip-save-video]');
+    await until(`!!${inWindow('[data-save-make]')}`, 5000);
+    await holdHost();
+    await click('[data-clip-saved] [data-save-make]');
+    await until(`!!${inWindow('[role=progressbar]')}`, 5000);
+    await click('[data-clip-mine]');
+    await until(`!!(${dialogButton('stop the video')})`, 5000);
+    await js(`(${dialogButton('stop the video')}).click(), 1`);
+    t.ok('"See all my clips", "Stop the video": the page opens and the window is shut', await until(`location.pathname === '/podcasts/clips' && !${q('[data-clip-sheet]')}`, 15000), await js('location.pathname'));
+    await wait(1200);
+    t.equal('...and it stays there', await js('location.pathname'), '/podcasts/clips');
 
     await fresh(`${APP}/privacy`);
     await playPage(stale);

@@ -9,6 +9,19 @@
  *  the memory of the device until it is saved. A longer clip gives its first two minutes. */
 export const MAKE_MAX_SEC = 120;
 
+/**
+ * About how many bytes of the podcast host's file a video reads: the clip's part of it, its index
+ * (about 600 bytes a second in an MP4) and the 8 MiB that the library reads ahead. Null when the
+ * size does not fit the length. Bowl After Bowl 470, 6.1 GB and 3:45:26, first 2 minutes: 71 MB
+ * said, 85 MB read, because its start has more bytes a second than the rest.
+ */
+export function videoDataUse(fileBytes: number, fileSec: number | null | undefined, seconds: number): number | null {
+  if (!fileSec || !(fileSec >= seconds)) return null;
+  const perSec = fileBytes / fileSec;
+  if (!(perSec > 5e3 && perSec < 6e6)) return null;
+  return Math.min(fileBytes, perSec * seconds + fileSec * 600 + 8 * 1024 ** 2);
+}
+
 /** The long side of a file. People look at a clip on a phone (Chad, 2026-12-29: "we don't need these
  *  to be super high res"), and the file goes up from one. */
 export const FILE_MAX = 1280;
