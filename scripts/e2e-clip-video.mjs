@@ -197,6 +197,11 @@ try {
       await wait(700);
       t.equal(`${w} x ${h}: every control is on the screen`, await lost(), []);
       t.ok(`${w} x ${h}: the picture is there`, await pictureIn('[data-clip-picture=sheet]'));
+      const [hint, room] = await js(`(() => { const i = ${q('[data-clip-title]')}; const s = getComputedStyle(i); const e = document.createElement('span'); e.textContent = i.placeholder;
+        Object.assign(e.style, { position: 'fixed', whiteSpace: 'pre', fontFamily: s.fontFamily, fontSize: s.fontSize, letterSpacing: s.letterSpacing }); document.body.append(e);
+        const w = e.getBoundingClientRect().width; e.remove(); return [w, i.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)]; })()`);
+      // At 320 px the last letters of the hint are cut; the field's name says it whole.
+      t.ok(`${w} x ${h}: the title field shows its hint`, hint <= room + (w === 320 ? 24 : 0.5), `${hint} px in ${room} px`);
       t.ok(`${w} x ${h}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
       await shot(`maker-${w}x${h}`);
     }
@@ -250,6 +255,7 @@ try {
     t.ok('▶ again plays it again', await playsAt('VIDEO', 89.5, 95));
     await size(1280, 800);
     await wait(600);
+    t.ok('desktop: PLAY CLIP is on the screen, over the bar', await js(`(() => { scrollTo(0, 0); return ${q('[data-clip-play]')}.getBoundingClientRect().bottom <= ${q('[data-mini-player]')}.getBoundingClientRect().top; })()`));
     t.ok('desktop: the picture', await pictureIn('[data-clip-picture=page]'));
     t.ok('...and no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
     await shot('page-desktop-playing');

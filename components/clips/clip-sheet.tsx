@@ -297,11 +297,11 @@ export function ClipSheet({
               {!linesView && <p className="text-xs text-muted truncate max-lg:[@media(max-height:600px)]:hidden">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>}
               {/* The picture, over the title where the screen is high, and small beside it on a
                   low one and in the transcript view: no control and no line leaves the screen. */}
-              <div className={picture ? `flex ${linesView ? 'items-center gap-2' : 'flex-col gap-3 [@media(max-height:760px)]:flex-row [@media(max-height:760px)]:items-center'}` : 'contents'}>
+              <div className={picture ? `flex ${linesView ? 'items-center gap-2' : 'flex-col gap-3 [@media(max-height:760px)]:flex-row [@media(max-height:760px)]:items-center [@media(max-width:350px)]:gap-2'}` : 'contents'}>
               {picture && (
                 <ClipPicture
                   place="sheet" on image={episode.image} artwork={podcast.image || episode.feedImage} title={podcast.title || episode.title} seed={podcast.podcastGuid}
-                  className={linesView ? 'h-14 shrink-0' : 'h-[22dvh] max-w-full self-center shrink-0 lg:h-36 [@media(max-height:760px)]:h-20 [@media(max-height:600px)]:!h-14'}
+                  className={linesView ? 'h-14 shrink-0' : 'h-[22dvh] max-w-full self-center shrink-0 lg:h-36 [@media(max-height:760px)]:h-14 [@media(min-width:351px)_and_(max-width:380px)]:!h-12 [@media(max-width:350px)]:!h-9'}
                 />
               )}
               <label className={`flex flex-col gap-1${picture ? ' min-w-0 flex-1' : ''}`}>
@@ -311,7 +311,7 @@ export function ClipSheet({
                 <input
                   ref={titleRef}
                   className="input text-base max-lg:min-h-11"
-                  placeholder="Clip title (required)"
+                  placeholder={picture ? 'Title (required)' : 'Clip title (required)'}
                   aria-required="true"
                   aria-invalid={titleMissing || undefined}
                   value={title}

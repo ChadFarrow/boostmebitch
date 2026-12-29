@@ -3166,7 +3166,7 @@ export function Player() {
       {/* A video clip's page, or the clip maker, has the picture (`<ClipPicture>`). Out of
           sight until a frame is there: the box has the art under it. */}
       {videoNode && pictureBox && createPortal(
-        <div className={`absolute inset-0 ${coverOverVideo ? 'opacity-0' : ''}`} data-picture-cover={coverOverVideo ? '' : undefined}>
+        <div className={`absolute inset-0 bg-black ${coverOverVideo ? 'opacity-0' : ''}`} data-picture-cover={coverOverVideo ? '' : undefined}>
           <OutPortal node={videoNode} />
         </div>,
         pictureBox,

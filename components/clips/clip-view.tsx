@@ -136,9 +136,10 @@ function ClipPage({ clip }: { clip: StoredClip }) {
 
   return (
     <article className="flex flex-col gap-4" data-clip-page={clip.id}>
-      {/* A video clip: its picture, with the art there until ▶ (docs/ui.md, "Video clips"). */}
+      {/* A video clip: its picture, with the art there until ▶ (docs/ui.md, "Video clips"). At
+          most 40% of the screen's height, so PLAY CLIP stays on the screen of a desktop. */}
       {video && (
-        <ClipPicture place="page" on={loaded} image={episodeArt} artwork={showArt} title={showTitle || episodeTitle} seed={clip.feedGuid} className="w-full">
+        <ClipPicture place="page" on={loaded} image={episodeArt} artwork={showArt} title={showTitle || episodeTitle} seed={clip.feedGuid} className="w-full max-w-[71dvh]">
           {/* A tap on the picture does what the button under it does. That one is the control
               for a keyboard and a screen reader, so this one is no second stop. */}
           <button type="button" tabIndex={-1} aria-hidden disabled={!ready} onClick={onPlay} className="group absolute inset-0 flex items-center justify-center" data-clip-picture-tap>
