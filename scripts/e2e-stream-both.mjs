@@ -159,6 +159,22 @@ async function hearTo(sec) {
   if (left > 0) await skip(left * 1000);
   await wait(300); // a payment that this second started
 }
+/**
+ * Another item plays: what was owed for the one before goes out on the engine's next tick, so up
+ * to a second after the press (0.7 s on the laptop, which a wait of 0.5 s called "not paid").
+ * Wait for it, up to 5 s, then hear three more ticks: a second payment would come in those.
+ */
+async function leaveFor(title) {
+  const from = legs.length;
+  const pressed = Date.now();
+  await tapRow(title);
+  await plays();
+  while (legs.length === from && Date.now() - pressed < 5000) await wait(20);
+  const ms = legs.length > from ? Date.now() - pressed : null;
+  console.log(`         ${ms === null ? 'no payment in 5 s' : `paid ${ms} ms after the press`}`);
+  await skip(3000);
+  await wait(300);
+}
 const goTo = (sec) => js(`(${AU}.currentTime = ${sec}, 1)`);
 const stored = () => js(`Object.fromEntries(Object.keys(localStorage).filter((k) => /^bmb:stream_(on|mode|rate|amount)/.test(k)).sort().map((k) => [k.slice(4), localStorage.getItem(k)]))`);
 /** Unsent sats, by who gets them. */
@@ -266,30 +282,25 @@ const SECTIONS = {
     t.ok('a song of an album plays', await plays());
     await hearTo(200);
     t.ok('the player says the amount per track', /^Streaming 300 sats\/track/.test(await says() ?? ''), await says());
-    await tapRow('Both song 6');
-    await plays();
-    await wait(500);
-    t.equal('it costs the fixed amount', paid(), { Album: 300 });
+    await leaveFor('Both song 6');
+    t.equal('it costs the fixed amount, once', paid(), { Album: 300 });
     const mark = legs.length;
     await hearTo(20);
-    await tapRow('Both song 5');
-    await plays();
-    await wait(500);
+    await leaveFor('Both song 5');
     t.ok('the next one, left after 20 seconds, costs 20 sats', about(paid(mark).Album, 20), JSON.stringify(paid(mark)));
 
     await fresh(both({ 'bmb:stream_mode': 'track' }), ALBUM);
     await tapRow('Both song 5');
     await plays();
     await hearTo(200);
-    await tapRow('Both song 6');
-    await plays();
-    await wait(500);
+    await leaveFor('Both song 6');
     t.equal('per track alone an album pays nothing, as before, and nothing waits', [paid(), await waiting()], [{}, 0]);
   },
   async switches(t) {
     await fresh({});
     t.ok('Settings, Wallet and payments', await goSettings(js, 'wallet'));
-    await until(`!!${ROW('track')}`, 8000);
+    // The price comes after the rows.
+    await until(`!!${ROW('track')}?.querySelector('[data-stream-usd]')`, 8000);
     t.equal('a new device: per minute at 10 is on, per track at 100 is off', await rows(), {
       minute: { on: true, sats: '10', usd: '≈ USD 0.5/h', locked: false }, track: { on: false, sats: '100', usd: '≈ USD 0.09/track', locked: false },
     });
