@@ -346,7 +346,7 @@ t.equal('one upload, before the two events', [uploads.length, signed.filter((k) 
 t.equal('its tags: the show and the episode as a boost note names them, one `clip`, the saved clip, the video, and no payment mark', n1[0]?.tags, [
   ['i', `podcast:guid:${FEED}`, landing('')], ['k', 'podcast:guid'], ['i', `podcast:item:guid:${ITEM}`, landing(`&episode=${ITEM}`)], ['k', 'podcast:item:guid'],
   ['clip', '60.5', '29.5'], ['q', `${KIND}:${aHex}:${C1}`], ['k', String(KIND)], ['r', `https://alpha.boostmebitch.com/clip/${C1}`],
-  ['imeta', `url ${file1}`, 'm video/mp4', `x ${up1?.hash}`, `size ${up1?.size}`, 'dim 720x720', 'duration 29.5'], ['client', 'BoostMeBitch']]);
+  ['imeta', `url ${file1}`, 'm video/mp4', `x ${up1?.hash}`, `size ${up1?.size}`, 'dim 1080x1080', 'duration 29.5'], ['client', 'BoostMeBitch']]);
 t.ok('its text: title, show and episode, times, link, and the file alone on the last line', new RegExp(`^E2E one\\n\\nClip from [^\\n]+: [^\\n]+\\n1:00 to 1:30\\nhttps://alpha\\.boostmebitch\\.com/clip/${C1}\\n\\n${file1}$`).test(n1[0]?.content), n1[0]?.content);
 const w1 = await page.js(`${row(C1)}.innerText`);
 t.ok('it says that the video is in it', /The video is in it\./.test(w1), w1);
