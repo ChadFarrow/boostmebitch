@@ -99,8 +99,9 @@ const seekVideo = async (s) => { for (let i = 0; i < 6; i++) { await js(`(() => 
 const stoppedAt = (tag, end) => until(`(() => { const e = document.querySelector('${tag}'); return e.paused && e.currentTime >= ${end - 0.3} && e.currentTime < ${end + 1.6}; })()`, 20000);
 const go = async (url) => { await send('Page.navigate', { url }); };
 let visits = 0;
-/** A new visit, with nothing remembered. The old page is gone first: it writes its place when it goes. */
-const fresh = async (url) => { await go(`${APP}/privacy?${++visits}`); await until(`location.search === '?${visits}' && document.readyState === 'complete'`, 20000); await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:whats_new', 'x'); return 1; })()`); await go(url); };
+/** A new visit, with nothing remembered. From a page with no player: that one
+ *  writes its place again when it goes. */
+const fresh = async (url) => { await go(`${APP}/llms.txt?${++visits}`); await until(`location.search === '?${visits}' && document.readyState === 'complete'`, 20000); await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:whats_new', 'x'); return 1; })()`); await go(url); };
 const picks = () => js(`localStorage.getItem('bmb:play_as') ?? ''`);
 const PLAY = `[...document.querySelectorAll('button')].find((b) => /^▶ (PLAY|RESUME)/.test(b.textContent.trim()))`;
 const TOGGLE = (word) => `[...document.querySelectorAll('[data-video-toggle] button')].find((b) => b.offsetParent && b.textContent.includes('${word}'))`;
@@ -499,35 +500,41 @@ try {
     t.ok('...and the clip page has ▶ and its art again', await js(`/PLAY CLIP/.test(${q('[data-clip-play]')}.textContent) && !${q('[data-clip-picture=page]')}.querySelector('video')`));
 
     // "Make a clip" over a player that goes on to another episode: SAVE put the old times on the new one.
-    await queueBoth();
-    t.ok('the first episode plays, and "Make a clip" is open', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60) && await openSheet());
-    for (const [box, v] of [['start', '1:05'], ['end', '1:17']]) {
-      await js(`${q(`[data-clip-value=${box}]`)}.focus()`);
-      await send('Input.insertText', { text: v });
-    }
-    await js('document.activeElement.blur(), 1');
-    await type('[data-clip-title]', 'Stays on its episode');
-    await js(NEXT);
-    t.ok('...the player goes on under it', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`, 20000), JSON.stringify(await plays()));
+    const NEXT_PLAYS = `(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`;
+    const leaveIt = async () => {
+      await queueBoth();
+      t.ok('the first episode plays, and "Make a clip" is open', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60) && await openSheet());
+      for (const [box, v] of [['start', '1:05'], ['end', '1:17']]) {
+        await js(`${q(`[data-clip-value=${box}]`)}.focus()`);
+        await send('Input.insertText', { text: v });
+      }
+      await js('document.activeElement.blur(), 1');
+      await type('[data-clip-title]', 'Stays on its episode');
+      await js(NEXT);
+      t.ok('...the player goes on under it', await until(NEXT_PLAYS, 20000), JSON.stringify(await plays()));
+    };
+    await leaveIt();
     t.ok('...the window names its own episode, and says that the player left', await until(`(() => { const s = ${q('[data-clip-sheet]')}; return s.innerText.includes(${JSON.stringify(EXTRA.title)}) && !s.innerText.includes(${JSON.stringify(MAIN.title)}) && /went on to another episode/.test(${q('[data-clip-left]')}?.innerText ?? ''); })()`, 5000), await js(`${q('[data-clip-sheet]')}?.innerText`));
     t.equal('...it does not take the time or the picture of the other episode', await js(`[...document.querySelectorAll('[data-clip-set]')].map((b) => b.disabled).concat(!!document.querySelector('[data-clip-picture=sheet]'))`), [true, true, false]);
     await size(390, 664);
     await shot('maker-left');
     await PHONE();
-    await click('[data-clip-return]');
-    t.ok('PLAY THIS EPISODE goes back to it, at START', await playsAt('AUDIO', 64.5, 75), JSON.stringify(await plays()));
-    t.ok('...with NOW and the player again', await until(`!${q('[data-clip-left]')} && !document.querySelector('[data-clip-set]:disabled')`, 5000));
-    await js(NEXT);
-    await until(`!!${q('[data-clip-left]')}`, 20000);
     await click('[data-clip-save]');
     await until(`!!document.querySelector('[data-start-choice], [data-clip-saved]')`, 20000);
     if (await js(`!!document.querySelector('[data-start-guest]')`)) await click('[data-start-guest]');
     await until(`!!document.querySelector('[data-clip-saved]')`, 20000);
+    t.ok('the player is still on the next one', await js(NEXT_PLAYS), JSON.stringify(await plays()));
     const keptId = (await js(`${q('[data-clip-url]')}?.innerText ?? ''`)).split('/clip/')[1]?.trim();
     made.push(keptId);
     const keptClip = keptId ? await stored(keptId) : null;
     t.equal('SAVE while the player is on the next one: the clip is on the first episode', keptClip && [keptClip.itemGuid, keptClip.enclosureUrl, keptClip.snapshot.episodeTitle, keptClip.startSec, keptClip.endSec, keptClip.title, keptClip.snapshot.video ?? null],
       [EXTRA.guid, EXTRA.enclosure, EXTRA.title, 65, 77, 'Stays on its episode', null]);
+
+    await leaveIt();
+    await click('[data-clip-return]');
+    t.ok('PLAY THIS EPISODE goes back to it, at START', await playsAt('AUDIO', 64.5, 75), JSON.stringify(await plays()));
+    t.ok('...with NOW and the player again', await until(`!${q('[data-clip-left]')} && !document.querySelector('[data-clip-set]:disabled')`, 5000));
+    t.equal('...and the times as they were', await js(`['start', 'end'].map((b) => document.querySelector('[data-clip-value=' + b + ']').value)`), ['1:05', '1:17']);
 
     // The "Clip saved" window over a player that goes on to another episode: the video is still the clip's.
     await queueBoth();
