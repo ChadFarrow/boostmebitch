@@ -260,7 +260,7 @@ lib/v4v/streaming.ts       the engine — 1 Hz timer, playback context, settle e
 components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPulse> · <StreamedRow>
 ```
 
-**One switch, two amounts, one at a time.** `[●— ON]`, then *Per minute* and *Per track*, each with its own number and its own ON/OFF; ON at one turns the other one off. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. Per track, each song and each part of the show between songs pays its amount once, when it ends; an episode with no songs pays once at its end; what is skipped pays nothing. The two numbers live in separate keys, so no switch destroys a number. Defaults: **10 sats/min**, **100 sats/track**.
+**One switch, two amounts, one at a time.** `[●— ON]`, then *Per minute* and *Per track*, each with its own number and its own ON/OFF; ON at one turns the other one off. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. Per track, each song and each part of the show between songs pays its amount once, when it ends; what is skipped pays nothing. It is only for what plays music: an episode with no songs streams per minute or not at all. The two numbers live in separate keys, so no switch destroys a number. Defaults: **10 sats/min**, **100 sats/track**.
 
 **Where the control lives.** The `≋ STREAM` button on the show header, the episode detail page and the fullscreen player all open the *same* show-scoped setting (`useStreamPanel`); the wallet modal renders the same component at **global** scope, above the streamed log. There is no per-episode setting.
 

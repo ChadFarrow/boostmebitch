@@ -160,12 +160,14 @@ function useAmountField(stored: number, min: number, max: number, following: boo
  * every tap of this field and scrolled the switch out of view mid-edit, which reads as the
  * control fighting you. Desktop keeps the compact size from `sm:` up.
  */
-function AmountRow({ unit, field, on, idle, onToggle, usd, readOnly }: {
+function AmountRow({ unit, field, on, idle, wide, onToggle, usd, readOnly }: {
   unit: 'rate' | 'track';
   field: ReturnType<typeof useAmountField>;
   on: boolean;
   /** Why the picked row pays nothing now: streaming itself is off, or per track finds no song. */
   idle: string | null;
+  /** One of the two rows says "Picked": both are as wide as that, so their numbers line up. */
+  wide: boolean;
   onToggle: () => void;
   usd: string | null;
   /** A show that follows the default: the number and the switch are the DEFAULT's. */
@@ -202,7 +204,7 @@ function AmountRow({ unit, field, on, idle, onToggle, usd, readOnly }: {
             aria-describedby={on && idle ? `${id}-idle` : undefined}
             disabled={readOnly}
             onClick={onToggle}
-            className="inline-flex items-center justify-end min-h-11 min-w-11"
+            className={`inline-flex items-center justify-end min-h-11 ${wide ? 'min-w-[4.5rem]' : 'min-w-11'}`}
           >
             <OnOffBox on={on} tone="bolt" idleWord={idle ? 'Picked' : undefined} />
           </button>
@@ -704,14 +706,17 @@ export function StreamRate({
   function streamPerMinute() {
     storage.streaming.setShowMode(showKey!, 'rate');
     storage.streaming.setShowOn(showKey!, true);
+    keepTyped();
     setSaid('This show now streams per minute.');
     // The button goes away with this press, so the focus goes to the row that it turned on.
     setTimeout(() => rows.current?.querySelector<HTMLElement>('[data-stream-amount="rate"] [role="switch"]')?.focus(), 0);
   }
+  const trackIdle = idle ?? (songless ? 'The app found no songs here, so this pays nothing.' : null);
+  const wide = s.mode === 'rate' ? !!idle : s.mode === 'track' && !!trackIdle;
   const amounts = (
     <>
-      <AmountRow unit="rate" field={minute} on={s.mode === 'rate'} idle={idle} onToggle={() => flip('rate')} usd={streamUsdLabel('rate', minute.shown, usdPerBtc)} readOnly={following} />
-      <AmountRow unit="track" field={track} on={s.mode === 'track'} idle={idle ?? (songless ? 'The app found no songs here, so this pays nothing.' : null)} onToggle={() => flip('track')} usd={streamUsdLabel('track', track.shown, usdPerBtc)} readOnly={following} />
+      <AmountRow unit="rate" field={minute} on={s.mode === 'rate'} idle={idle} wide={wide} onToggle={() => flip('rate')} usd={streamUsdLabel('rate', minute.shown, usdPerBtc)} readOnly={following} />
+      <AmountRow unit="track" field={track} on={s.mode === 'track'} idle={trackIdle} wide={wide} onToggle={() => flip('track')} usd={streamUsdLabel('track', track.shown, usdPerBtc)} readOnly={following} />
       <p role="status" className="sr-only" data-stream-said>{said}</p>
     </>
   );

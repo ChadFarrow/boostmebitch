@@ -314,6 +314,8 @@ const SWITCH = (unit) => `${ROW(unit)}?.querySelector('[role="switch"]')`;
 const rows = (look = false) => js(`(() => { const one = (r) => r && { on: r.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true', sats: r.querySelector('input').value, usd: r.querySelector('[data-stream-usd]')?.textContent ?? null, locked: r.querySelector('input').disabled && r.querySelector('[role="switch"]').disabled };
   const look = (r) => r && { box: r.querySelector('[data-row-onoff]').textContent, idle: r.querySelector('[data-stream-idle]')?.textContent ?? null, heard: document.getElementById(r.querySelector('[role="switch"]').getAttribute('aria-describedby'))?.textContent ?? null, colour: getComputedStyle(r.querySelector('[data-row-onoff]')).color, edge: getComputedStyle(r.querySelector('[data-row-onoff]')).borderStyle };
   return ${look ? 'look' : 'one'}(${ROW('rate')}) && { minute: ${look ? 'look' : 'one'}(${ROW('rate')}), track: ${look ? 'look' : 'one'}(${ROW('track')}) }; })()`);
+/** How far the two number boxes stand from one line. */
+const BOXES = `(() => { const [a, b] = [...${TOP}.querySelectorAll('[data-stream-amount] input')].map((e) => Math.round(e.getBoundingClientRect().left)); return a - b; })()`;
 /** What the box of each row looks like, and what stands under it. */
 const looks = () => rows(true);
 /** What a screen reader hears after a press. */
@@ -420,6 +422,7 @@ const SECTIONS = {
     t.ok('...and the line says that nothing streams', /Follows your default\. Per track is only for music, and the app found no songs here, so nothing streams\./.test(await words()), await words());
     const PRESS = `[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Stream this show per minute')`;
     t.ok('the way out is 44 px high, and there is no sideways scroll', await js(`${PRESS}.getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth === document.documentElement.clientWidth`), await js(`${PRESS}.getBoundingClientRect().height`));
+    t.equal('the two number boxes stand under each other', await js(BOXES), 0);
     await shots('dialog-nosongs');
     await tap(PRESS);
     await wait(300);
@@ -818,6 +821,7 @@ const SECTIONS = {
     t.equal('streaming is off: the row that is picked says so, in the colour of an OFF, and a screen reader hears why', await looks(), {
       minute: { box: 'Picked', idle: OFF, heard: OFF, colour: grey, edge: 'dashed' }, track: { box: 'Off', idle: null, heard: null, colour: grey, edge: 'solid' },
     });
+    t.equal('...and the two number boxes stand under each other', await js(BOXES), 0);
     await shots('settings-off');
     await tap(`${TOP}.querySelector('[data-menu-row="streaming"]')`);
     await wait(150);
