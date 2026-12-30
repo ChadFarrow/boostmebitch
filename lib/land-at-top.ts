@@ -2,6 +2,7 @@
 
 import { useLayoutEffect } from 'react';
 import { usePathname } from 'next/navigation';
+import { forgetSearches } from './kept-search';
 
 /**
  * A press on a dock tab or a switch link opens its page AT THE TOP.
@@ -38,6 +39,7 @@ export function landAtTop(e: React.MouseEvent<HTMLAnchorElement>, href: string) 
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   if (href === window.location.pathname) return;
   pending = href;
+  forgetSearches();
 }
 
 /** The other half: mount ONCE, in a component that is on every route. */

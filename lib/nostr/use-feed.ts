@@ -9,6 +9,7 @@ import { savedStampHolds } from './note-payment';
 import { isTestBoostNote } from './test-boost-notes';
 import { mutedWordHit, spamReplyIds } from './reply-spam';
 import { BRANDS } from '../brand';
+import { CLIP_EVENT_ORIGIN } from '../clip-links';
 
 /**
  * Stale-while-revalidate hook for any DiscoveredNote[] surface.
@@ -379,8 +380,9 @@ export function useVisibleNotes(
   );
 }
 
-/** The deploys' own hosts. A link to this site never marks a reply as spam. */
-const SITE_HOSTS: readonly string[] = Object.values(BRANDS).map((b) => new URL(b.origin).host);
+/** The deploys' own hosts, alpha too: every clip note links there (`CLIP_EVENT_ORIGIN`). A link
+ *  to this site never marks a reply as spam. A `clip` tag does not help a reply: anyone can add one. */
+const SITE_HOSTS: readonly string[] = [...Object.values(BRANDS).map((b) => b.origin), CLIP_EVENT_ORIGIN].map((o) => new URL(o).host);
 
 function collectReplies(notes: readonly DiscoveredNote[], out: DiscoveredNote[]): DiscoveredNote[] {
   for (const n of notes) {
@@ -427,3 +429,13 @@ export function useSpamReplyIds(notes: readonly DiscoveredNote[] | null): Readon
  * own thread — weaker, never absent.
  */
 export const SpamReplies = createContext<ReadonlySet<string> | null>(null);
+
+/**
+ * The feed guid of the show that a list of notes stands under: an episode's comments, a show's
+ * page, the thread in the player. Replies inherit it. A clip note gets its ▶ only when it names
+ * THIS show (`<NoteCard>`): a note is found by its item GUID alone, which any feed can copy, so
+ * without this a stranger's note could start another show from this page, and streaming sats
+ * would pay that show. `undefined`: the list stands under no show. `null`: under one that can
+ * have no clips.
+ */
+export const NotesOfShow = createContext<string | null | undefined>(undefined);

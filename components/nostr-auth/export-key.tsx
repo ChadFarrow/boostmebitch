@@ -11,7 +11,7 @@
 // stand and neither is weakened here.
 //
 // What this does instead is a single user-initiated read into component state,
-// rendered once, cleared on unmount. `getKey()` is already the sanctioned
+// rendered once, cleared on unmount. `readKey()` is already the sanctioned
 // in-app read path — provision-spark.ts uses it to derive the wallet seed. The
 // difference that matters is that a person asked, and nothing is left reachable
 // afterwards.
@@ -26,7 +26,7 @@ import { useEffect, useState } from 'react';
 import { useFlash } from '@/lib/use-flash';
 import { nip19 } from 'nostr-tools';
 import { hexToBytes } from '@noble/hashes/utils.js';
-import { getKey } from '@/lib/nostr/local-key-store';
+import { readKey } from '@/lib/nostr/local-key-store';
 import { storage } from '@/lib/storage';
 import { getErrorMessage } from '@/lib/util';
 
@@ -49,9 +49,10 @@ export function ExportKeySection() {
     setBusy(true);
     setErr(null);
     try {
-      const skHex = await getKey();
-      if (!skHex) throw new Error('No key stored on this device.');
-      setNsec(nip19.nsecEncode(hexToBytes(skHex)));
+      const r = await readKey();
+      if (r.kind === 'error') throw new Error('This device did not open your key just now. Unlock the device and try again.');
+      if (r.kind !== 'value') throw new Error('No key stored on this device.');
+      setNsec(nip19.nsecEncode(hexToBytes(r.value)));
     } catch (e) {
       setErr(getErrorMessage(e, 'could not read your key'));
     } finally {
@@ -70,8 +71,8 @@ export function ExportKeySection() {
   }
 
   return (
-    <div className="border-t border-bone/15 mt-4 pt-3 space-y-2">
-      <div className="text-[11px] uppercase tracking-widest text-muted">Your private key</div>
+    <div data-export-key className="py-3 pl-8 border-b border-bone/15 space-y-2">
+      <div className="text-base">Your private key</div>
 
       {!nsec ? (
         <>
@@ -80,7 +81,7 @@ export function ExportKeySection() {
             other Nostr app to sign in as the same person. Anyone who has it is you —
             there is no way to change it.
           </p>
-          <button onClick={() => void reveal()} disabled={busy} className="btn-ghost text-[11px] py-1 px-2">
+          <button onClick={() => void reveal()} disabled={busy} className="btn-ghost">
             {busy ? 'Reading…' : 'Show my private key'}
           </button>
         </>
@@ -93,10 +94,10 @@ export function ExportKeySection() {
             {nsec}
           </code>
           <div className="flex gap-2">
-            <button onClick={() => void copy()} className="btn-ghost text-[11px] py-1 px-2">
+            <button onClick={() => void copy()} className="btn-ghost">
               {copied ? 'Copied ✓' : 'Copy'}
             </button>
-            <button onClick={() => setNsec(null)} className="btn-ghost text-[11px] py-1 px-2">
+            <button onClick={() => setNsec(null)} className="btn-ghost">
               Hide
             </button>
           </div>

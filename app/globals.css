@@ -67,8 +67,8 @@
      py-4 (32px) + tallest row child + bottom border (1px).
      The row is `flex items-center`, so the tallest child sets the height, and
      that is always a .btn-ghost: 20px (text-sm line box) + 16px (py-2) + 2px
-     (border) = 38px. ThemeToggle is 32px and the AccountMenu avatar is w-5 —
-     neither ever wins. 32 + 38 + 1 = 71px.
+     (border) = 38px. The AccountMenu avatar is w-5 and
+     never wins. 32 + 38 + 1 = 71px.
      env() adds the iOS notch / safe-area inset on top.
      From `sm:` the wordmark is `truncate`, so it cannot wrap. Below it, it is
      clamped to two lines of 19px, the 38px of the middle term, so this stays
@@ -264,6 +264,29 @@ body::before {
            border border-bone/30 text-muted transition
            active:translate-y-px;
   }
+  /* THE ACCOUNT MENU on a low screen (375 x 667, with the mini-player over the dock): its rows
+     are 44px, Settings names no groups, the stamp and the name share one line, and the space round
+     the rows is small, so all of it shows without a scroll. `.card >`: a plain `.menu-head` loses
+     to the `pb-3` on the element. */
+  @media (max-height: 700px) {
+    .card > .menu-head { @apply flex items-center gap-2 pb-1.5 mb-0; }
+    .menu-head [data-menu-stamp] { @apply mb-0 shrink-0 tracking-wider; }
+    .menu-rows [data-menu-row] { min-height: 2.75rem; padding-top: 0.25rem; padding-bottom: 0.25rem; }
+    .menu-rows [data-menu-row="settings"] [data-row-value] { display: none; }
+    .menu-rows [data-row-label] { line-height: 1.125rem; }
+    .menu-rows [data-row-value] { line-height: 0.875rem; }
+    .menu-rows > .grid { margin-top: 0.375rem; }
+    .card:has(> .menu-rows) { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+  }
+  /* THE SETTINGS PAGE (`<SettingsPage>`): shared controls, at page size. The parts it holds
+     also stand in a window or a menu, where small print is 11px and a button 27 to 38px. On a
+     page a person sets things with a thumb, so here small print is 13px and a control 44px
+     high. One scope, not a second set of components. */
+  .settings-page .text-\[11px\] { font-size: 0.8125rem; line-height: 1.45; }
+  .settings-page .btn-ghost,
+  .settings-page .btn-mini { min-height: 2.75rem; font-size: 0.75rem; }
+  .settings-page .input { min-height: 2.75rem; }
+  .settings-page .btn-mini { color: rgb(var(--bone)); }
   /* An action INSIDE A SENTENCE — the one place a bordered control may not go,
      because the surrounding prose owns the line box.
 

@@ -9,11 +9,10 @@ import { sparkTurn, sparkWords } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { MenuRowFrame, OnOffBox } from './menu-row';
 import { sparkIsFromKey } from './nostr-auth/provision-spark';
-import { SWITCH_ONLY } from './nostr-auth/site-settings';
 
 /**
  * "Spark wallet backup": the switch, SHOW 12 WORDS and REMOVE BACKUP FROM NOSTR (Chad,
- * 2026-12-21). ONE control in two places: "Nostr settings", and the Spark card's Wallet
+ * 2026-12-21). ONE control in two places: Settings › Nostr (`menu`), and the Spark card's Wallet
  * settings. docs/wallets.md, "The backup switch".
  *
  * **The backup can be the only copy of a wallet with money in it**, so no single press loses it:
@@ -194,7 +193,7 @@ export function SparkBackupSwitch({ identity, place, visible = true }: { identit
     <>
       <MenuRowFrame
         id="spark-backup"
-        role={place === 'menu' ? 'menuitemcheckbox' : 'switch'}
+        role="switch"
         checked={on}
         onClick={press}
         data={{ 'data-nostr-sync': 'spark' }}
@@ -203,7 +202,7 @@ export function SparkBackupSwitch({ identity, place, visible = true }: { identit
         label={place === 'menu' ? 'Spark wallet backup' : 'Back up this wallet to Nostr'}
         value={`${text}${lost ? ' This visit only: this browser did not keep it.' : ''}`}
         valueWarn={lost || (on && !!words && !known)}
-        note={place === 'menu' ? `Default: on${SWITCH_ONLY ? ` · ${SWITCH_ONLY}` : ''}` : 'Default: on. For this account on this device.'}
+        note={place === 'menu' ? undefined : 'For this account on this device.'}
         trailing={<OnOffBox on={on} />}
         rowRef={(el) => { row.current = el; }}
       />

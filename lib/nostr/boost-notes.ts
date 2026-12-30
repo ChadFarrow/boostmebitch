@@ -1,7 +1,7 @@
 import { nip19, finalizeEvent, generateSecretKey } from 'nostr-tools';
 import type { Event, EventTemplate } from 'nostr-tools';
 import type { Boostagram, Episode, FeedNpub, Podcast, BoostResult, ValueTimeSplit } from '../types';
-import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, notePageLine, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
+import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, landingUrl, notePageLine, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
 import type { QuotedZapReceipt } from './zap-summary-receipt';
 import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
@@ -256,8 +256,7 @@ function bmbLandingUrl(podcast: Podcast, episode: Episode | undefined, origin: s
  * this pass nothing and keep the deploy's own.
  */
 export function siteLandingUrl(feedGuid: string, itemGuid?: string, origin: string = SITE_ORIGIN): string {
-  const url = `${origin}/?podcast=${encodeURIComponent(feedGuid)}`;
-  return itemGuid ? `${url}&episode=${encodeURIComponent(itemGuid)}` : url;
+  return landingUrl(origin, feedGuid, itemGuid);
 }
 
 /**

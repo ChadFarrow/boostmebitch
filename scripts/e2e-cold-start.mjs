@@ -236,6 +236,9 @@ async function playAt(k, sec) {
     await until(`${AU}.currentTime > ${sec} + 0.5`, 8000, 100);
   }
 }
+let crashed = false;
+await send('Inspector.enable');
+page.on((m) => { if (m.method === 'Inspector.targetCrashed') crashed = true; });
 /** The phone ends the page (no event reaches it), and the listener opens the app again. */
 async function reopen({ link = SLOW, hostLate = 900, hidden = true } = {}) {
   if (hidden) {
@@ -243,7 +246,12 @@ async function reopen({ link = SLOW, hostLate = 900, hidden = true } = {}) {
       document.dispatchEvent(new Event('visibilitychange')); return 1; })()`);
     await wait(300);
   }
-  await Promise.race([send('Page.crash').catch(() => {}), wait(1000)]);
+  // Chrome says when the page is gone. A fixed second was too short on a busy machine: the next
+  // command then went to the page that was going, and no answer ever came.
+  crashed = false;
+  void send('Page.crash').catch(() => {});
+  for (let i = 0; i < 300 && !crashed; i++) await wait(50);
+  if (!crashed) throw new Error('the page did not end after Page.crash');
   // sessionStorage goes with a home-screen app that was ended; a crashed tab keeps it. The
   // page that empties it is a text file: any page of the app runs the player, which would
   // put the item back and write its records again.

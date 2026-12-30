@@ -23,18 +23,23 @@
 //
 //   npm run build && npm start          # in another terminal
 //   npm run e2e:speed-gaps              # APP_URL=… for another port; ONLY=1b,3 for some sections
+//
+// Its shows are invented (scripts/fixed-feeds.mjs): the real playlist it used until 2026-12-27 lost the rows it asked for.
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SHOW_LIST, TALK_A, TALK_B, TALK_C, fixedMedia } from './fixed-feeds.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 
-const SHOW_A = '2d418249-453a-5714-8abc-5b657570b641'; // Bowl After Bowl
-const SHOW_B = '917393e3-1b1e-5cef-ace4-edaa54e1f810'; // Podcasting 2.0
-const SHOW_C = '290e12c3-91a7-5c30-be14-1837a1a976e2'; // the e2e:artbytes talk show
-/** "Small Group Shows", a real `podcastL` that lists Bowl After Bowl episodes. */
-const LIST_URL = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/smallgroup-shows-playlist.xml';
-const LIST_GUID = '5da03898-d837-435d-9474-4be9a6c95e13';
-/** Chad and Reeds Podcast — a member feed of that playlist ("012. Stay Awhile"). */
-const PODHOME = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
+const SHOW_A = TALK_A.guid;
+const SHOW_B = TALK_B.guid;
+const SHOW_C = TALK_C.guid;
+/** A `podcastL` that lists episodes of the three, and that Podcast Index does not hold. */
+const LIST_URL = SHOW_LIST.url;
+const LIST_GUID = SHOW_LIST.guid;
+/** Its rows, by their titles: two of show A, and one of show C between them. */
+const titleOf = (n) => [TALK_A, TALK_B, TALK_C].flatMap((s) => s.items).find((it) => it.guid === SHOW_LIST.list[n].itemGuid && it.show.guid === SHOW_LIST.list[n].feedGuid).title;
+const [ROW_A, ROW_C, ROW_A2] = [titleOf(0), titleOf(1), titleOf(2)];
+const media = await fixedMedia();
 
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Run \`npm start\` after \`npm run build\`.`);
 
@@ -53,7 +58,7 @@ const MEDIA_LOG = `
 `;
 
 async function open(name, mobile) {
-  const b = await launchChrome({ name, autoplay: true, args: ['--window-size=1200,900'] });
+  const b = await launchChrome({ name, autoplay: true, args: ['--window-size=1200,900', ...media.args] });
   const page = Object.assign(b.page, { done: b.close });
   await page.send('Page.enable');
   await page.send('Runtime.enable');
@@ -126,41 +131,41 @@ if (want('1')) {
   await h.go(`${APP}/privacy`);
   await h.js(`(() => { localStorage.clear(); return true; })()`);
 
-  expectPlay('Bowl After Bowl, direct, untouched', await h.playShow(SHOW_A), 1);
-  t.ok('chip: Bowl After Bowl to 1.5×', await h.chipTo(1.5));
-  expectPlay('Podcasting 2.0, direct, follows the global', await h.playShow(SHOW_B), 1.5);
-  t.ok('chip: Podcasting 2.0 to 1× (global key removed)', await h.chipTo(1));
+  expectPlay('show A, direct, untouched', await h.playShow(SHOW_A), 1);
+  t.ok('chip: show A to 1.5×', await h.chipTo(1.5));
+  expectPlay('show B, direct, follows the global', await h.playShow(SHOW_B), 1.5);
+  t.ok('chip: show B to 1× (global key removed)', await h.chipTo(1));
   let s = await h.stored();
   t.equal('precondition: A=1.5, B=1, no global', s, { [`bmb:playback_rate:${SHOW_A}`]: '1.5', [`bmb:playback_rate:${SHOW_B}`]: '1' });
 
   await h.go(`${APP}/?playlist=${encodeURIComponent(LIST_URL)}`);
   const rowsUp = await h.until(`document.querySelectorAll('li button[data-row-play][aria-label^="Play "]').length > 3`, 60000);
-  t.ok('the Small Group Shows playlist lists its rows', rowsUp);
+  t.ok('the playlist lists its rows', rowsUp);
   const row = (title) => `(() => {
     const li = [...document.querySelectorAll('li')].find((x) => x.textContent.includes(${JSON.stringify(title)}) && x.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'));
     const b = li?.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'); b?.click(); return !!b; })()`;
 
-  expectPlay('playlist row "Episode 465" (Bowl After Bowl)', await h.pressAndPlay(row('Episode 465')), 1.5);
+  expectPlay(`playlist row "${ROW_A}" (show A)`, await h.pressAndPlay(row(ROW_A)), 1.5);
   t.ok('chip: the row to 1.75×', await h.chipTo(1.75));
   s = await h.stored();
-  t.equal('the row saved Bowl After Bowl\'s own speed', s[`bmb:playback_rate:${SHOW_A}`], '1.75');
+  t.equal('the row saved show A\'s own speed', s[`bmb:playback_rate:${SHOW_A}`], '1.75');
   t.ok('nothing saved under the playlist\'s guid', !(`bmb:playback_rate:${LIST_GUID}` in s), JSON.stringify(s));
 
-  expectPlay('row "012. Stay Awhile" (another show, untouched) — same container', await h.pressAndPlay(row('Stay Awhile')), 1.75);
+  expectPlay(`row "${ROW_C}" (another show, untouched) — same container`, await h.pressAndPlay(row(ROW_C)), 1.75);
   t.ok('chip: that row to 1.25×', await h.chipTo(1.25));
   s = await h.stored();
-  t.equal('saved under Chad and Reeds Podcast\'s guid', s[`bmb:playback_rate:${PODHOME}`], '1.25');
+  t.equal('saved under show C\'s guid', s[`bmb:playback_rate:${SHOW_C}`], '1.25');
   t.ok('still nothing under the playlist\'s guid', !(`bmb:playback_rate:${LIST_GUID}` in s), JSON.stringify(s));
 
-  expectPlay('back to the "Episode 464" row — same container, Bowl After Bowl again', await h.pressAndPlay(row('Episode 464')), 1.75);
-  expectPlay('Bowl After Bowl opened directly takes the speed chosen on the row', await h.playShow(SHOW_A), 1.75);
+  expectPlay(`back to show A, row "${ROW_A2}" — same container`, await h.pressAndPlay(row(ROW_A2)), 1.75);
+  expectPlay('show A opened directly takes the speed chosen on the row', await h.playShow(SHOW_A), 1.75);
   await page.done();
 }
 
 // ---------------------------------------------------------------------------
 console.log('\n1b. The same playlist when its container HAS a podcastGuid');
 // ---------------------------------------------------------------------------
-// Podcast Index does not hold Small Group Shows, so `/api/playlist` builds its
+// Podcast Index does not hold this list, so `/api/playlist` builds its
 // container with no `podcastGuid` and a synthetic id — and then the episode's
 // guid wins whatever order `speedShowKey` reads them in. A `podcastL` that PI
 // holds carries its own guid; this gives the container the one its RSS declares
@@ -193,10 +198,10 @@ if (want('1b')) {
   const row = (title) => `(() => {
     const li = [...document.querySelectorAll('li')].find((x) => x.textContent.includes(${JSON.stringify(title)}) && x.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'));
     const b = li?.querySelector('button[data-row-play][aria-label^="Play "], button[data-row-play][aria-label^="Resume "]'); b?.click(); return !!b; })()`;
-  expectPlay('row "Episode 465" plays at Bowl After Bowl\'s 1.5×, not the global 1×', await h.pressAndPlay(row('Episode 465')), 1.5);
+  expectPlay(`row "${ROW_A}" plays at show A's 1.5×, not the global 1×`, await h.pressAndPlay(row(ROW_A)), 1.5);
   t.ok('chip: the row to 2×', await h.chipTo(2));
   const s = await h.stored();
-  t.equal('saved under Bowl After Bowl\'s guid', s[`bmb:playback_rate:${SHOW_A}`], '2');
+  t.equal('saved under show A\'s guid', s[`bmb:playback_rate:${SHOW_A}`], '2');
   t.ok('nothing under the playlist\'s own guid', !(`bmb:playback_rate:${LIST_GUID}` in s), JSON.stringify(s));
   await page.done();
 }
@@ -261,13 +266,16 @@ if (want('2')) {
   // two forward motions, which each remove the item they leave.
   expectPlay('playFromQueue: A → C', await h.pressAndPlay(queueRow(queue[2].title)), 2);
   expectPlay('playFromQueue: C → A', await h.pressAndPlay(queueRow(queue[0].title)), 1.5);
+  // A pressed row goes on TOP, with the one that played under it (#1017), so after these two presses C is next, then B.
+  const order = await h.js(`JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]').map((q) => q.episode.podcastGuid || q.podcast.podcastGuid)`);
+  t.equal('the two presses leave A, C, B', order, [SHOW_A, SHOW_C, SHOW_B]);
 
   // "Next in queue" is offered once no chapter lies ahead, so pause near the end.
   await h.js(`(() => { const a = document.querySelector('audio'); a.pause(); a.currentTime = Math.max(0, a.duration - 5); return true; })()`);
   const offered = await h.until(`!!document.querySelector('${MINI_BAR} button[aria-label="Next in queue"]')`, 15000);
   if (offered) {
     const next = await h.pressAndPlay(`(() => { const b = document.querySelector('${MINI_BAR} button[aria-label="Next in queue"]'); b?.click(); return !!b; })()`);
-    expectPlay('Next in queue (stepTo): A → B', next, 1);
+    expectPlay('Next in queue (stepTo): A → C', next, 2);
   } else {
     t.fail('Next in queue is offered at the end of A', JSON.stringify(await h.js(`[...document.querySelectorAll('${MINI_BAR} button')].map((b) => b.getAttribute('aria-label'))`)));
   }
@@ -277,7 +285,7 @@ if (want('2')) {
   await wait(900);
   const src = await h.srcNow();
   const played = await h.js(`window.__media.filter((m) => m.type === 'playing' && m.src === ${JSON.stringify(src)}).map((m) => m.rate)`);
-  expectPlay('a real ended (handlePlaybackEnded): B → C', drained ? { rate: await h.rateNow(), src, played } : { rate: null, why: 'no advance after ended' }, 2);
+  expectPlay('a real ended (handlePlaybackEnded): C → B', drained ? { rate: await h.rateNow(), src, played } : { rate: null, why: 'no advance after ended' }, 1);
   await page.done();
 }
 
@@ -290,7 +298,7 @@ if (want('3')) {
   await h.go(`${APP}/privacy`);
   await h.js(`(() => { localStorage.clear(); return true; })()`);
 
-  expectPlay('phone: Bowl After Bowl, untouched', await h.playShow(SHOW_A), 1);
+  expectPlay('phone: show A, untouched', await h.playShow(SHOW_A), 1);
   t.ok('phone: the mini-bar has no SPEED chip below lg:', await h.js(`(() => { const c = document.querySelector('${MINI_BAR} button[aria-label^="Playback speed"]'); return !c || c.getBoundingClientRect().width === 0; })()`));
   const openMenu = async () => {
     await h.js(`document.querySelector('button[aria-label^="Open fullscreen player"]')?.click()`);
@@ -320,12 +328,12 @@ if (want('3')) {
   s = await h.stored();
   t.equal('phone: 1× written for the show, the global key removed', s, { [`bmb:playback_rate:${SHOW_A}`]: '1' });
 
-  expectPlay('phone: Podcasting 2.0 follows the global 1×', await h.playShow(SHOW_B), 1);
-  t.ok('phone: menu open on Podcasting 2.0', await openMenu());
+  expectPlay('phone: show B follows the global 1×', await h.playShow(SHOW_B), 1);
+  t.ok('phone: menu open on show B', await openMenu());
   await h.js(`document.querySelector('button[aria-label="Playback speed 5×"]')?.click()`);
   await wait(400);
   t.equal('phone: the 5× tile', await h.rateNow(), 5);
-  expectPlay('phone: Bowl After Bowl keeps its 1× under a global 5×', await h.playShow(SHOW_A), 1);
+  expectPlay('phone: show A keeps its 1× under a global 5×', await h.playShow(SHOW_A), 1);
   expectPlay('phone: a never-touched show takes the global 5×', await h.playShow(SHOW_C), 5);
   await page.done();
 }

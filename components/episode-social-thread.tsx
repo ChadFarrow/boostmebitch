@@ -5,6 +5,7 @@ import {
   noteFromEvent,
   mutedWordHit,
   resolvePublishRelays,
+  NotesOfShow,
   SpamReplies,
   useSpamReplyIds,
   useViewerReposts,
@@ -26,9 +27,12 @@ type ActionState = 'idle' | 'busy' | 'done' | 'error';
 
 export function EpisodeSocialThread({
   entries,
+  feedGuid,
   label = 'Nostr comments',
 }: {
   entries: SocialInteract[];
+  /** The show whose clips may play in this thread (`NotesOfShow`), or null for none. */
+  feedGuid: string | null;
   label?: string;
 }) {
   const [status, setStatus] = useState<ThreadStatus>('loading');
@@ -244,11 +248,13 @@ export function EpisodeSocialThread({
         <>
           {visibleNotes && visibleNotes.length > 0 && (
             <SpamReplies.Provider value={spamIds}>
+              <NotesOfShow.Provider value={feedGuid}>
               <div className="space-y-3">
                 {visibleNotes.map((n) => (
                   <NoteCard key={n.id} note={n} repostedIds={repostedIds} />
                 ))}
               </div>
+              </NotesOfShow.Provider>
             </SpamReplies.Provider>
           )}
           {loadingReplies && (
