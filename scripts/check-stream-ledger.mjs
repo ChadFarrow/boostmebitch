@@ -2050,7 +2050,7 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // says less wins (`saysLess`, pinned above).
   check('a payment says no more than the choice, NOR than the way its sats were heard',
     /const as = saysLess\(streamingName\(\), run\.noneMsat > 0 \? 'none' : run\.anonMsat > 0 \? 'anonymous' : 'name'\);/.test(engine)
-      && /const boostagram = buildBoostagram\(c, bucket, sats, atPositionSec, as\);/.test(engine), true);
+      && /const boostagram = buildBoostagram\(c, run, as\);/.test(engine), true);
   check('a second counts under the choice before it and the one after it',
     /const heard = saysLess\(name, wasHeard\);\s*wasHeard = name;/.test(engine)
       && /anonymous: heard !== 'name',\s*none: heard === 'none',/.test(engine), true);
@@ -2058,7 +2058,12 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
     /function senderFields\(as: StreamName\)[^{]*\{[^}]*\} \{\s*if \(as === 'none'\) return \{\};/.test(engine), true);
   check('…and a payment without a name gets no public record that its key would sign, and None gets none at all',
     [engine.match(/^(?!function).*\bnoteRecord\(c, run, results, boostagram, as\);/gm)?.length, engine.match(/^(?!function).*\bnoteRecord\(/gm)?.length,
-      /if \(!by \|\| !run\.heard \|\| as === 'none'\) return;/.test(engine), /if \(self \? run\.heard\.by !== by \|\| as !== 'name' : /.test(engine)].join(), '1,1,true,true');
+      /\nfunction recordFor\([^\n]*\n {2}const by = recordBy\(\);\n {2}if \(!by \|\| !run\.heard \|\| as === 'none'\) return null;/.test(engine), /if \(self \? run\.heard\.by !== by \|\| as !== 'name' : /.test(engine),
+      /\nfunction noteRecord\([\s\S]*?const record = recordFor\(c, run, as\);[\s\S]*?if \(!record \|\| !run\.heard \|\| msat <= 0\) return;[\s\S]*?keepQuietRecord\(/.test(engine)].join(), '1,1,true,true,true');
+  // A bot that posts automatic boosts reads `nostr`, so the word is left out for no payment whose
+  // record says less than the payment. Behaviour: `e2e:streamrecord`, sections `off` and `private`.
+  check('…and a payment says "do not post" unless its record has the same name, and a place that cannot be private',
+    /return !!place\?\.show && !place\.ask && !place\.episode\?\.ask && \(record\?\.self \|\| as === 'anonymous'\);/.test(engine), true);
   // Which seconds a record may name: the choice before and after each, and the switch.
   check('…nor does time that was not heard under the name: the clock of `markHeard` starts again',
     /const by = recordBy\(\);\s*if \(by !== heardBy\) \{ heardBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);
