@@ -248,6 +248,16 @@ t.ok('the first result is above the keyboard', m.box.top >= 60 && m.first.top + 
 await type('analys');
 t.ok('"1 of 4 found" ends before SHOW', await js(`(() => { const c = document.querySelector('[data-group-count]'); const show = [...c.closest('li').querySelectorAll('button')].find((b) => b.textContent === 'SHOW'); return c.textContent === '1 of 4 found' && c.getBoundingClientRect().right <= show.getBoundingClientRect().left; })()`));
 await shot('downloads-found-phone', { width: 375, height: 667, mobile: true });
+// Large text: the root size that iOS and Android give the page at about 150%.
+const big = await js(`(async () => {
+  document.documentElement.style.fontSize = '24px';
+  await new Promise((r) => setTimeout(r, 300));
+  const right = document.documentElement.clientWidth;
+  const out = [...document.querySelectorAll('[data-library-search] *, [data-dl-section] *')].filter((e) => e.getBoundingClientRect().right > right + 1 && !e.closest('.truncate'));
+  return { over: document.documentElement.scrollWidth - right, out: out.map((e) => (e.textContent || e.tagName).slice(0, 30)).slice(0, 5) };
+})()`);
+t.ok('text at 150%: nothing of the search leaves the screen', big.over <= 0 && big.out.length === 0, JSON.stringify(big));
+await shot('downloads-found-large-text-phone', { width: 375, height: 667, mobile: true });
 await js(`(localStorage.setItem('bmb:theme', 'light'), true)`);
 await go('/downloads');
 await type('analys');
@@ -266,6 +276,11 @@ if (SHOTS) {
   await shot('library-empty-desktop', { width: 1280, height: 800 });
   await type('copenhagen');
   await shot('library-desktop', { width: 1280, height: 800 });
+  await go('/music/saved?list=music&split=feeds');
+  await type('album number 1');
+  await shot('library-list-desktop', { width: 1280, height: 800 });
+  await go('/podcasts/saved');
+  await shot('podcasts-library-desktop', { width: 1280, height: 800 });
   await go('/favorites');
   await shot('favorites-desktop', { width: 1280, height: 800 });
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
