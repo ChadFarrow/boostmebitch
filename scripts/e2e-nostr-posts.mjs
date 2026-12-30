@@ -43,12 +43,6 @@ const open = async (extra = {}, table = true) => {
   const there = await goSettings(js, 'nostr') && await until(`!!${POSTS}`, 5000);
   return there && (!table || await openFineTune(js));
 };
-const picture = async (name, sel = POSTS) => {
-  if (!SHOTS) return;
-  mkdirSync(SHOTS, { recursive: true });
-  await js(`(() => { const r = ${sel}.getBoundingClientRect(); scrollBy(0, r.top - 90); return 1; })()`); await wait(250);
-  writeFileSync(`${SHOTS}/${TWO ? 'two-' : ''}${name}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
-};
 const NONE_YET = TWO ? 'playlists' : 'streamed sats and playlists';
 const NOT_PICKED = `Not picked yet. Boosts go to your feed, nothing else is posted. A choice here also sets ${NONE_YET}.`;
 
@@ -63,10 +57,8 @@ const sections = {
     t.ok('...and that a post is for good', /Posts are public for good\./.test(await all()), await all());
     t.equal('...what a record of streamed sats tells stands there only where they can be posted', /Streamed sats say what you heard, when and what you paid/.test(await all()), !TWO);
     t.equal('"Fine tune" is closed, and says that nothing is picked', [await js(`document.querySelector('[data-fine-tune]').getAttribute('aria-expanded')`), await right(), await js(`!!document.querySelector('[data-posts-table]')`)], ['false', 'not picked yet', false]);
-    await picture('not-picked-phone');
     t.ok('it opens', await openFineTune(js));
     t.equal('...boosts on My feed, the rest on None', await now(), ['', ...kinds('My feed', 'None', 'None')]);
-    await picture('not-picked-open-phone');
     t.equal('to look at the page writes nothing', await stored(), TWO ? [null, null, null] : [null, null, null, null]);
     t.ok('the old rows are gone', await js(`!document.querySelector('[data-nostr-send]') && !/When I boost|When I stream sats/.test(document.querySelector('main').textContent)`));
     await js('history.back()'); await until(`location.pathname === '/settings'`, 8000);
@@ -81,16 +73,13 @@ const sections = {
     t.equal('...the text', await says(), `Posted by you, with your name. Boosts show in your feed, and in the chat of a live stream. ${TWO ? 'Playlists' : 'Streamed sats and playlists'} are public too, but stay quiet.`);
     t.equal('...and "Fine tune"', await right(), 'all the same');
     t.equal('...the person of an extension hears what to allow, with the table closed', /signer asks for kind 3369, choose “always allow”/.test(await all()), !TWO);
-    await picture('my-feed-phone');
     await openFineTune(js);
     t.equal('...every row of the table', await now(), ['My feed', ...kinds('My feed', 'My feed', 'My feed')]);
-    await picture('my-feed-open-phone');
     await press(postAll('Anonymous'));
     t.equal('Anonymous: the playlists go to None', await now(), ['Anonymous', ...kinds('Anonymous', 'Anonymous', 'None')]);
     t.equal('...in the keys too', await stored(), ['1', 'site', ...(TWO ? [] : ['site']), '0']);
     t.ok('...and the text says so', (await says()).endsWith('Playlists aren’t posted.') && /^Posted by /.test(await says()), await says());
     t.ok('...with what an Anonymous boost note costs', /1% of the boost \+ network fee/.test(await all()), await all());
-    await picture('anonymous-open-phone');
     await press(postAll('None'));
     t.equal('None', [await now(), await ls(KEYS.boosts), await ls(KEYS.playlists)], [['None', ...kinds('None', 'None', 'None')], '0', '0']);
     t.ok('...and the text says that the sats still go', /^Nothing is posted\..*The sats still go out\.$/.test(await says()), await says());
@@ -109,7 +98,6 @@ const sections = {
     await press(postAll('My feed')); await press(postCell('boosts', 'Anonymous'));
     t.equal('one row that differs: no button on top is pressed', await now(), ['', ...kinds('Anonymous', 'My feed', 'My feed')]);
     t.equal('...and the text and the right side say it', [await says(), await right()], [`Your own mix. Pick one above to set boosts${TWO ? '' : ', streamed sats'} and playlists again.`, 'your own mix']);
-    await picture('mix-open-phone');
     await press(postCell('boosts', 'My feed'));
     t.equal('...the same for all again: My feed is pressed by itself', await now(), ['My feed', ...kinds('My feed', 'My feed', 'My feed')]);
 
@@ -164,7 +152,6 @@ const sections = {
     await open({ ...mine, 'bmb:stream_name': 'none' }, false);
     t.ok('no name on streamed payments: the text does not say that they are posted', /Streamed sats aren’t posted\./.test(await says()), await says());
     t.ok('...and why, with the table closed', /Streamed sats are not posted: the name on streamed payments is “None” \(Wallet and payments\)/.test(await all()), await all());
-    await picture('held-none-phone');
     await openFineTune(js);
     t.ok('...and at its row with the table open, once', await js(`/is “None”/.test(document.querySelector('[data-choice="streamed"]').textContent) && ${POSTS}.textContent.split('is “None”').length === 2`));
     t.equal('...the choice itself stays', await now(), ['My feed', 'My feed', 'My feed', 'My feed']);
@@ -179,14 +166,12 @@ const sections = {
     await press(postAll('My feed'));
     t.equal('...My feed on top sets them to None, and is pressed', [await now(), await ls(KEYS.streamed)], [['My feed', 'My feed', 'None', 'My feed'], 'none']);
     t.ok('...and says so', /Streamed sats aren’t posted\./.test(await says()) && /can’t go out in your name with Amber: it would open for each payment/.test(await all()), await all());
-    await picture('amber-open-phone');
     await open({ ...mine, 'bmb:signer': 'amber' }, false);
     t.ok('...a My feed from another signer: still not posted, and why', /Streamed sats are not posted with Amber: it would open for each payment/.test(await all()), await all());
     t.equal('...and it stays stored, for that signer', await ls(KEYS.streamed), 'self');
 
     await P.start({ signedIn: false }); await goSettings(js, 'nostr'); await until(`!!document.querySelector('[data-choice="streamed"]')`, 5000);
     t.equal('signed out: the one kind there is, as a row with Anonymous and None', [await js(`!!${POSTS}`), await js(`[...document.querySelectorAll('[data-choice="streamed"] button')].map((b) => b.textContent.trim() + ':' + b.getAttribute('aria-pressed'))`)], [false, ['Anonymous:false', 'None:true']]);
-    await picture('signed-out-phone', `document.querySelector('[data-choice="streamed"]')`);
   },
 
   async lost() {
@@ -218,15 +203,42 @@ const sections = {
       await open({ ...(theme === 'light' ? { 'bmb:theme': 'light' } : {}), 'bmb:stream_name': 'anonymous' });
       if (big) await js(`(() => { document.documentElement.style.fontSize = '200%'; return 1; })()`);
       const bad = {};
-      for (const label of ['My feed', 'Anonymous', 'None']) { await press(postAll(label)); await wait(150); const p = await look(); if (p.length) bad[label] = p; if (label === 'My feed') await picture(`fits-${w}${big ? '-big' : ''}-${theme}`); }
+      for (const label of ['My feed', 'Anonymous', 'None']) { await press(postAll(label)); await wait(150); const p = await look(); if (p.length) bad[label] = p; }
       await press(postCell('boosts', 'My feed')); await wait(150); const p = await look(); if (p.length) bad.mix = p;
-      if (w === 375 || w === 1280) await picture(`mix-${w}-${theme}`);
       t.equal(`${w} x ${h}${big ? ', text at 200%' : ''}, ${theme}: it fits, a cell is 60 by 44, and all of it can be read`, bad, {});
     }
   },
 };
+/** SHOTS=<dir>: the page in each state, for eyes and for the review. A phone is 390 x 844, a desktop 1280 x 800. */
+async function pictures() {
+  mkdirSync(SHOTS, { recursive: true });
+  const mine = { [KEYS.streamed]: 'self', [KEYS.playlists]: '1' };
+  const states = [
+    ['not-picked', {}, false], ['not-picked-open', {}, true], ['my-feed', mine, false], ['my-feed-open', mine, true],
+    ['anonymous-open', { [KEYS.who]: 'site', [KEYS.streamed]: 'site' }, true], ['none', { [KEYS.boosts]: '0' }, false],
+    ['mix-open', { ...mine, [KEYS.who]: 'site' }, true], ['held-open', { ...mine, 'bmb:stream_name': 'none' }, true], ['amber-open', { ...mine, 'bmb:signer': 'amber' }, true],
+  ];
+  for (const [size, w, h, deviceScaleFactor] of [['phone', 390, 844, 3], ['small', 375, 667, 2], ['desktop', 1280, 800, 1]]) for (const theme of ['dark', 'light']) {
+    const look = theme === 'light' ? { 'bmb:theme': 'light' } : {};
+    const save = async (name) => writeFileSync(`${SHOTS}/${TWO ? 'two-' : ''}${name}-${size}${theme === 'light' ? '-light' : ''}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor, mobile: size !== 'desktop' });
+    for (const [name, extra, table] of states) {
+      if (size === 'small' && !/^(not-picked|my-feed-open|mix-open)$/.test(name)) continue;
+      await open({ ...look, ...extra }, table);
+      await js(`(() => { scrollBy(0, ${POSTS}.closest('section').getBoundingClientRect().top - 70); return 1; })()`); await wait(300);
+      await save(name);
+    }
+    if (size === 'small') continue;
+    await P.start({ extra: { ...look, ...mine } }); await P.go('/settings'); await until(`!!${P.row('group-nostr')}`, 8000); await wait(300); await save('list');
+    if (TWO) continue;
+    await P.start({ signedIn: false, extra: look }); await goSettings(js, 'nostr'); await wait(500); await save('signed-out');
+    await P.go('/privacy'); await js(`(() => { [...document.querySelectorAll('p')].find((p) => p.textContent.includes('What I post to Nostr'))?.scrollIntoView({ block: 'center' }); return 1; })()`); await wait(300); await save('privacy');
+  }
+}
+
 for (const name of ONLY) if (!Object.hasOwn(sections, name)) t.fail(`no section "${name}"`);
 for (const [name, run] of Object.entries(sections)) { if (ONLY.length && !ONLY.includes(name)) continue; console.log(`\n${name}`); await run(); }
+if (SHOTS) await pictures();
 
 t.equal('no uncaught page errors', P.errors, []);
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);
