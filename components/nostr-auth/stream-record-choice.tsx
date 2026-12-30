@@ -32,12 +32,12 @@ export function StreamRecordChoice({ npub }: { npub: string | null }) {
       : self && name === 'anonymous' ? 'These records go out as Anonymous: the name on streamed payments is “Anonymous” (Wallet and payments).'
         : self && amber ? 'Nothing goes out: Amber would open for each streamed payment. Choose Anonymous or None.'
           : self && end === 'no' ? 'Stopped: your signer said no. Press My feed to try again.'
-            : self && end === 'other' ? 'Your signer answered with another account. Change the account there. The app asks again the next time you open the app.'
-              : self && end === 'silent' ? 'Your signer did not answer. The app asks it again the next time you open the app.'
-                : end === 'relays' ? `${self ? 'Your relays' : 'The relays'} refused these records. The app tries again the next time you open the app.` : null;
+            : self && end === 'other' ? 'Your signer answered with another account. Change the account there. The app asks again the next time you open it.'
+              : self && end === 'silent' ? 'Your signer did not answer. The app asks again the next time you open it.'
+                : end === 'relays' ? `${self ? 'Your relays' : 'The relays'} refused these records. The app tries again the next time you open it.` : null;
   const now = held
     ?? (value === 'none' ? 'No record goes out. Your sats still stream.'
-      : `Each streamed payment makes a public record, for good${self && signerKind() !== 'local' ? '. If your signer asks each time, choose “always allow” there for kind 3369' : ''}.`);
+      : `Each streamed payment makes a public record${self && signerKind() !== 'local' ? '. If your signer asks each time, choose “always allow” there for kind 3369' : ''}.`);
   return (
     <ChoiceRow
       id="streamed"
@@ -67,7 +67,10 @@ export function StreamRecordChoice({ npub }: { npub: string | null }) {
           <span className="text-bone">Anonymous</span>: signed by {BRAND.domain}. It says what was
           paid, how much and when, and nothing about you.
         </p>
-        <p>Both are public for good. They do not show in a timeline, but anyone can look them up.</p>
+        <p>
+          {npub ? 'Both are public for good. They do not show in a timeline, but anyone can look them up.'
+            : 'It is public for good. It does not show in a timeline, but anyone can look it up.'}
+        </p>
       </div>
     </ChoiceRow>
   );

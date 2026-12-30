@@ -771,6 +771,7 @@ const SECTIONS = {
     await fresh(out);
     t.ok('signed out the row is there too', await openRow());
     t.equal('...with two choices, on None', [await options(), await state()], [['Anonymous', 'None'], 'None']);
+    t.ok('...and it says what is public, of the one that there is', /nothing about you.*It is public for good.*anyone can look it up/.test(await rowText()) && !/My feed|Both/.test(await rowText()), await rowText());
     await js('scrollTo(0, 0)'); await wait(200);
     await shot('signed-out-phone');
     await choose('Anonymous');
