@@ -280,6 +280,8 @@ await js(`(document.documentElement.style.fontSize = '24px', true)`);
 await wait(300);
 await js(`(document.querySelector('[data-library-search]').scrollIntoView(), true)`);
 await shot('downloads-found-large-text-phone', { width: 375, height: 667, mobile: true });
+// A ninth song: with eight the list has no box.
+await put([{ key: 'ninth', title: 'Ninth Song', feedTitle: 'Ninth Record', feedGuid: 'g-ninth', feedMedium: 'music', sizeBytes: 5e6 }]);
 await go('/music/saved?list=downloaded');
 await type('analys');
 t.ok('the whole DOWNLOADED list has the box and no section DELETE', /1 of 4 found/.test(await sec('music')) && await js(`!document.querySelector('[data-dl-section-delete]')`), await sec('music'));
