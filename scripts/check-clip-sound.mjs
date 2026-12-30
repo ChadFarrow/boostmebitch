@@ -51,7 +51,7 @@ const forms = [
 ];
 for (const [name, boxes] of forms) {
   const found = await findSound(host(...boxes));
-  equal(`${name}: the sound's track and its pieces`, found && [found.track.type, found.track.end - found.track.at, found.pieces], ['trak', SOUND.length, 5]);
+  equal(`${name}: the sound's track and its pieces`, found && [found.track.type, found.track.end - found.track.at, found.pieces, found.plain], ['trak', SOUND.length, 5, 0]);
   equal('...with little read, and nothing of the picture\'s table', [looks <= 8, read <= looks * 16 * 1024], [true, true]);
   const whole = Buffer.concat(boxes);
   equal('...at its place', whole.subarray(found.track.at, found.track.end).equals(SOUND), true);
@@ -84,6 +84,9 @@ equal('a table that is longer than its box: null', [
   placesOf(trak('soun', [RUNS, box('stsz', u32(0, 0, 900, 1)), wide]), 0, [10], false),
   placesOf(trak('soun', [box('stsc', u32(0, 900, 1, 2, 1)), sizes, wide]), 0, [10], false),
 ], [null, null, null]);
+const began = performance.now();
+const huge = placesOf(trak('soun', [box('stsc', u32(0, 1, 1, 0xffffffff, 1)), box('stsz', u32(0, 2, 0xffffffff)), box('stco', u32(0, 1, 100))]), 4_000_000_000, [2, 2], false);
+equal('a piece that says it holds billions: no step for each of them', [huge, performance.now() - began < 200], [[{ at: 8_000_000_100, size: 2 }, { at: 8_000_000_102, size: 2 }], true]);
 equal('pieces of no packets: null, and no endless loop', placesOf(trak('soun', [box('stsc', u32(0, 1, 1, 0, 1)), sizes, wide]), 0, [10], false), null);
 
 // ---- the requests --------------------------------------------------------------------------------
@@ -97,15 +100,18 @@ const many = Array.from({ length: 2000 }, (_, i) => i).reduce((p, i) => [...p, {
 const asks = joinPlaces(many);
 equal('too many pieces: the nearest are joined, and the limit holds', asks.length <= MAX_ASKS + total(asks) / (4 * 1024 ** 2), true);
 equal('...every packet is in one request, once', [asks[0].first, asks.at(-1).last, asks.every((a, i) => !i || a.first === asks[i - 1].last + 1), asks.every((a) => many[a.first].at === a.from && many[a.last].at + many[a.last].size - 1 === a.to)], [0, 1999, true, true]);
-equal('...and the same when all gaps are alike: no more than the whole stretch', joinPlaces(row(3605, 532, 40_000)).length <= MAX_ASKS, true);
+const alike = joinPlaces(row(410, 5000, 150_000));
+equal('...also when all gaps are alike: a few pieces over it do not bring the whole stretch', [alike.length, total(alike) < 4e6], [MAX_ASKS, true]);
 equal('no request over 4 MB', joinPlaces(row(3605, 532, 12_000)).every((a) => a.to - a.from < 4 * 1024 ** 2), true);
 equal('a piece that stands before the last one is a request of its own', joinPlaces([{ at: 5000, size: 10 }, { at: 100, size: 10 }]).length, 2);
 
 // ---- what the panel says -------------------------------------------------------------------------
-const say = (tables, pieces, ...of) => Math.round(soundDataUse({ head: [], track: { type: 'trak', at: 0, body: 8, end: tables }, pieces }, ...of) / 1e5) / 10;
+const say = (tables, pieces, ...of) => Math.round(soundDataUse({ head: [], track: { type: 'trak', at: 0, body: 8, end: tables }, pieces, plain: 0 }, ...of) / 1e5) / 10;
 equal('Bowl After Bowl 470, 2 minutes: 5 MB and not 71', say(3_226_398, 40_577, 6_137_227_661, 13_525.6, 120), 5.2);
 equal('a file with a piece for each picture: most of it is read', say(4_633_841, 293_601, 7_540_028_379, 9787, 120) > 60, true);
-equal('a length that does not fit: nothing is said', soundDataUse({ head: [], track: { type: 'trak', at: 0, body: 8, end: 9 }, pieces: 5 }, 1e9, 60, 120), null);
+equal('a length that does not fit: nothing is said', soundDataUse({ head: [], track: { type: 'trak', at: 0, body: 8, end: 9 }, pieces: 5, plain: 0 }, 1e9, 60, 120), null);
+
+equal('plain PCM says its own amount: 192 kB a second', Math.round(soundDataUse({ head: [], track: { type: 'trak', at: 0, body: 8, end: 9 }, pieces: 7200, plain: 192_000 * 3600 }, 2e9, 3600, 60) / 1e5) / 10 >= 11.5, true);
 
 console.log(fails ? `check:clipsound — ${fails} failed` : `check:clipsound — all ${count} ok`);
 process.exit(fails ? 1 : 0);

@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { httpUrl } from '@/lib/util';
+import { httpUrl, isVideoFile } from '@/lib/util';
 import { clipFileWords, isMade, makeClipFile } from '@/lib/clip-video/clip-file';
 import { LOOKS, MAKE_MAX_SEC, looksOf, makePercent, tooLongForVideo, videoDataUse, type LookId, type MakeStep } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
@@ -68,15 +68,12 @@ export function SaveVideoButton({ open, panelId, onClick, mayPost = true, of, di
   );
 }
 
-/** A clip that was made on the sound can stand on a main file that is a video all the same. */
-const isVideoFile = (clip: StoredClip, url: string): boolean => !!clip.snapshot.video || /\.(mp4|m4v|mov)(\?|$)/i.test(url);
-
 /** About how much a video reads from the podcast host, with the picture and with the sound only. The size is
  *  the host's own answer to a HEAD, because a feed's `length` is often wrong. Null when the host does not tell
  *  it to a page. For the sound the file's own tables are looked at too, once a look asks for it (`sound`): how
  *  much picture comes with it depends on how the file was made. Where the sound cannot be read alone it costs
- *  as much as the picture. */
-function useDataUse(url: string, seconds: number, fileSec: number | null | undefined, ask: boolean, sound: boolean): { picture: number | null; sound: number | null } {
+ *  as much as the picture, when it has one (`pictured`). A question that failed says nothing. */
+function useDataUse(url: string, seconds: number, fileSec: number | null | undefined, ask: boolean, sound: boolean, pictured: boolean): { picture: number | null; sound: number | null } {
   const [host, setHost] = useState<{ size: number; at: string } | null>(null);
   const [alone, setAlone] = useState<{ bytes: number | null } | null>(null);
   // https, as `make.ts` reads it.
@@ -99,10 +96,11 @@ function useDataUse(url: string, seconds: number, fileSec: number | null | undef
     const control = new AbortController();
     const timer = setTimeout(() => control.abort(), 8000);
     // Where the redirects end: a prefix counts no download, and WebKit keeps the range (`part-reader.ts`).
-    void soundUseOf(host.at, host.size, fileSec, seconds, control.signal).then((bytes) => { if (!control.signal.aborted) setAlone({ bytes }); }).finally(() => clearTimeout(timer));
+    void soundUseOf(host.at, host.size, fileSec, seconds, control.signal).then((bytes) => { if (!control.signal.aborted) setAlone({ bytes }); }).catch(() => {}).finally(() => clearTimeout(timer));
     return () => { clearTimeout(timer); control.abort(); };
   }, [wanted, host, fileSec, seconds]);
-  return { picture, sound: picture && alone && Math.min(alone.bytes ?? picture, picture) };
+  const read = alone && (alone.bytes ?? (pictured ? picture : null));
+  return { picture, sound: picture && read && Math.min(read, picture) };
 }
 
 /**
@@ -179,7 +177,8 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
     panel.current?.focus({ preventScroll: true });
     panel.current?.scrollIntoView({ block: 'nearest' });
   }, [shown, inWindow]);
-  const dataUse = useDataUse(url, seconds, clip.durationSec, shown && isVideoFile(clip, url), !!soundOnly);
+  const dataUse = useDataUse(url, seconds, clip.durationSec, shown && (!!video || isVideoFile(url)), !!soundOnly, !!video);
+  // A clip that was made on the sound can stand on a file with a picture all the same, or on an MP4 with none.
   const about = soundOnly ? dataUse.sound : dataUse.picture;
   const aboutNow = useRef(about);
   useEffect(() => { aboutNow.current = about; }, [about]);
@@ -199,7 +198,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
     // The size of the file can come while it is read, and must not move the bar back.
     const onProgress = (s: MakeStep) => { setStep(s); setPct((p) => Math.max(p, makePercent(s, aboutNow.current))); };
     try {
-      const out = await makeClipFile(clip, url, look, onProgress, signal, { again: made?.look === look, spoken: words, about: dataUse.picture });
+      const out = await makeClipFile(clip, url, look, onProgress, signal, { again: made?.look === look, spoken: words, about: video ? dataUse.picture : null });
       if (signal.aborted) return;
       setMade({ clip: out, file: new File([out.blob], fileName(title), { type: 'video/mp4' }), src: URL.createObjectURL(out.blob), look });
     } catch (e) {

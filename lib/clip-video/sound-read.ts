@@ -4,7 +4,7 @@
 
 import { BufferTarget, CustomSource, EncodedAudioPacketSource, EncodedPacket, EncodedPacketSink, Input, type InputFormat, Mp4OutputFormat, Output } from 'mediabunny';
 import type { ReadRange } from './mp3';
-import { findSound, joinPlaces, placesOf, soundIndex, type Ask } from './sound-parts';
+import { MAX_ASKS, findSound, joinPlaces, placesOf, soundIndex, type Ask } from './sound-parts';
 
 /** At a time. A host with HTTP/1.1 gives a browser 6 lines, and the player can need some of them. */
 const AT_ONCE = 4;
@@ -93,7 +93,8 @@ export async function readSoundPart(read: ReadRange, formats: InputFormat[], sta
     // The places in the index are those of the real file, so this one says that it is as long as any.
     source: new CustomSource({
       getSize: () => Number.MAX_SAFE_INTEGER,
-      read: (from, to) => { const b = new Uint8Array(to - from); b.set(index.subarray(Math.min(from, index.length), to)); return b; },
+      // Only the index is read here. A broken table can name a packet of some GB, and the library makes room for it.
+      read: (from, to) => { if (to - from > index.length + 1024 ** 2) throw new Error('not in the index'); const b = new Uint8Array(to - from); b.set(index.subarray(Math.min(from, index.length), to)); return b; },
     }),
   });
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
@@ -116,8 +117,12 @@ export async function readSoundPart(read: ReadRange, formats: InputFormat[], sta
     const places = placesOf(table, packets[0].sequenceNumber, packets.map((p) => p.byteLength), codec.startsWith('pcm-'));
     if (!places) return null;
 
+    // Pieces in backward order can be tens of thousands of requests: no real file has them.
+    const asks = joinPlaces(places);
+    if (asks.length > 2 * MAX_ASKS) return null;
+
     const data: Uint8Array[] = [];
-    const all = await readAll(read, joinPlaces(places), (ask, bytes) => {
+    const all = await readAll(read, asks, (ask, bytes) => {
       for (let i = ask.first; i <= ask.last; i += 1) data[i] = bytes.slice(places[i].at - ask.from, places[i].at - ask.from + places[i].size);
     }, watch);
     if (!all) return null;

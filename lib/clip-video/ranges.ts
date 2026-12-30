@@ -24,8 +24,9 @@ export function rangeOf(host: PartReader, url: string, signal?: AbortSignal): Re
 const ASK_MAX = 1e6;
 
 /** About how many bytes a look with the sound only reads of a video file. Null when its sound cannot be read alone.
+ *  Throws when the question itself fails: a line that broke says nothing about the file.
  *  `url`: where the redirects of the file end. */
 export async function soundUseOf(url: string, fileBytes: number, fileSec: number, seconds: number, signal: AbortSignal): Promise<number | null> {
-  const found = await findSound(rangeOf(partReader(url, ASK_MAX, () => {}), url, signal)).catch(() => null);
+  const found = await findSound(rangeOf(partReader(url, ASK_MAX, () => {}), url, signal));
   return found && soundDataUse(found, fileBytes, fileSec, seconds);
 }

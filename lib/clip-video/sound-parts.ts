@@ -48,6 +48,8 @@ export interface SoundTables {
   track: Box;
   /** Pieces that the sound of the whole file lies in. */
   pieces: number;
+  /** Bytes of the whole sound when each packet has one size, as plain PCM has. Else 0. */
+  plain: number;
 }
 
 /**
@@ -117,10 +119,14 @@ export async function findSound(read: ReadRange): Promise<SoundTables | null> {
     media = mdia;
   }
   if (!track || !picture || track.end - track.at > TABLE_MAX) return null;
-  const offsets = await child(await child(await child(media, 'minf'), 'stbl'), 'stco', 'co64');
+  const stbl = await child(await child(media, 'minf'), 'stbl');
+  const offsets = await child(stbl, 'stco', 'co64');
   const count = offsets && await look(offsets.body, 8);
   const pieces = count && count.length >= 8 ? u32(count, 4) : 0;
-  return pieces ? { head, track, pieces } : null;
+  const stsz = await child(stbl, 'stsz');
+  const one = stsz && await look(stsz.body, 12);
+  const plain = one && one.length >= 12 ? u32(one, 4) * u32(one, 8) : 0;
+  return pieces ? { head, track, pieces, plain } : null;
 }
 
 /** An index with the sound's track only: the head of a file whose `mdat` is not there. */
@@ -187,7 +193,11 @@ export function placesOf(track: Uint8Array, first: number, sizes: readonly numbe
     packet += skip * each;
     for (let piece = from + skip; piece < to && packet < end; piece += 1) {
       let at = offset(piece);
-      for (let i = 0; i < each && packet < end; i += 1, packet += 1) {
+      // Up to the clip in one step when all are alike: a broken table can say that a piece holds billions.
+      const over = same ? Math.min(each, Math.max(0, first - packet)) : 0;
+      at += over * same;
+      packet += over;
+      for (let i = over; i < each && packet < end; i += 1, packet += 1) {
         const bytes = sizeOf(packet);
         if (packet >= first) {
           if (bytes !== sizes[packet - first]) return null;
@@ -203,15 +213,16 @@ export function placesOf(track: Uint8Array, first: number, sizes: readonly numbe
 /** One request: bytes `from` to `to` (both in), with the packets `first` to `last` (both in) in it. */
 export interface Ask { from: number; to: number; first: number; last: number }
 
-/** The requests for these packets: close ones together, and never many more than `max`. */
+/** The requests for these packets: close ones together, and not many more than `max`, but for pieces that stand
+ *  in backward order: each of those is one, and the caller refuses too many. */
 export function joinPlaces(places: readonly Place[], max = MAX_ASKS): Ask[] {
   const gap = (i: number) => places[i].at - places[i - 1].at - places[i - 1].size;
-  const gaps = places.slice(1).map((_, i) => gap(i + 1)).filter((g) => g > JOIN_BYTES).sort((a, b) => b - a);
-  const joined = gaps.length >= max ? gaps[max - 1] : JOIN_BYTES;
+  /** The packets that begin a request: those after the widest gaps. */
+  const apart = new Set(places.map((_, i) => i).slice(1).filter((i) => gap(i) > JOIN_BYTES).sort((a, b) => gap(b) - gap(a)).slice(0, max - 1));
   const out: Ask[] = [];
   places.forEach(({ at, size }, i) => {
     const last = out.at(-1);
-    if (last && gap(i) >= 0 && gap(i) <= joined && at + size - last.from <= ASK_BYTES) {
+    if (last && gap(i) >= 0 && !apart.has(i) && at + size - last.from <= ASK_BYTES) {
       last.to = at + size - 1;
       last.last = i;
     } else out.push({ from: at, to: at + size - 1, first: i, last: i });
@@ -219,17 +230,17 @@ export function joinPlaces(places: readonly Place[], max = MAX_ASKS): Ask[] {
   return out;
 }
 
-/** The sound of a podcast's video: 128 kbit a second. */
+/** The sound of a podcast's video: 128 kbit a second. Plain PCM says how much it is. */
 const SOUND_PER_SEC = 16_000;
 
 /**
  * About how many bytes the sound of a clip costs: the table and the clip's pieces, with the picture between
  * those that `joinPlaces` puts together. By the average of the file, as `videoDataUse` is.
  */
-export function soundDataUse({ track, pieces }: SoundTables, fileBytes: number, fileSec: number, seconds: number): number | null {
+export function soundDataUse({ track, pieces, plain }: SoundTables, fileBytes: number, fileSec: number, seconds: number): number | null {
   if (!(fileSec >= seconds) || !(fileBytes > 0)) return null;
   const inClip = Math.max(1, (pieces / fileSec) * seconds);
-  const sound = Math.min(SOUND_PER_SEC, fileBytes / fileSec) * seconds;
+  const sound = Math.min(Math.max(SOUND_PER_SEC, plain / fileSec), fileBytes / fileSec) * seconds;
   const between = Math.max(0, (fileBytes / fileSec) * seconds - sound);
   const read = between / inClip <= JOIN_BYTES ? between : between * Math.max(0, 1 - MAX_ASKS / inClip);
   return track.end - track.at + sound + read + 4 * LOOK_BYTES;
