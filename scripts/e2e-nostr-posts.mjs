@@ -125,10 +125,11 @@ const sections = {
 
   async keeps() {
     await P.size(390, 844);
+    // With streamed sats a mix that nobody chose; without them the two that are left agree.
     const cases = [
       ['boosts on Don\'t post, and nothing else ever chosen: None is what goes out', { [KEYS.boosts]: '0' }, ['None', ...kinds('None', 'None', 'None')]],
-      ['boosts Anonymous, and nothing else ever chosen', { [KEYS.who]: 'site' }, ['', ...kinds('Anonymous', 'None', 'None')]],
-      ['the box beside SAVE was ticked', { [KEYS.playlists]: '1' }, ['', ...kinds('My feed', 'None', 'My feed')]],
+      ['boosts Anonymous, and nothing else ever chosen', { [KEYS.who]: 'site' }, [TWO ? 'Anonymous' : '', ...kinds('Anonymous', 'None', 'None')]],
+      ['the box beside SAVE was ticked', { [KEYS.playlists]: '1' }, [TWO ? 'My feed' : '', ...kinds('My feed', 'None', 'My feed')]],
       ...(TWO ? [] : [['streamed sats were on Anonymous', { [KEYS.streamed]: 'site' }, ['', 'My feed', 'Anonymous', 'None']],
         ['the three were Anonymous, Anonymous and off', { [KEYS.who]: 'site', [KEYS.streamed]: 'site' }, ['Anonymous', 'Anonymous', 'Anonymous', 'None']]]),
     ];
