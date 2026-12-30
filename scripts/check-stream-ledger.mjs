@@ -907,6 +907,24 @@ console.log('\naccrue — rate 0 is the per-track mode\'s clock');
   check('…but still stamps the wall clock', l.lastTickMs, T0 + 60_000);
   check('…and still stamps the position', l.lastPositionSec, 60);
 }
+{
+  // Per track, the time played decides if a song was heard (`endSong`), so a rate of 0 counts it as
+  // well as any other: the surplus of a double step is for the empty tick after it.
+  const steps = [0, 2, 0, 2, 1, 0, 2, 0, 2, 1];
+  const [track, minute] = [0, 60].map((ratePerMin) => driftListen(createLedger('k', T0), { steps, ratePerMin }).billedMs);
+  checkClose('a rate of 0 counts the time that a rate per minute counts', track, minute);
+  checkClose('…all but the first empty tick, which nothing can give back', track, 9_000);
+  const carried = driftListen(createLedger('k', T0), { steps: [0, 2], ratePerMin: 0 });
+  const next = (more) => accrue(carried, { nowMs: T0 + 3000, positionSec: 2, playing: true, ratePerMin: 0, ...more });
+  check('a rate of 0 keeps the carry', carried.posCarryMs > 0, true);
+  checkClose('…and the empty tick after it spends it, once', next({}).billedMs - carried.billedMs, 1_000);
+  check('…a jump, a pause and an unknown place clear it', [{ positionSec: 600 }, { playing: false }, { positionSec: NaN }].map((m) => next(m).posCarryMs).join(), '0,0,0');
+  const paid = next({ ratePerMin: 60 });
+  check('…a rate per minute that begins gets no free start', [accruedSats(paid), paid.billedMs - carried.billedMs, paid.posCarryMs].join(), '0,0,0');
+  // Never more than the clock, whatever the steps are.
+  const wild = driftListen(createLedger('k', T0), { steps: [3, 0, 3, 0, 3, 3, 0, 0, 3, 0], ratePerMin: 0 });
+  check('…and it never counts more than the clock', wild.billedMs <= 10_000, true);
+}
 
 // --- trackBucket: which bucket a track's sats land in -----------------------
 // One definition, two callers — the streaming engine and the live-value watcher
@@ -1508,6 +1526,59 @@ console.log('\nnoneMsat — time heard under None goes out as None, whatever the
 // `same` for one of them is a property of its input, and is there for the next edit.
 // ---------------------------------------------------------------------------
 console.log('\nstreamTick — a track pays when it ends, and each moment is paid one way');
+{
+  // The ticks of a real page, 30 December 2026 (`e2e:valuetotal`, section 9): a jump to 14 s before the
+  // end of a song at 353 s. The place in the store moves in steps that beat with the engine's second.
+  // Three ticks saw no step, so 9.99 s were counted of the 14 s that played, and the song paid nothing.
+  const REAL = [[0, 339], [1000, 340], [1999, 340], [2999, 341.06], [3999, 342.13], [4995, 343.19], [5989, 345.04], [6996, 345.04], [7991, 346.1], [8991, 347.17], [9991, 349.03], [10990, 349.03], [11991, 350.09], [12993, 351.15], [13993, 353.01], [14999, 353.01], [15994, 354.08]];
+  const hear = (skip, change = {}) => {
+    let l = { ...createLedger('k', T0 - 1000), lastPositionSec: 400 };
+    for (const [ms, pos] of REAL.slice(0, 1).concat(REAL.slice(1 + skip).map(([m, p]) => [m - skip * 1000, p]))) {
+      const song = pos < 353;
+      l = streamTick(l, { nowMs: T0 + ms, positionSec: pos, playing: true, mode: 'track', ratePerMin: 60, amountPerTrack: 100, allocation: [{ bucket: song ? 't:a' : 't:b', fraction: 1 }], anonymous: false, known: true, song: true, startSec: song ? 33 : 353, ...change }).ledger;
+    }
+    return Math.round(l.buckets['t:a'] ?? 0) / 1000;
+  };
+  for (const mode of ['track', 'both']) {
+    check(`a song heard for its last 14, 13 and 12 seconds pays once, ${mode}`, [0, 1, 2].map((n) => hear(n, { mode })).join(), '100,100,100');
+  }
+  check('…and one heard for less than 10 is a skip', [5, 7, 9].map((n) => hear(n)).join(), '0,0,0');
+  // The same for each way that the two clocks can beat: the store takes the first `timeupdate` of a
+  // new second, and the engine looks once a second. Per track, 1 of 8 such ends paid nothing.
+  const beats = (heard, mode) => {
+    const paid = new Set();
+    for (let i = 0; i < 40; i += 1) for (const every of [0.25, 0.266, 0.3]) {
+      const at = (t) => {
+        let last = 353 - heard;
+        for (let k = 1; k * every - (i % 7) / 7 * every <= t; k += 1) {
+          const p = 353 - heard + k * every - (i % 7) / 7 * every;
+          if (Math.floor(p) !== Math.floor(last)) last = p;
+        }
+        return last;
+      };
+      let l = { ...createLedger('k', T0 - 1000), lastPositionSec: 400 };
+      for (let t = i / 40; t < heard + 4; t += 1) {
+        const song = at(t) < 353;
+        l = streamTick(l, { nowMs: Math.round(T0 + t * 1000), positionSec: at(t), playing: true, mode, ratePerMin: 60, amountPerTrack: 100, allocation: [{ bucket: song ? 't:a' : 't:b', fraction: 1 }], anonymous: false, known: true, song: true, startSec: song ? 33 : 353 }).ledger;
+      }
+      paid.add(Math.round(l.buckets['t:a'] ?? 0) / 1000);
+    }
+    return [...paid].join();
+  };
+  for (const mode of ['track', 'both']) check(`…its last 13 and 16 seconds pay once at each beat of the clocks, ${mode}`, [13, 16].map((n) => beats(n, mode)).join(' '), '100 100');
+  check('…and 9 seconds never do', beats(9, 'track'), '0');
+  // The carry belongs to one choice. Two seconds of place in one of the clock leave one behind.
+  const carried = (o) => [[1000, 1], [2000, 3]].reduce((l, [ms, pos]) => streamTick(l, { ...o, nowMs: T0 + ms, positionSec: pos, playing: true, allocation: [{ bucket: HOST_BUCKET, fraction: 1 }], anonymous: false, known: true, song: false, startSec: 0 }).ledger, createLedger('k', T0));
+  const then = (from, to) => {
+    const l = carried(from);
+    const n = streamTick(l, { ...to, nowMs: T0 + 3000, positionSec: 3, playing: true, allocation: [{ bucket: HOST_BUCKET, fraction: 1 }], anonymous: false, known: true, song: false, startSec: 0 }).ledger;
+    return Math.round(n.billedMs - l.billedMs);
+  };
+  const [per, both, track] = ['rate', 'both', 'track'].map((mode) => ({ mode, ratePerMin: 60, amountPerTrack: 100 }));
+  check('the empty tick after a double step counts, for each mode', [per, both, track].map((m) => then(m, m)).join(), '1000,1000,1000');
+  check('…a change of the mode clears the carry', [[track, per], [per, track], [track, both], [both, track], [per, both], [both, per]].map(([a, b]) => then(a, b)).join(), '0,0,0,0,0,0');
+  check('…and a change of the rate', then(per, { ...per, ratePerMin: 600 }), 0);
+}
 {
   const HOST = [{ bucket: HOST_BUCKET, fraction: 1 }];
   const at = (bucket, share = 1) => [{ bucket, fraction: share }, { bucket: HOST_BUCKET, fraction: 1 - share }];
