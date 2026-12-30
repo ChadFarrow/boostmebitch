@@ -606,14 +606,15 @@ export function DownloadRow({
     <li
       className={
         nested
-          ? `flex items-center gap-3 py-2 pl-2 border-l-2 ${isCurrent ? 'border-bolt' : 'border-transparent'}`
-          : `card flex items-center gap-3 p-3 lg:p-4 ${isCurrent ? 'border-bolt/60' : ''}`
+          ? `flex flex-wrap items-center gap-x-3 gap-y-2 py-2 pl-2 border-l-2 ${isCurrent ? 'border-bolt' : 'border-transparent'}`
+          : `card flex flex-wrap items-center gap-x-3 gap-y-2 p-3 lg:p-4 ${isCurrent ? 'border-bolt/60' : ''}`
       }
     >
       <button
         type="button"
         onClick={() => onPlay(dbRowToEpisode(r), dbRowToPodcast(r))}
-        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        // It wraps at large text, as the album's head below does: beside the buttons the name was gone.
+        className="flex min-w-[8.5rem] flex-1 items-center gap-3 text-left"
         aria-label={`Play ${r.title}`}
       >
         {/* THE STORED COVER IS PASSED ALONE, with no `artwork` beside it.
@@ -641,7 +642,7 @@ export function DownloadRow({
           {r.mainFile && <span className="block font-mono text-[11px] sm:text-xs text-muted">audio only</span>}
         </span>
       </button>
-      <div className="flex flex-shrink-0 items-center gap-2">
+      <div className="ml-auto flex flex-shrink-0 items-center gap-2">
         {!nested && r.feedGuid && (
           <button type="button" onClick={() => onShow(r)} className="btn-ghost text-[11px] sm:text-xs">
             SHOW

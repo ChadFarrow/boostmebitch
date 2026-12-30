@@ -11,6 +11,7 @@ import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { rereadClipBookmarks, useClipBookmarks } from '@/lib/clip-bookmarks';
 import { getErrorMessage } from '@/lib/util';
+import { forgetSearches } from '@/lib/kept-search';
 import { rememberListPlace } from '@/lib/list-place';
 import { putStep } from '@/lib/page-step';
 import { SETTINGS_PATH, originOf } from '@/lib/settings-groups';
@@ -524,7 +525,7 @@ export function AccountMenu({
             {CLIPS_ON && <BookmarksRow onClick={() => goTo(`/podcasts/clips#${CLIP_BOOKMARKS_ID}`)} />}
             {/* Never beside the theme: a slip there would start payments. */}
             <StreamMenuRow />
-            <DownloadsRow onClick={() => goTo('/downloads')} />
+            <DownloadsRow onClick={() => { forgetSearches(); goTo('/downloads'); }} />
             {/* Not in the overlay form: the fullscreen player is a media surface, and the
                 header on every other route carries it. */}
             {!overlay && <ThemeRow />}

@@ -94,6 +94,18 @@ const put = await js(`new Promise((done) => { const r = indexedDB.open('BmbDownl
 await P.go('/listen'); await P.openMenu();
 t.ok('one download: the row counts it', put === 'ok' && await until(`${row('downloads')}?.querySelector('[data-row-value]')?.textContent === '1'`, 8000), `${put}, ${await P.value('downloads')}`);
 
+// A press in the menu is a new visit: the box of /downloads is empty, also after SHOW kept its words.
+await js(`new Promise((done) => { const r = indexedDB.open('BmbDownloadsDB'); r.onsuccess = () => { const db = r.result, tx = db.transaction(db.objectStoreNames[0], 'readwrite');
+  for (let i = 0; i < 10; i += 1) tx.objectStore(db.objectStoreNames[0]).put({ key: 'song-' + i, enclosureUrl: 'http://127.0.0.1:9/' + i + '.mp3', sizeBytes: 1000, createdAt: Date.now() - i, title: 'Song ' + i, feedTitle: 'Record ' + i, feedGuid: 'g-menu-' + i, feedMedium: 'music' });
+  tx.oncomplete = () => { db.close(); done(true); }; }; })`);
+const BOX = `document.querySelector('[data-library-search] input')`;
+await P.go('/downloads'); await until(`!!${BOX}`, 10000);
+await js(`${BOX}.focus()`); await send('Input.insertText', { text: 'song 3' }); await wait(400);
+await js(`[...document.querySelectorAll('main li button')].find((b) => b.textContent.trim() === 'SHOW').click()`);
+t.ok('SHOW opens the show', await until(`location.pathname !== '/downloads'`, 8000));
+await P.openMenu(); await press(row('downloads'));
+t.ok('Downloads in the menu: an empty box', await until(`location.pathname === '/downloads' && ${BOX}?.value === ''`, 10000), await js(`${BOX}?.value ?? 'no box'`));
+
 console.log('\n4. The keyboard');
 await P.start();
 await P.openMenu();

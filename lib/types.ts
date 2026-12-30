@@ -298,6 +298,13 @@ export interface Episode {
    */
   unresolved?: 'not-found' | 'could-not-ask';
   /**
+   * The album and the artist of a playlist's track, for the SEARCH BOX of the list and for nothing
+   * else: never shown, never a name in a payment or a note. They come from the StableKraft
+   * database (`lib/playlist-db-map.ts`), a crawl that can be months old. `feedTitle` is what a
+   * payment and the player read, and those rows leave it empty.
+   */
+  searchText?: string;
+  /**
    * The `<podcast:txt purpose="episode">` caption this row sat under in a
    * playlist, when the feed published one. A HEADING, not an identifier: it is
    * free text the playlist author wrote, it is not unique, and nothing may key
