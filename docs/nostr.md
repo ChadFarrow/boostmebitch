@@ -2727,7 +2727,7 @@ the device sends all it holds, so the next one has something to differ from; one
 **An amount that nobody agreed on here is asked about later too** (`unsettled`, `SiteRecord.settled`). A device can
 join before a note names an amount, or start to stream after it joined, and its own default stands nowhere in `doc`:
 the first note with 500 then won with no question (review of #1062). So a device that streams takes a rate, a
-per-track amount or `streamUnit` (which of the two are on) from the note only when it agreed on one before: a press here, an answer, or the same
+per-track amount or `streamUnit` (which of the two is on) from the note only when it agreed on one before: a press here, an answer, or the same
 value. Otherwise the same window asks, for the amounts alone, and the other settings go on. An account that leaves this
 device leaves its agreement too, so a sign-in on a device that streams by another amount asks. While an item is open
 the answer starts at the next load, as every amount from another device: the window says so before the press, and
@@ -2738,7 +2738,8 @@ press on the switch is no choice of an amount.
 **Both amounts off (`bmb:stream_mode` = `none`, since 2026-12-29) stays on its device**, like the main switch, because
 it is one: sent, a press here would stop the payments of another device, and a value from there over it would start
 payments here with no press. So `none` is no value of `streamUnit`, no question is asked about it, and `staysHere` keeps
-what stands here. `both` does travel. A version that knows `rate` and `track` only does not take it and carries it on.
+what stands here. `both` was a value on 2026-12-29 and 30, and a note or an older build can still say it: `readDoc` reads it as `rate`,
+with the same time, so it is no change, asks nothing of a device that streams per minute, and is not sent again.
 
 **A read that is not complete.** A relay that stayed silent is not "no settings": no first meeting and no send,
 and two more tries. A newer note that did come is taken, because each setting has its own time.

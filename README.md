@@ -260,7 +260,7 @@ lib/v4v/streaming.ts       the engine — 1 Hz timer, playback context, settle e
 components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPulse> · <StreamedRow>
 ```
 
-**One switch, two amounts.** `[●— ON]`, then *Per minute* and *Per track*, each with its own number and its own ON/OFF. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. With both on, a song that the app can prove is music pays the fixed amount and all else pays by the minute: one moment is paid one way. The two numbers live in separate keys, so no switch destroys a number. Defaults: **10 sats/min**, **100 sats/track**.
+**One switch, two amounts, one at a time.** `[●— ON]`, then *Per minute* and *Per track*, each with its own number and its own ON/OFF; ON at one turns the other one off. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. Per track, each song and each part of the show between songs pays its amount once, when it ends; an episode with no songs pays once at its end; what is skipped pays nothing. The two numbers live in separate keys, so no switch destroys a number. Defaults: **10 sats/min**, **100 sats/track**.
 
 **Where the control lives.** The `≋ STREAM` button on the show header, the episode detail page and the fullscreen player all open the *same* show-scoped setting (`useStreamPanel`); the wallet modal renders the same component at **global** scope, above the streamed log. There is no per-episode setting.
 
@@ -275,7 +275,7 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 | settle | every **10 minutes**, plus forced at the press on play after a pause / item change / episode end / **valueTimeSplit boundary**; nothing is sent while the player is paused |
 | floor | `max(10, recipientCount)` sats per bucket — a smaller balance carries rather than paying dust |
 | give-up | two consecutive failures stop that item and say so; a rate change or a wallet connecting re-arms it |
-| per-track | a target must be current for **30 continuous seconds** to earn, once per run; with both amounts on, those seconds count by the minute first and are a part of the fixed amount |
+| per-track | paid once, when a block is **heard to its end**, to the people of that block; what the app cannot tell is music must have played for **30 seconds**, so a gap between two songs never pays |
 
 Sats are **debited before the payment is awaited** (crediting after is a real double-spend), refunded on failure, and mirrored to `bmb:stream_pending:<id>` so closing the tab mid-window doesn't discard them. **Nothing is sent while the player is paused**: the unsent sats wait there, with their item and its receivers, and go out once at the next press on play. Streaming is ambient: no Nostr note, no confetti, no sound, and its history goes to `bmb:streamed:*` — never the boost log, which the global feed renders.
 

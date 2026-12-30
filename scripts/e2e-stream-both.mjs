@@ -1,5 +1,5 @@
-// Streaming sats with an amount per minute AND one per track, both on: who gets how many sats,
-// in the real build (docs/streaming.md, "Two amounts").
+// Streaming sats with its two amounts, per minute OR per track: who gets how many sats, in the
+// real build (docs/streaming.md, "Two amounts, one at a time").
 //
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
@@ -8,10 +8,10 @@
 //   ONLY=maker needs a build with the clips on (NEXT_PUBLIC_CLIPS=on), so it runs only when asked
 //   SHOTS=<folder> also writes pictures of the two rows
 //
-// Chad, 2026-12-29: "Let's add a setting for per minute and per track here", and "Yes both and
-// not the selector". Then, the same day: "always pay the per-track amount once, when a track ends.
-// That goes for songs in shows, albums and playlists [...] If I skip a track before it ends, Per
-// track pays nothing for it. With both amounts on, a skipped song pays only the minutes I heard."
+// Chad, 2026-12-30: "Shouldn't it be either per track or per minute?", "You shouldn't have both one at
+// once", "Per track should do per valueblock change", and of the talk between the songs: "Talking
+// too". "If I set per track to 100 every track and talking part get 100 sats when it's over." His
+// rule of 2026-12-29 stays: a track that is skipped pays nothing.
 // `check:stream` plays shows against the pure rule. This has the wiring: the song windows that
 // load late, a reload, the player's own end of an item, the disk, and the switches on the screen.
 //
@@ -98,11 +98,11 @@ const window_ = (n, who, startTime, duration, remotePercentage, feedMedium) => (
   startTime, duration, remotePercentage, title: `${who} title`, feedTitle: `${who} feed`, feedMedium,
   remoteItem: { feedGuid: `bada5500-0000-4000-8000-00000000020${n}`, itemGuid: guid(70 + n) }, value: pays(who, 30 + n),
 });
-/** One minute of talk, song A, half a minute of another podcast, song B, and talk to the end. */
+/** One minute of talk, song A, 40 seconds of another podcast, song B, and four minutes of talk to the end. */
 const WINDOWS = [
   window_(1, 'Artist A', 60, 180, 90, 'music'),
-  window_(2, 'Promo', 240, 30, 100, 'podcast'),
-  window_(3, 'Artist B', 270, 180, 90, 'music'),
+  window_(2, 'Promo', 240, 40, 100, 'podcast'),
+  window_(3, 'Artist B', 280, 180, 90, 'music'),
 ];
 /** Its last song goes on to the end of the file. */
 const LAST = [window_(4, 'Artist C', 500, SECONDS - 500, 90, 'music')];
@@ -184,7 +184,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
 })();` });
 await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
 await send('Page.enable'); await send('Runtime.enable'); await send('Runtime.addBinding', { name: '__leg' });
-const phone = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 3, mobile: true });
+const phone = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 667, deviceScaleFactor: 3, mobile: true });
 await phone(375);
 
 // --- what the page says and does --------------------------------------------------------------
@@ -281,7 +281,7 @@ async function reopen(late) {
   await until(`location.pathname === '/' && !!document.querySelector('${MINI_BAR}')`, 30000, 50);
   await wait(800);
 }
-const both = (o = {}) => ({ 'bmb:stream_on': '1', 'bmb:stream_mode': 'both', 'bmb:stream_rate': String(RATE), 'bmb:stream_amount': String(TRACK), ...o });
+const PER_TRACK = (o = {}) => ({ 'bmb:stream_on': '1', 'bmb:stream_mode': 'track', 'bmb:stream_rate': String(RATE), 'bmb:stream_amount': String(TRACK), ...o });
 /** Minutes: a whole second at each end of a part can land on either side. */
 const about = (n, want, slack = 2) => Math.abs((n ?? 0) - want) <= slack;
 const shot = async (name) => {
@@ -294,49 +294,125 @@ const shot = async (name) => {
 const TOP = `([...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1) ?? document.querySelector('[data-settings-group="wallet"]'))`;
 const ROW = (unit) => `${TOP}?.querySelector('[data-stream-amount="${unit}"]')`;
 const SWITCH = (unit) => `${ROW(unit)}?.querySelector('[role="switch"]')`;
-const rows = () => js(`(() => { const one = (r) => r && { on: r.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true', sats: r.querySelector('input').value, usd: r.querySelector('[data-stream-usd]')?.textContent ?? null, locked: r.querySelector('input').disabled && r.querySelector('[role="switch"]').disabled };
-  return { minute: one(${ROW('rate')}), track: one(${ROW('track')}) }; })()`);
+const rows = (look = false) => js(`(() => { const one = (r) => r && { on: r.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true', sats: r.querySelector('input').value, usd: r.querySelector('[data-stream-usd]')?.textContent ?? null, locked: r.querySelector('input').disabled && r.querySelector('[role="switch"]').disabled };
+  const look = (r) => r && { box: r.querySelector('[data-row-onoff]').textContent, idle: r.querySelector('[data-stream-idle]')?.textContent ?? null, heard: document.getElementById(r.querySelector('[role="switch"]').getAttribute('aria-describedby'))?.textContent ?? null, colour: getComputedStyle(r.querySelector('[data-row-onoff]')).color, edge: getComputedStyle(r.querySelector('[data-row-onoff]')).borderStyle };
+  return ${look ? 'look' : 'one'}(${ROW('rate')}) && { minute: ${look ? 'look' : 'one'}(${ROW('rate')}), track: ${look ? 'look' : 'one'}(${ROW('track')}) }; })()`);
+/** What the box of each row looks like, and what stands under it. */
+const looks = () => rows(true);
+/** What a screen reader hears after a press. */
+const said = () => js(`${TOP}.querySelector('[data-stream-said][role="status"]')?.textContent ?? null`);
 const words = () => js(`${TOP}.textContent.replace(/\\s+/g, ' ')`);
 const flip = async (unit) => { await tap(SWITCH(unit)); await wait(150); };
+/** The window of the show that is on the screen; what plays goes on. */
+async function openDialog() {
+  await tap(`document.querySelector('button[aria-label="More for this show"]')`);
+  const TILE = `[...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((b) => /STREAM/.test(b.textContent))`;
+  await until(`!!${TILE}`, 8000);
+  await tap(TILE);
+  await until(`!!${ROW('track')}`, 8000);
+}
+const closeDialog = async () => { await js(`${TOP}.querySelector('button[aria-label="Close"]').click()`); await wait(400); };
+/** The picture in the dark and in the light theme, on a phone and on a desktop. */
+async function shots(name) {
+  if (!SHOTS) return;
+  for (const theme of ['dark', 'light']) {
+    await js(theme === 'light' ? `(document.documentElement.dataset.theme = 'light', 1)` : `(delete document.documentElement.dataset.theme, 1)`);
+    for (const [size, view] of [['375', { width: 375, height: 667, deviceScaleFactor: 2, mobile: true }], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+      await send('Emulation.setDeviceMetricsOverride', view);
+      await wait(200);
+      await js(`${ROW('rate')}.scrollIntoView({ block: 'center' })`);
+      await wait(150);
+      await shot(`${name}-${size}-${theme}`);
+    }
+  }
+  await js(`(delete document.documentElement.dataset.theme, 1)`);
+  await phone(375);
+  await wait(200);
+}
 
 const SECTIONS = {
   async show(t) {
-    await fresh(both());
+    await fresh(PER_TRACK());
     await tapRow('Both item 0');
     t.ok('the show plays', await plays());
     await hearTo(30);
-    t.ok('in the talk the player says the amount per minute', /^Streaming 60 sats\/min ≈ USD 3\.2\/h/.test(await says() ?? ''), await says());
+    t.ok('in the talk the player says the amount per track', /^Streaming 300 sats\/track ≈ USD 0\.3\/track/.test(await says() ?? ''), await says());
+    const talk = await meter('meter-talk');
+    t.ok('...and that the end of this part sends it', / · 300 sats when this part ends$/.test(talk), talk);
+    await hearTo(55);
+    t.equal('before its end the talk has paid nothing', paid(), {});
     await hearTo(70);
-    t.ok('in a song it says the amount per track', /^Streaming 300 sats\/track ≈ USD 0\.3\/track .*to Artist A title/.test(await says() ?? ''), await says());
+    t.equal('the talk is over: the show has the amount, once', paid(), { Show: 300 });
+    t.ok('in a song it names the song', /^Streaming 300 sats\/track ≈ USD 0\.3\/track .*to Artist A title/.test(await says() ?? ''), await says());
     const line = await meter('meter-show');
-    t.ok('...what its end sends, and what a skip sends', /to Artist A title · (\d+ sats? accrued · )?300 sats when the track ends, or (9|1\d) if you skip it$/.test(line), line);
+    t.ok('...and what its end sends', /to Artist A title · 300 sats when the track ends$/.test(line), line);
     await hearTo(235);
     t.equal('175 seconds into the song nothing is paid for it', paid()['Artist A'], undefined);
     await hearTo(243);
-    t.equal('...and at its end the artist has 90 % of the fixed amount', paid()['Artist A'], 270);
+    t.equal('...and at its end the artist has 90 % of the amount', paid()['Artist A'], 270);
     await hearTo(480);
+    t.equal('the other podcast had 40 seconds: an amount too, and song B as song A', [paid().Promo, paid()['Artist B']], [300, 270]);
+    t.equal('the last talk plays, and has paid nothing yet', paid().Show, 300 + 30 + 30);
     await pause();
-    t.equal('the last talk waits while it is paused', legs.filter((l) => names.get(l.to) === 'Show').length > 0, true);
     await press();
-    await skip(1500); await wait(500);
+    t.equal('a pause in the talk pays nothing for it', paid().Show, 360);
+    await hearTo(SECONDS - 4);
+    t.equal('4 seconds before the end of the show neither', paid().Show, 360);
+    const mark = legs.length;
+    await skip(5000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await settled(mark);
     const got = paid();
     console.log(`         ${JSON.stringify(got)}`);
-    // By the minute alone each artist gets 162, and with both counted 432.
-    t.equal('each artist gets 90 % of the fixed amount, whatever the length of the song', [got['Artist A'], got['Artist B']], [270, 270]);
-    t.ok('30 seconds of another podcast cost 30 sats', about(got.Promo, 30), `${got.Promo}`);
-    t.ok('the show gets its 10 % of two songs, and 90 seconds of talk', about(got.Show, 60 + 90), `${got.Show}`);
-    t.ok('480 seconds cost 720 sats in all: two songs and two minutes', about(Object.values(got).reduce((a, b) => a + b, 0), 720, 4), JSON.stringify(got));
+    t.equal('the whole show: five parts, five amounts, and nothing else', [got, await waiting()], [{ 'Artist A': 270, 'Artist B': 270, Promo: 300, Show: 660 }, 0]);
     t.equal('each payment names its own receiver\'s song or the show', [...new Set(legs.map((l) => `${names.get(l.to)}: ${l.b?.action}`))].sort(), ['Artist A: stream', 'Artist B: stream', 'Promo: stream', 'Show: stream']);
+
+    await fresh(PER_TRACK({ 'bmb:stream_mode': 'rate' }));
+    await tapRow('Both item 0');
+    await plays();
+    await hearTo(30);
+    t.ok('per minute: the player says the amount per minute', /^Streaming 60 sats\/min ≈ USD 3\.2\/h/.test(await says() ?? ''), await says());
+    await hearTo(480);
+    await pause();
+    await press();
+    await skip(1500); await wait(500);
+    const by = paid();
+    console.log(`         ${JSON.stringify(by)}`);
+    t.ok('per minute: each second heard, songs and talk, and no amount per track', about(by['Artist A'], 162) && about(by['Artist B'], 162) && about(by.Promo, 40) && about(by.Show, 60 + 20 + 36, 4), JSON.stringify(by));
+  },
+  /** One block for the whole episode: it ends with the episode. */
+  async podcast(t) {
+    await fresh(PER_TRACK());
+    await tapRow('Both item 1');
+    t.ok('an ordinary podcast plays', await plays());
+    await hearTo(100);
+    await reopen(0);
+    t.ok('the app opens again at its place', await press() && about(await at(), 100, 6), `${await at()}`);
+    await hearTo(SECONDS - 4);
+    t.equal('4 seconds before its end nothing is paid', paid(), {});
+    await skip(5000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await settled(0);
+    t.equal('its end pays the amount once, to the show', [legs.length, paid(), await waiting()], [1, { Show: 300 }, 0]);
+    await fresh(PER_TRACK());
+    await tapRow('Both item 1');
+    await plays();
+    await hearTo(100);
+    await goTo(SECONDS - 5);
+    await skip(6000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await skip(3000); await wait(400);
+    t.equal('a drag to its last 5 seconds pays nothing', [paid(), await waiting()], [{}, 0]);
   },
   async skipped(t) {
     // Where the listener leaves song A, which ends at 240, and what he heard of it by then.
     const cases = [
-      ['left after 20 seconds', 80, 455, 20],
-      ['left after 100 seconds', 160, 455, 100],
+      ['left after 20 seconds', 80, 465, 20],
+      ['left after 100 seconds', 160, 465, 100],
       ['a drag to its last 3 seconds, which then play', 160, 237, 103],
     ];
-    for (const mode of ['both', 'track']) for (const [what, until_, to, heard] of cases) {
-      await fresh(both({ 'bmb:stream_mode': mode }));
+    for (const mode of ['rate', 'track']) for (const [what, until_, to, heard] of cases) {
+      await fresh(PER_TRACK({ 'bmb:stream_mode': mode }));
       await tapRow('Both item 0');
       await plays();
       await wait(600); // the songs are read
@@ -344,39 +420,50 @@ const SECTIONS = {
       await hearTo(until_);
       await goTo(to);
       await skip(6000); await wait(400);
+      if (mode === 'rate') { await pause(); await press(); await skip(1500); await wait(400); }
       const got = paid();
-      if (mode === 'both') t.ok(`both on, a song ${what}: its ${heard} seconds, and no fixed amount`, about(got['Artist A'], heard * 0.9, 3), JSON.stringify(got));
-      else t.equal(`per track alone, a song ${what}: nothing is paid and nothing waits`, [got, await waiting()], [{}, 0]);
+      if (mode === 'rate') t.ok(`per minute, a song ${what}: its ${heard} seconds`, about(got['Artist A'], heard * 0.9, 3), JSON.stringify(got));
+      else t.equal(`per track, a song ${what}: nothing is paid and nothing waits`, [got, await waiting()], [{}, 0]);
     }
+    await fresh(PER_TRACK());
+    await tapRow('Both item 0');
+    await plays();
+    await wait(600);
+    await hearTo(50);
+    await goTo(100);
+    await hearTo(243);
+    t.equal('per track, 50 seconds of talk and then a drag into the song: the talk pays nothing, the song its amount', [paid(), await waiting()], [{ 'Artist A': 270, Show: 30 }, 0]);
   },
   /** A song that names nobody is asked for again for as long as the item plays: no answer comes. */
   async nopayee(t) {
-    for (const mode of ['both', 'track']) {
-      const begins = async () => {
-        await fresh(both({ 'bmb:stream_mode': mode }));
-        await tapRow('Both item 3');
-        await plays();
-        await wait(600);
-        await goTo(60);
-      };
-      await begins();
-      await hearTo(235);
-      t.equal(`${mode}: before its end nothing is paid for song A`, paid()['Artist A'], undefined);
-      await hearTo(246);
-      t.equal(`${mode}: it is paid at its end, also when the next song names nobody`, paid()['Artist A'], 270);
-      await hearTo(306);
-      t.equal(`${mode}: ...and once`, paid()['Artist A'], 270);
-      await begins();
-      await hearTo(90);
-      await goTo(280);
-      await hearTo(306);
-      if (mode === 'both') t.ok('both: a drag into that song is a skip of song A: its 30 seconds', about(paid()['Artist A'], 27, 3), JSON.stringify(paid()));
-      else t.equal('track: a drag into that song is a skip of song A: nothing', [paid(), await waiting()], [{}, 0]);
-    }
+    const begins = async () => {
+      await fresh(PER_TRACK());
+      await tapRow('Both item 3');
+      await plays();
+      await wait(600);
+      await goTo(60);
+    };
+    await begins();
+    await hearTo(235);
+    t.equal('before its end nothing is paid for song A', paid(), {});
+    await hearTo(246);
+    t.equal('it is paid at its end, also when the next song names nobody', paid(), { 'Artist A': 270, Show: 30 });
+    await hearTo(330);
+    t.equal('...and once. The minute of the song that names nobody is no talk: the show gets nothing for it', [paid(), await waiting()], [{ 'Artist A': 270, Show: 30 }, 0]);
+    await hearTo(SECONDS - 4);
+    await skip(5000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await skip(3000); await wait(400);
+    t.equal('the talk after it pays its own amount at the end', paid(), { 'Artist A': 270, Show: 330 });
+    await begins();
+    await hearTo(90);
+    await goTo(280);
+    await hearTo(306);
+    t.equal('a drag into that song is a skip of song A: nothing', [paid(), await waiting()], [{}, 0]);
   },
   /** A feed says how long its songs are, so it must not say how often the listener pays. */
   async bits(t) {
-    await fresh(both({ 'bmb:stream_mode': 'track' }), BITS);
+    await fresh(PER_TRACK(), BITS);
     await tapRow('Both bit 10');
     t.ok('an album of six files of 3 seconds plays', await playingK(10));
     const OVER = `${AU}.paused && ${AU}.currentSrc.endsWith('?k=15')`;
@@ -388,7 +475,7 @@ const SECTIONS = {
   /** Chad, 2026-12-22: nothing is sent while the player is paused. Payments go one at a time. */
   async line(t) {
     const first = async () => { for (let i = 0; i < 100 && !legs.length; i += 1) await wait(50); };
-    await fresh(both({ 'bmb:stream_mode': 'track' }), LIST);
+    await fresh(PER_TRACK(), LIST);
     await tapRow('Both track 7');
     await playingK(7);
     await walletWaits();
@@ -411,7 +498,7 @@ const SECTIONS = {
     t.equal('the next press sends it, once', [paid(mark), await waiting()], [{ 'Artist 8': 300 }, 0]);
 
     // The last item stops by itself, and nobody may press play again.
-    await fresh(both({ 'bmb:stream_mode': 'track' }));
+    await fresh(PER_TRACK());
     await tapRow('Both item 2');
     await plays();
     await wait(600);
@@ -426,7 +513,7 @@ const SECTIONS = {
     t.equal('...and the other one follows with no press', paid(), { 'Artist C': 270, Show: 30 });
 
     // The same item plays again, as one track on repeat does: from there on a pause is the listener's.
-    await fresh(both({ 'bmb:stream_mode': 'track' }));
+    await fresh(PER_TRACK());
     await tapRow('Both item 2');
     await plays();
     await wait(600);
@@ -448,74 +535,105 @@ const SECTIONS = {
     t.equal('...and the next press sends it, once', [paid(), await waiting()], [{ 'Artist C': 270, Show: 30 }, 0]);
   },
   async reload(t) {
-    for (const mode of ['both', 'track']) {
-      const begins = async () => {
-        await fresh(both({ 'bmb:stream_mode': mode }));
-        await tapRow('Both item 0');
-        await plays();
-        await wait(600);
-        await goTo(60);
-        await hearTo(100);
-        await reopen(3000);
-        t.ok(`${mode}: the app opens again in the song`, await press() && about(await at(), 100, 6), `${await at()}`);
-        t.equal(`${mode}: ...and that press pays nothing for it`, paid()['Artist A'], undefined);
-      };
-      await begins();
-      await hearTo(180);
-      await pause();
-      await press();
-      t.equal(`${mode}: a pause in the song pays nothing for it either`, paid()['Artist A'], undefined);
-      await hearTo(300);
-      t.equal(`${mode}: a reload in the middle of a song, with the songs read late: paid once, at its end`, paid()['Artist A'], 270);
-      await begins();
-      await hearTo(160);
-      await goTo(455);
-      await skip(3000); await wait(400);
-      if (mode === 'both') t.ok('both: skipped after the reload, it costs what was heard on both sides of it', about(paid()['Artist A'], 90, 7), JSON.stringify(paid()));
-      else t.equal('track: skipped after the reload, it costs nothing', [paid(), await waiting()], [{}, 0]);
-    }
+    const begins = async () => {
+      await fresh(PER_TRACK());
+      await tapRow('Both item 0');
+      await plays();
+      await wait(600);
+      await goTo(60);
+      await hearTo(100);
+      await reopen(3000);
+      t.ok('the app opens again in the song', await press() && about(await at(), 100, 6), `${await at()}`);
+      t.equal('...and that press pays nothing for it', paid(), {});
+    };
+    await begins();
+    await hearTo(180);
+    await pause();
+    await press();
+    t.equal('a pause in the song pays nothing for it either', paid(), {});
+    await hearTo(270);
+    t.equal('a reload in the middle of a song, with the songs read late: paid once, at its end', paid(), { 'Artist A': 270, Show: 30 });
+    await begins();
+    await hearTo(160);
+    await goTo(465);
+    await skip(3000); await wait(400);
+    t.equal('skipped after the reload, it costs nothing', [paid(), await waiting()], [{}, 0]);
+  },
+  /**
+   * Chad's own two payments of 2026-12-30, on his iPhone: 99 sats for one song and 101 for the next.
+   * He had heard 2 seconds of the second one by the minute, before he turned per track on.
+   */
+  async change(t) {
+    const own = { [`bmb:stream_on:${SHOW.podcastGuid}`]: '1', [`bmb:stream_mode:${SHOW.podcastGuid}`]: 'rate' };
+    await fresh(PER_TRACK(own));
+    await tapRow('Both item 0');
+    await plays();
+    await wait(600);
+    await goTo(280);
+    await skip(3000);
+    await goTo(60);
+    await hearTo(70);
+    await openDialog();
+    await flip('track');
+    t.equal('per track goes on for this show while song A plays, and per minute goes off', [(await stored())[`stream_mode:${SHOW.podcastGuid}`], (await rows()).minute.on, (await rows()).track.on], ['track', false, true]);
+    await closeDialog();
+    await hearTo(470);
+    const got = paid();
+    console.log(`         ${JSON.stringify(got)}`);
+    t.equal('song A costs one amount: its first seconds by the minute are part of it', got['Artist A'], 270);
+    t.ok('song B costs one amount, and the few seconds of the visit before', got['Artist B'] > 270 && got['Artist B'] <= 275, `${got['Artist B']}`);
+
+    await fresh(PER_TRACK({ ...own, [`bmb:stream_mode:${SHOW.podcastGuid}`]: 'track' }));
+    await tapRow('Both item 0');
+    await plays();
+    await wait(600);
+    await goTo(60);
+    await hearTo(160);
+    await openDialog();
+    await flip('rate');
+    await closeDialog();
+    await hearTo(300);
+    await pause();
+    await press();
+    await skip(1500); await wait(400);
+    t.ok('the other way, 80 seconds before the end of the song: those seconds, and no amount', about(paid()['Artist A'], 72, 4), JSON.stringify(paid()));
   },
   async album(t) {
-    for (const mode of ['both', 'track']) {
-      await fresh(both({ 'bmb:stream_mode': mode }), ALBUM);
-      await tapRow('Both song 5');
-      t.ok(`${mode}: a song of an album plays`, await plays());
-      await hearTo(100);
-      const line = await meter(`meter-album-${mode}`);
-      const sum = new RegExp(` · 300 sats when the track ends${mode === 'both' ? ', or (9\\d|10\\d) if you skip it' : ''}$`);
-      const title = await says() ?? '';
-      t.ok('the player says what its end sends, and what a skip sends', /^Streaming 300 sats\/track/.test(title) && sum.test(title) && sum.test(line), `${title} | ${line}`);
-      if (SHOTS) await shot(`bar-album-${mode}`);
-      const chip = await js(`[...document.querySelectorAll('${MINI_BAR} [title^="Streaming "]')][0]?.textContent ?? ''`);
-      t.ok('...and the bar does not say 0 for a song that will cost 300', mode === 'both' ? /^≋ (9\d|10\d)$/.test(chip) : chip === '≋ 300/track', chip);
-      await hearTo(SONG_SECONDS - 4);
-      t.equal('4 seconds before its end nothing is paid', paid(), {});
-      await skip(5000);
-      t.ok('it ends, and the next one plays', await playingK(6));
-      await settled(0);
-      t.equal('it costs the fixed amount, once', paid(), { Album: 300 });
+    await fresh(PER_TRACK(), ALBUM);
+    await tapRow('Both song 5');
+    t.ok('a song of an album plays', await plays());
+    await hearTo(100);
+    const line = await meter('meter-album');
+    const title = await says() ?? '';
+    t.ok('the player says what its end sends', /^Streaming 300 sats\/track/.test(title) && / · 300 sats when the track ends$/.test(title) && / · 300 sats when the track ends$/.test(line), `${title} | ${line}`);
+    if (SHOTS) await shot('bar-album');
+    const chip = await js(`[...document.querySelectorAll('${MINI_BAR} [title^="Streaming "]')][0]?.textContent ?? ''`);
+    t.equal('...and the bar does not say 0 for a song that will cost 300', chip, '≋ 300/track');
+    await hearTo(SONG_SECONDS - 4);
+    t.equal('4 seconds before its end nothing is paid', paid(), {});
+    await skip(5000);
+    t.ok('it ends, and the next one plays', await playingK(6));
+    await settled(0);
+    t.equal('it costs the amount, once', paid(), { Album: 300 });
 
-      let mark = legs.length;
-      await hearTo(100);
-      await leaveFor('Both song 5');
-      if (mode === 'both') t.ok('the next one, skipped after 100 seconds, costs 100 sats', about(paid(mark).Album, 100, 3), JSON.stringify(paid(mark)));
-      else t.equal('the next one, skipped after 100 seconds, costs nothing, and nothing waits', [paid(mark), await waiting()], [{}, 0]);
+    let mark = legs.length;
+    await hearTo(100);
+    await leaveFor('Both song 5');
+    t.equal('the next one, skipped after 100 seconds, costs nothing, and nothing waits', [paid(mark), await waiting()], [{}, 0]);
 
-      await tapRow('Both song 6');
-      await playingK(6);
-      await wait(300);
-      mark = legs.length;
-      await goTo(0);
-      await hearTo(SONG_SECONDS - 2);
-      await skip(3000);
-      await until(`${AU}?.paused === true`, 8000, 50);
-      await settled(mark);
-      t.ok('the last song of the album: its end pays at once, with nothing after it', about(paid(mark).Album, 300, 3), JSON.stringify(paid(mark)));
-      t.equal('...and nothing waits', Math.floor(await waiting()), 0);
-    }
+    await tapRow('Both song 6');
+    await playingK(6);
+    await wait(300);
+    mark = legs.length;
+    await goTo(0);
+    await hearTo(SONG_SECONDS - 2);
+    await skip(3000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await settled(mark);
+    t.equal('the last song of the album: its end pays at once, with nothing after it, and nothing waits', [paid(mark), await waiting()], [{ Album: 300 }, 0]);
   },
   async playlist(t) {
-    await fresh(both({ 'bmb:stream_mode': 'track' }), LIST);
+    await fresh(PER_TRACK(), LIST);
     await tapRow('Both track 7');
     t.ok('a track of a playlist plays', await playingK(7));
     await skip((SONG_SECONDS + 1) * 1000);
@@ -542,8 +660,8 @@ const SECTIONS = {
       for (const l of legs.slice(from)) if (l.b?.episode === ep.title) by[names.get(l.to)] = (by[names.get(l.to)] ?? 0) + l.sats;
       return Object.fromEntries(Object.entries(by).sort());
     };
-    for (const mode of ['both', 'track']) {
-      await fresh(both({ 'bmb:stream_mode': mode, 'bmb:clip_bookmarks': JSON.stringify({ marks: [mark], gone: [] }) }));
+    for (const mode of ['rate', 'track']) {
+      await fresh(PER_TRACK({ 'bmb:stream_mode': mode, 'bmb:clip_bookmarks': JSON.stringify({ marks: [mark], gone: [] }) }));
       await tapRow(TALK.title);
       t.ok(`${mode}: an episode of talk plays`, await playingK(1));
       await hearTo(50);
@@ -562,8 +680,9 @@ const SECTIONS = {
       await skip(5000);
       t.ok('it ends there: the maker stays open, and nothing plays after it', await until(`${AU}?.paused === true`, 8000, 50) && await js(`!!${SHEET} && ${AU}.currentSrc.endsWith('?k=2')`));
       await settled(from);
-      t.equal('...and its song is paid the amount per track, once', of(ENDS), { 'Artist C': 270, Show: 30 });
-      if (mode === 'both') t.ok('the talk that the maker took out of the player costs its 50 seconds', about(of(TALK).Show, 50, 3), JSON.stringify(of(TALK)));
+      if (mode === 'rate') t.ok('...and its song is paid the seconds heard', about(of(ENDS)['Artist C'], 144, 5) && about(of(ENDS).Show, 16, 3), JSON.stringify(of(ENDS)));
+      else t.equal('...and its song is paid the amount per track, once', of(ENDS), { 'Artist C': 270, Show: 30 });
+      if (mode === 'rate') t.ok('the talk that the maker took out of the player costs its 50 seconds', about(of(TALK).Show, 50, 3), JSON.stringify(of(TALK)));
       else t.equal('the talk that the maker took out of the player costs nothing', of(TALK), {});
       const closed = legs.length;
       await tap(`document.querySelector('[data-clip-cancel]')`);
@@ -576,7 +695,7 @@ const SECTIONS = {
       await pause();
       await press();
       await skip(3000); await wait(300);
-      if (mode === 'both') t.ok('...and costs its next 30 seconds, and the song nothing more', about(of(TALK, closed).Show, 30, 5) && !of(ENDS, closed)['Artist C'], JSON.stringify([of(TALK, closed), of(ENDS, closed)]));
+      if (mode === 'rate') t.ok('...and costs its next 30 seconds, and the song nothing more', about(of(TALK, closed).Show, 30, 5) && !of(ENDS, closed)['Artist C'], JSON.stringify([of(TALK, closed), of(ENDS, closed)]));
       else t.equal('...and costs nothing, as the song does', paid(closed), {});
     }
   },
@@ -589,24 +708,33 @@ const SECTIONS = {
       minute: { on: true, sats: '10', usd: '≈ USD 0.5/h', locked: false }, track: { on: false, sats: '100', usd: '≈ USD 0.09/track', locked: false },
     });
     t.equal('there is no menu for the unit', await js(`${TOP}.querySelectorAll('select[aria-label="Streaming unit"]').length`), 0);
+    const OFF = 'Streaming is off, so this pays nothing.';
+    const grey = (await looks()).track.colour;
+    t.equal('streaming is off: the row that is picked says so, in the colour of an OFF, and a screen reader hears why', await looks(), {
+      minute: { box: 'Picked', idle: OFF, heard: OFF, colour: grey, edge: 'dashed' }, track: { box: 'Off', idle: null, heard: null, colour: grey, edge: 'solid' },
+    });
+    await shots('settings-off');
     await tap(`${TOP}.querySelector('[data-menu-row="streaming"]')`);
+    await wait(150);
+    const on = await looks();
+    t.equal('streaming goes on: now it says ON, in another colour, and the line under it is gone', [on.minute.box, on.minute.idle, on.minute.edge, on.minute.colour !== grey, on.track.box], ['On', null, 'solid', true, 'Off']);
     await flip('track');
-    t.equal('per track goes on, and per minute stays on', [(await rows()).minute.on, (await rows()).track.on, (await stored()).stream_mode], [true, true, 'both']);
-    t.ok('the line says what a song costs, and all else', /A song that the app can tell is music pays 100 sats once, when it ends\. One that you skip pays only the minutes that you heard\. All else pays 10 sats\/min, ~600 sats\/hour/.test(await words()), await words());
-    await shot('settings-both-375');
+    t.equal('per track goes on, and per minute goes off', [(await rows()).minute.on, (await rows()).track.on, (await stored()).stream_mode], [false, true, 'track']);
+    t.equal('...and a screen reader hears of the row that nobody pressed', await said(), 'Per minute is now off.');
+    t.ok('the line says what pays, and what pays nothing', /Sends 100 sats at the end of each song, and of each part of the show between songs that runs 30 seconds or more\. An episode with no songs pays once, at its end\. What you skip pays nothing\./.test(await words()), await words());
+    await shots('settings-track');
     await js(`${ROW('track')}.querySelector('input').focus()`);
     await js(`${ROW('track')}.querySelector('input').select()`);
     await send('Input.insertText', { text: '250' });
     await wait(150);
-    t.ok('while it is typed, the line and the cost say the new number', /is music pays 250 sats/.test(await words()) && (await rows()).track.usd === '≈ USD 0.2/track', JSON.stringify(await rows()));
+    t.ok('while it is typed, the line and the cost say the new number', /Sends 250 sats at the end/.test(await words()) && (await rows()).track.usd === '≈ USD 0.2/track', JSON.stringify(await rows()));
     await flip('rate');
-    t.equal('per minute goes off by a tap that leaves the field no blur: the typed number is stored, and both stay', await stored(), { stream_amount: '250', stream_mode: 'track', stream_on: '1', stream_rate: '10' });
-    t.ok('...and the line says when it pays, and what pays nothing', /Sends 250 sats when a track ends, whatever its length: each song in a show, an album or a playlist.* A track that you skip pays nothing\. With this alone, an ordinary podcast streams nothing\./.test(await words()), await words());
-    await shot('settings-track-375');
-    await flip('track');
-    t.equal('both off', (await stored()).stream_mode, 'none');
+    t.equal('per minute goes on by a tap that leaves the field no blur: the typed number is stored, and both numbers stay', await stored(), { stream_amount: '250', stream_mode: 'rate', stream_on: '1', stream_rate: '10' });
+    t.equal('...per track goes off, and a screen reader hears it', [(await rows()).track.on, (await rows()).track.sats, await said()], [false, '250', 'Per track is now off.']);
+    await flip('rate');
+    t.equal('both off', [(await stored()).stream_mode, await said()], ['none', 'Both amounts are off, so nothing streams.']);
     t.ok('...and the line says that nothing streams', /Both amounts are off, so nothing streams\./.test(await words()), await words());
-    await shot('settings-none-375');
+    await shots('settings-none');
     await js(`${SWITCH('rate')}.focus()`);
     for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, ...(type === 'keyDown' ? { text: ' ' } : {}) });
     await wait(200);
@@ -625,6 +753,8 @@ const SECTIONS = {
     const cases = [
       ['an amount per minute', { 'bmb:stream_on': '1', 'bmb:stream_rate': '50' }, [true, '50', false, '100']],
       ['an amount per track', { 'bmb:stream_on': '1', 'bmb:stream_rate': '50', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '250' }, [false, '50', true, '250']],
+      // Alpha and beta had both at once, 29 and 30 December 2026.
+      ['both amounts on: per minute', { 'bmb:stream_on': '1', 'bmb:stream_rate': '50', 'bmb:stream_mode': 'both', 'bmb:stream_amount': '250' }, [true, '50', false, '250']],
     ];
     for (const [what, seed, want] of cases) {
       await fresh(seed);
@@ -632,46 +762,49 @@ const SECTIONS = {
       await goSettings(js, 'wallet');
       await until(`!!${ROW('track')}`, 8000);
       const r = await rows();
-      t.equal(`a device from before with ${what}: the same one is on, at its number`, [r.minute.on, r.minute.sats, r.track.on, r.track.sats], want);
+      t.equal(`a device from before with ${what}: that one is on, at its number`, [r.minute.on, r.minute.sats, r.track.on, r.track.sats], want);
       t.equal('...and nothing was written', await stored(), was);
     }
-    await fresh({ 'bmb:stream_on': '1', 'bmb:stream_rate': String(RATE) });
-    await tapRow('Both item 0');
-    await plays();
-    await wait(600);
-    await goTo(60);
-    await hearTo(160);
-    await goTo(455);
-    await skip(3000); await wait(400);
-    t.ok('per minute alone, 100 seconds of a song still cost 100 sats', about(paid()['Artist A'], 90), JSON.stringify(paid()));
+    for (const [what, seed] of [['a device from before', { 'bmb:stream_on': '1', 'bmb:stream_rate': String(RATE) }], ['a device that had both on', PER_TRACK({ 'bmb:stream_mode': 'both' })]]) {
+      await fresh(seed);
+      await tapRow('Both item 0');
+      await plays();
+      await wait(600);
+      await goTo(60);
+      await hearTo(250);
+      await pause();
+      await press();
+      await skip(1500); await wait(400);
+      t.ok(`${what}: 180 seconds of a song cost 180 sats, also when it ends`, about(paid()['Artist A'], 162), JSON.stringify(paid()));
+    }
   },
   async oneshow(t) {
     const KEY = SHOW.podcastGuid;
-    await fresh(both());
-    const open = async () => {
-      await tap(`document.querySelector('button[aria-label="More for this show"]')`);
-      const TILE = `[...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((b) => /STREAM/.test(b.textContent))`;
-      await until(`!!${TILE}`, 8000);
-      await tap(TILE);
-      await until(`!!${ROW('track')}`, 8000);
-    };
-    await open();
+    await fresh(PER_TRACK());
+    await openDialog();
     t.equal('a show that follows the default shows its two rows, read-only', await rows(), {
-      minute: { on: true, sats: '60', usd: '≈ USD 3.2/h', locked: true }, track: { on: true, sats: '300', usd: '≈ USD 0.3/track', locked: true },
+      minute: { on: false, sats: '60', usd: '≈ USD 3.2/h', locked: true }, track: { on: true, sats: '300', usd: '≈ USD 0.3/track', locked: true },
     });
-    t.ok('...and says so', /Follows your default\. A song that the app can tell is music pays 300 sats once/.test(await words()), await words());
-    await shot('dialog-following-375');
+    t.ok('...and says so', /Follows your default\. Sends 300 sats at the end of each song/.test(await words()), await words());
+    await shots('dialog-following');
+    const lit = (await looks()).track.colour;
     await tap(`${TOP}.querySelector('[role="switch"][aria-label="Streaming payments"]')`); // on by the default -> off for this show
+    await wait(150);
+    // Chad's screenshot of 2026-12-30: his show was off, and "Per track" said ON in yellow.
+    const idle = await looks();
+    t.equal('off for this show: the row that is picked does not say ON, and says why nothing goes out', [idle.track.box, idle.track.idle, idle.track.heard, idle.track.colour === idle.minute.colour, idle.track.colour !== lit], ['Picked', 'Streaming is off for this show, so this pays nothing.', 'Streaming is off for this show, so this pays nothing.', true, true]);
+    t.equal('...and both amounts can be read', [(await rows()).minute.sats, (await rows()).track.sats], ['60', '300']);
+    await shots('dialog-off');
     await tap(`${TOP}.querySelector('[role="switch"][aria-label="Streaming payments"]')`);
     await wait(150);
-    await flip('track');
-    t.equal('its own choice stands beside the default', [(await stored())[`stream_mode:${KEY}`], (await stored()).stream_mode], ['rate', 'both']);
+    await flip('rate');
+    t.equal('its own choice stands beside the default, and the other row went off', [(await stored())[`stream_mode:${KEY}`], (await stored()).stream_mode, (await rows()).track.on, await said()], ['rate', 'track', false, 'Per track is now off.']);
+    await shots('dialog-minute');
     await flip('rate');
     t.ok('both off: nothing streams on this show', /Both amounts are off, so nothing streams on this show\./.test(await words()), await words());
-    await shot('dialog-none-375');
+    await shots('dialog-none');
     t.equal('no sideways scroll', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
-    await js(`${TOP}.querySelector('button[aria-label="Close"]').click()`);
-    await wait(400);
+    await closeDialog();
     await tapRow('Both item 0');
     await plays();
     await hearTo(120);

@@ -601,9 +601,9 @@ check('a window that DOES declare music is auto',
 check('an album leg stays auto under a chapter block',
   streamAction(ALBUM, { blockType: 'chapter' }), 'auto');
 
-// ── isProvenSong — which of the two streaming amounts counts ────────────────
-// With both on, a song pays the fixed amount per track and all else pays per minute, so a
-// wrong yes here charges 100 sats for a promo, and a wrong no charges minutes for a song.
+// ── isProvenSong — what pays per track however short it is ───────────────────
+// What is no proven song must have played for 30 seconds, so a wrong yes here charges 100 sats
+// for a photo of ten seconds, and a wrong no charges nothing for a short song.
 // The windows are real ones: Lightning Thrashes 111 (medium on the remote feed only, as on
 // every marker measured) and Bowl After Bowl's 7,220 s of the Podcasting 2.0 show.
 console.log('\nisProvenSong — only what the code can prove is music');

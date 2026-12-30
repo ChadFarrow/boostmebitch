@@ -73,7 +73,7 @@ export const TESTS = {
   // The button "None" is on alpha only.
   streamname: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '17,18,19' } }] },
   // The switch is on alpha only.
-  streamrecord: { profile: 'alpha', parts: { by: 'ONLY', found: /^ {2}async (\w+)\(t\) \{/gm, lists: ['songs,relays', 'fails,hidden,closed', 'off,refused', 'anon,row'] } },
+  streamrecord: { profile: 'alpha', parts: { by: 'ONLY', found: /^ {2}async (\w+)\(t\) \{/gm, lists: ['songs,pertrack,relays', 'fails,hidden,closed', 'off,refused', 'anon,row'] } },
   // The route is on alpha only: the second run looks that no other build has it.
   recordsigner: { profile: 'alpha', none: true, also: [{ profile: 'plain', env: { ALPHA: '0' } }] },
   // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
@@ -209,7 +209,7 @@ export const TESTS = {
   mentionlinks: { needs: ['pi'] },
   mutes: { minutes: 14, parts: { by: '--only=', found: /\bsection\('(\w+)',/g, lists: ['1,2,2b,3,4,6,7', '5'] } },
   streamboth: { // the clip maker is only in a build with the clips on
-    minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (?!maker)(\w+)\(t\) \{/gm, lists: ['show,skipped,line', 'reload,playlist,switches', 'album,before,oneshow,nopayee,bits'] },
+    minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (?!maker)(\w+)\(t\) \{/gm, lists: ['show,podcast,skipped', 'reload,change,line,playlist', 'album,switches,before,oneshow,nopayee,bits'] },
     also: [{ profile: 'alphafull', env: { ONLY: 'maker' } }],
   },
   heldsats: { minutes: 10, parts: { by: 'ONLY', found: /^section\((\d+),/gm, lists: ['1,2,3,4', '5,6,7,8', '9,10,17,11', '12,13,14,18', '19,20,15,16'] } },
