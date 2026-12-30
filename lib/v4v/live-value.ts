@@ -30,7 +30,7 @@ import { createObservable } from '../pubsub';
 import { hasValueRecipients, fnvHash } from '../util';
 import { recordLivePlay, livePlayedSnapshot } from '../live-played';
 import { endedVerdict, STREAM_ENDED_OBSERVATIONS, trackBucket } from './stream-ledger';
-import { connectLiveValue, type LiveBlock } from './live-block';
+import { connectLiveValue, type LiveBlock, type NoPayee } from './live-block';
 
 const POLL_MS = 20_000;
 /** Overlapping triggers (interval + focus + visibilitychange) debounce to this. */
@@ -100,12 +100,15 @@ export interface LiveTarget {
   blockType?: string;
   signal: 'live-value' | 'remote-item' | 'value-time-split' | 'value' | 'none';
   /**
-   * `split: null` for want of an answer: the show's push channel is out or has said nothing, or the
-   * feed could not be read. The sats go to the show, as ever, but nobody said that its own block
-   * plays. So per track that time is no block, and it ends none of the show's own (`targetKnown`,
-   * streaming.ts): a channel that is out for a minute in a song would pay the host for it.
+   * With `split: null`: the show's own block does not play, as far as anybody says. The sats go to
+   * the show, as ever, but per track that time is no block of its own.
+   *
+   * `nobody`: a block that names nobody to pay, so what played before is over. `silent`: no answer.
+   * The push channel is out or has said nothing, or the feed could not be read. It ends nothing
+   * (`targetKnown`, streaming.ts): a channel that drops in the middle of a song would end that song
+   * there and pay it, and pay it again at its real end.
    */
-  unsure?: true;
+  noTalk?: 'nobody' | 'silent';
   /** Split Kit correlation ids, when the target came off a liveValue socket.
    *  Passed through onto the boostagram so the host's own tooling can tie a
    *  payment to the block that earned it. */
@@ -182,8 +185,8 @@ let watching: {
    *  strictly better evidence than anything we can infer from re-reading XML,
    *  and letting a poll land on top would flip the target back and forth. */
   socketOwns: boolean;
-  /** The channel's last word is the show's default block (`isDefaultBlock`). */
-  saidDefault: boolean;
+  /** The channel's last word, when it named nobody to pay. */
+  noPayee: NoPayee;
 } | null = null;
 
 export function liveTargetSnapshot(): LiveTarget | null {
@@ -249,7 +252,7 @@ function isWatchable(cur: { episode: Episode; podcast: Podcast } | null): boolea
  */
 function targetSig(t: LiveTarget | null): string {
   if (!t) return '';
-  return `${t.guid}|${t.signal}|${t.bucketKey}|${t.blockType ?? ''}|${t.split?.title ?? ''}|${payeesOf(t.split?.value)}|${t.unsure ?? ''}`;
+  return `${t.guid}|${t.signal}|${t.bucketKey}|${t.blockType ?? ''}|${t.split?.title ?? ''}|${payeesOf(t.split?.value)}|${t.noTalk ?? ''}`;
 }
 
 function setTarget(next: LiveTarget | null) {
@@ -316,9 +319,9 @@ function detach() {
  * Split Kit block for a track that isn't in any feed still needs a stable key,
  * or every push mints a new bucket and strands the last one's accrual.
  */
-function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null, saidDefault: boolean) {
+function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null, why: NoPayee) {
   if (watching !== w) return;
-  w.saidDefault = saidDefault;
+  w.noPayee = why;
   if (!block) {
     // Not "pay the host": a dropped socket is not evidence the set ended. Let
     // the RSS fallback and the failure counter decide, exactly as for a failed
@@ -368,7 +371,7 @@ function attachSocket(w: NonNullable<typeof watching>, episode: Episode) {
   if (w.closeSocket) return;
   const lv = episode.liveValue;
   if (!lv || lv.protocol !== 'socket.io') return;
-  w.closeSocket = connectLiveValue(lv.uri, (block, saidDefault) => onLiveBlock(w, block, saidDefault));
+  w.closeSocket = connectLiveValue(lv.uri, (block, why) => onLiveBlock(w, block, why));
 }
 
 async function poll(force = false) {
@@ -397,7 +400,7 @@ async function poll(force = false) {
       failures: 0,
       endedSeen: 0,
       socketOwns: false,
-      saidDefault: false,
+      noPayee: 'silent',
     };
   }
   const w = watching;
@@ -510,8 +513,8 @@ async function poll(force = false) {
     }
 
     // A show with a push channel says on it what plays, so its silence is no answer.
-    const unsure = !!w.closeSocket && !w.saidDefault;
-    setTarget({ guid, split: null, signal: data.signal, hostValue: w.baseValue, bucketKey: '', ...(unsure ? { unsure } : {}) });
+    const noTalk = !w.closeSocket || w.noPayee === 'default' ? undefined : w.noPayee;
+    setTarget({ guid, split: null, signal: data.signal, hostValue: w.baseValue, bucketKey: '', ...(noTalk && { noTalk }) });
     applyToStore(guid, data.value ?? w.baseValue);
   } catch {
     if (watching !== w) return;
@@ -519,8 +522,8 @@ async function poll(force = false) {
     // Keep paying the last known artist until we've genuinely lost the feed.
     if (w.failures >= MAX_FAILURES && !w.socketOwns) {
       // The show's own block that the feed named before goes on. Anything else is not known now.
-      const same = target && !target.split && !target.unsure;
-      setTarget({ guid, split: null, signal: 'none', hostValue: w.baseValue, bucketKey: '', ...(same ? {} : { unsure: true }) });
+      const same = target && !target.split && !target.noTalk;
+      setTarget({ guid, split: null, signal: 'none', hostValue: w.baseValue, bucketKey: '', ...(same ? {} : { noTalk: 'silent' }) });
       applyToStore(guid, w.baseValue);
     }
   } finally {
@@ -612,7 +615,7 @@ function installDiagnostic() {
         // played for 30 seconds: 'chapter' is a host segment, a promo or a photo.
         blockType: target.blockType ?? null,
         // True = nobody said that the show's own block plays, so per track this earns nothing.
-        unsure: !!target.unsure,
+        noTalk: target.noTalk,
         recipients: target.split?.value?.recipients?.map((r) => `${r.type} ${r.split} ${r.address}`) ?? null,
         remotePercentage: target.split?.remotePercentage ?? null,
         event: target.event ?? null,

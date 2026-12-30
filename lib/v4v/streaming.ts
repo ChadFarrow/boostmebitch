@@ -497,10 +497,10 @@ function segmentPayees(c: StreamContext, redirect: string | null): string | unde
  * second goes to the show then, as ever, but it does not end the run of a song
  * (`streamTick`, `known`). A window that names nobody to pay is read again for as long as the
  * item plays, and it is no answer for its own song only (`windowKnown`). A live show that went
- * silent (`LiveTarget.unsure`) has not said that its own talk is over.
+ * silent (`LiveTarget.noTalk`) has not said that what played is over.
  */
 function targetKnown(c: StreamContext, live: LiveTarget | null, positionSec: number, run: StreamLedger['run']): boolean {
-  if (c.episode.liveStatus === 'live') return live?.guid === c.episode.guid && !(live?.unsure && isShowPart(run?.target));
+  if (c.episode.liveStatus === 'live') return !!live && live.guid === c.episode.guid && live.noTalk !== 'silent';
   if (!c.splitsLoading && !c.splitRetry) return true;
   const open = splitAtPosition(windowsOf(c), positionSec);
   return !open || windowKnown(run, trackBucket(open), c.splits.has(trackBucket(open)));
@@ -1813,7 +1813,7 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
       anonymous: heard !== 'name',
       none: heard === 'none',
       song: c.song,
-      own: live ? !target?.unsure : part !== null,
+      own: live ? !target?.noTalk : part !== null,
       known: targetKnown(c, target, at.positionSec, ledger!.run),
       startSec: live ? null : splitAt(c.splits, at.positionSec)?.startTime ?? part ?? 0,
       payee: live ? segmentPayees(c, redirect) : undefined,

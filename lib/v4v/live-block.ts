@@ -51,8 +51,13 @@ export interface LiveBlock {
   type?: string;
 }
 
-/** `saidDefault`: null, because the show says that its own default block plays. */
-type Handler = (block: LiveBlock | null, saidDefault: boolean) => void;
+/**
+ * What a channel with no payee for us says. `default`: the show's own block plays. `nobody`: a block
+ * that names nobody to pay. `silent`: nothing that we can read, or the channel is out. The first two
+ * are answers, so what played before is over; the third is none.
+ */
+export type NoPayee = 'default' | 'nobody' | 'silent';
+type Handler = (block: LiveBlock | null, why: NoPayee) => void;
 
 /**
  * Split Kit's `split` is a percentage its own sender divides by 100, while a
@@ -124,9 +129,11 @@ export function parseLiveBlock(data: unknown): LiveBlock | null {
   };
 }
 
-/** "Back to the show's default block": an empty object. A block that names nobody to pay is not one. */
-export function isDefaultBlock(data: unknown): boolean {
-  return !!data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 0;
+/** Why a message names nobody to pay (`parseLiveBlock` is null). An empty object is Split Kit's
+ *  "back to the show's default block". */
+export function noPayee(data: unknown): NoPayee {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 'silent';
+  return Object.keys(data).length === 0 ? 'default' : 'nobody';
 }
 
 /**
@@ -165,17 +172,17 @@ export function connectLiveValue(uri: string, onBlock: Handler): () => void {
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] remoteValue payload:', data);
         }
-        onBlock(parseLiveBlock(data), isDefaultBlock(data));
+        onBlock(parseLiveBlock(data), noPayee(data));
       });
       s.on('connect_error', (e: Error) => {
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] socket connect_error:', e?.message ?? e);
         }
-        if (!disposed) onBlock(null, false);
+        if (!disposed) onBlock(null, 'silent');
       });
     } catch {
       // Import or connect failed — the RSS fallback owns it from here.
-      if (!disposed) onBlock(null, false);
+      if (!disposed) onBlock(null, 'silent');
     }
   })();
 

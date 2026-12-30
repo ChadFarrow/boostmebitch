@@ -23,7 +23,7 @@
 // importable by plain Node because its only import is `import type` — keep it
 // that way.
 
-import { isDefaultBlock, parseLiveBlock } from '../lib/v4v/live-block.ts';
+import { noPayee, parseLiveBlock } from '../lib/v4v/live-block.ts';
 
 let failures = 0;
 
@@ -193,13 +193,12 @@ console.log('\nreal payloads — Homegrown Hits ep.145');
     chapter.blockGuid, '2a4bd70a-fa18-4b74-81a1-032729a7623d');
 }
 
-console.log('isDefaultBlock — "the show\'s own block plays" is an answer, and silence is not');
-// Per track, the show's own block earns an amount at its end. A block that names nobody, or a
-// message that nobody can read, says nothing about it.
-check('an empty object: back to the show\'s own block', [isDefaultBlock({}), parseLiveBlock({})], [true, null]);
-for (const [name, data] of [['a block', BLOCK], ['a block with nobody to pay', { title: 'Photo', type: 'chapter' }], ['nothing', undefined], ['null', null], ['a list', []], ['text', '']]) {
-  check(`${name} is not`, isDefaultBlock(data), false);
-}
+console.log('noPayee — why a message names nobody to pay: silence is no answer, and ends nothing');
+// Per track, the show's own block earns an amount at its end, a block that names nobody ends what
+// played before it, and silence does neither: it paid a song at the drop, and again at its end.
+check('an empty object: back to the show\'s own block', [noPayee({}), parseLiveBlock({})], ['default', null]);
+check('a block with nobody to pay', [noPayee({ title: 'Photo', type: 'chapter' }), parseLiveBlock({ title: 'Photo', type: 'chapter' })], ['nobody', null]);
+for (const [name, data] of [['nothing', undefined], ['null', null], ['a list', []], ['text', '']]) check(`${name} is silence`, noPayee(data), 'silent');
 
 if (failures) {
   console.error(`\n${failures} live-block check(s) FAILED.`);

@@ -1708,9 +1708,17 @@ console.log('\nstreamTick — each value block pays once, when it was heard to i
   vector('a guest who is paid in between is a change', [live(talk(60, { payee: 'H' })), segment(60, 't:guest', 'G'), live(talk(60, { payee: 'H' })), live(song(200, 't:a')), live(talk(1))], 'show=400 t:a=200 t:guest=200');
   vector('two songs of one artist are two songs', [live(song(200, 't:a')), live(song(200, 't:b')), live(talk(1))], 't:a=200 t:b=200', 'songsOnly', 'at30');
   // Nobody says what plays: the push channel is out, or the feed did not answer.
-  const silent = (seconds, o) => live(talk(seconds, { own: false, known: (run) => !isShowPart(run?.target), ...o }));
+  const silent = (seconds, o) => live(talk(seconds, { own: false, known: false, ...o }));
   vector('a channel that is out for a minute in the talk: it goes on', [live(talk(60)), silent(60), live(talk(60)), live(song(200, 't:a')), live(talk(1))], 'show=200 t:a=200');
   vector('…and for a minute between two songs: no talk was heard', [live(song(200, 't:a')), silent(60), live(song(200, 't:b')), live(talk(1))], 't:a=200 t:b=200', 'songsOnly', 'at30');
+  // The channel drops in the middle of a song and is back after 90 seconds, past the 60 of the anti-flap
+  // rule. Silence is no end, so it is one play and one amount; the engine before paid it twice.
+  vector('…and for 90 seconds in the middle of a song: it is one song, and pays once', [live(song(100, 't:a')), silent(90), live(song(100, 't:a')), live(talk(1))], 't:a=200', 'songsOnly');
+  vector('…so a song that is left in the silence was not heard to its end', [live(song(100, 't:a')), silent(90, { skip: true })], '', 'songsOnly');
+  // A block that names nobody to pay is an answer: what played before it is over.
+  const nobody = (seconds, o) => live(talk(seconds, { own: false, ...o }));
+  vector('a block that names nobody to pay ends the song before it, and earns nothing', [live(song(200, 't:a')), nobody(90, { skip: true })], 't:a=200', 'songsOnly', 'at30');
+  vector('…and the talk', [live(talk(60)), nobody(90, { skip: true })], 'show=200');
   vector('a block that flaps for 3 seconds: the talk is paid once', [live(talk(100)), segment(3, 't:p'), live(talk(100)), live(song(100, 't:a')), live(talk(1))], 'show=200 t:a=200');
   vector('…the song too', [live(song(100, 't:a')), segment(3, 't:p'), live(song(100, 't:a')), live(talk(1))], 't:a=200', 'songsOnly');
   vector('…and later the same song is a new play', [live(song(100, 't:a')), live(talk(100)), live(song(100, 't:a')), live(talk(1))], 'show=200 t:a=400');
@@ -2137,9 +2145,14 @@ check('a correction asks who plays, at the place that it counted last, and a son
   // names nobody.
   check('the tick says where the talk is, from ALL windows of the feed',
     /const windows = windowsOf\(c\) \?\? \[\];/.test(engine) && /const part = live \? null : partStart\(windows, at\.positionSec\);/.test(engine)
-      && /own: live \? !target\?\.unsure : part !== null,/.test(engine) && /payee: live \? segmentPayees\(c, redirect\) : undefined,/.test(engine), true);
-  check('a live channel that went silent ends no talk',
-    /return live\?\.guid === c\.episode\.guid && !\(live\?\.unsure && isShowPart\(run\?\.target\)\);/.test(engine), true);
+      && /own: live \? !target\?\.noTalk : part !== null,/.test(engine) && /payee: live \? segmentPayees\(c, redirect\) : undefined,/.test(engine), true);
+  check('a live channel that went silent ends nothing',
+    /return !!live && live\.guid === c\.episode\.guid && live\.noTalk !== 'silent';/.test(engine), true);
+  // …and the watcher says which of the two it is: a channel is asked for its last word, a feed that
+  // did not answer is silence, and a show with no channel has said it with its feed.
+  const watcher = readFileSync(new URL('../lib/v4v/live-value.ts', import.meta.url), 'utf8');
+  check('the watcher tells silence from an answer',
+    [/const noTalk = !w\.closeSocket \|\| w\.noPayee === 'default' \? undefined : w\.noPayee;/, /\(same \? \{\} : \{ noTalk: 'silent' \}\)/, /w\.noPayee = why;/, /noPayee: 'silent',/].map((re) => re.test(watcher)).join(), 'true,true,true,true');
   check('streaming.ts never REPLACES a context\'s splits map', /\b(?:ctx|c)\.splits\s*=[^=]/.test(engine), false);
   check('the /api/value-splits fetch carries a timeout signal',
     /fetch\(`\/api\/value-splits[^`]*`,\s*\{\s*signal: AbortSignal\.timeout\(/.test(engine), true);
