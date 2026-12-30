@@ -9,7 +9,7 @@ import { useApp } from '@/lib/store';
 import { plainPress, putStep } from '@/lib/page-step';
 import { settingsHref } from '@/lib/settings-groups';
 import { useWalletChange } from '@/lib/use-wallet-change';
-import { NOSTR_SEND_TYPES, maySendToNostr } from '@/lib/nostr-send';
+import { NOSTR_SEND_TYPES } from '@/lib/nostr-send';
 import { ONE_CHOICE } from '@/lib/use-nostr-posts';
 import { stopBookmarkSyncTest, stopNowSyncTest, stopQueueSyncTest, useBookmarkSync, useListUnlock, useNostrSync, useNowSync, useQueueSync } from '@/lib/use-nostr-sync';
 import { removeQueueFromNostr, switchQueueSyncOff } from '@/lib/queue-sync-run';
@@ -593,7 +593,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
     const wasOff = !storage.nostrSync.on('settings', npub);
     const kept = [
       ...(STREAM_RECEIPTS_OFFERED ? [storage.streamReceipts.set(false), storage.streamSummaries.set(false)] : []),
-      ...NOSTR_SEND_TYPES.filter((x) => x.offered && maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
+      ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => storage.nostrSend.set(x.id, npub, null)),
       ...(['mutes', 'settings', 'spark'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
     ];
     // As a press on that switch: read first, then send what changed here.

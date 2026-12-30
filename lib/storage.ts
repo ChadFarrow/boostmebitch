@@ -2137,8 +2137,11 @@ export const storage = {
     },
     /** Did this account ever answer? A no sends as little as no answer, but it is one. */
     answered: (type: string, npub: string): boolean => safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`) !== null,
-    set: (type: string, npub: string, v: boolean): boolean => {
-      const landed = safeSet(`${KEYS.nostrSendPrefix}:${type}:${npub}`, v ? '1' : '0');
+    /** Null: as if nobody ever answered (RESET TO DEFAULTS). */
+    set: (type: string, npub: string, v: boolean | null): boolean => {
+      const key = `${KEYS.nostrSendPrefix}:${type}:${npub}`;
+      if (v === null) safeRemove(key);
+      const landed = v === null ? safeGet(key) === null : safeSet(key, v ? '1' : '0');
       nostrSendObservable.notify();
       return landed;
     },

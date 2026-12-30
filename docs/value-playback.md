@@ -22,7 +22,7 @@ post but just quiet"*, and *"I don't want these pinging the artist and these are
 and only boosts can share this data"*. Then, about the choice: *"these should have the same setting
 as boosts do with my feed, anon or none for auto boosts"*, and "That's perfect" to the table below.
 
-| "When I stream sats" | What each streamed payment that SETTLED makes |
+| "Streamed sats" on Settings › Nostr | What each streamed payment that SETTLED makes |
 |---|---|
 | None (the start) | nothing |
 | My feed | one event under the listener's key, with the name on their boosts |
@@ -41,15 +41,15 @@ note**: a note per payment buries the person's own feed, which is why streaming 
 | Disk, signer, relays | `lib/nostr/quiet-record-run.ts` (`e2e:streamrecord`) |
 | Whose record it is | `recordAs`, `recordBy` (`lib/nostr/quiet-record-run.ts`) |
 | The site's signature | `app/api/nostr/stream-record-sign` (`e2e:recordsigner`), [`security.md`](security.md) |
-| The choice | `<StreamRecordChoice>`, "When I stream sats", Settings › Nostr; `bmb:stream_record_as:<npub>` |
+| The choice | "Streamed sats" in the table of `<PostChoice>`, Settings › Nostr ([`nostr.md`](nostr.md), "One choice for all posts"); signed out the row "When I stream sats" (`<GuestStreamChoice>`); `bmb:stream_record_as:<npub>` |
 
-**It is a choice of its own, and the name on the payments can only make it less.** "When I boost" is
-about boosts and is not read here. The payment keeps its own word: with boosts on "Don't post" it says
+**It is a choice of its own, and the name on the payments can only make it less.** The choice for
+boosts is not read here. The payment keeps its own word: with boosts on "Don't post" it says
 `nostr: false`, with or without a record ([`money-boosts.md`](money-boosts.md)). That asks the
 receivers not to post it. "Name on streamed payments" is read here: with Anonymous there, "My feed"
 makes an Anonymous record too, and with None nothing (`stricterRecord`). A record under the
 listener's key beside a payment without a name would say who paid. **"Not chosen yet" is stored as
-no key at all, not as "None"**, so a later choice for all posts can tell the two apart. The old yes to
+no key at all, not as "None"**, so the choice for all posts can tell the two apart. The old yes to
 `bmb:stream_receipts` does not count.
 
 ## An Anonymous record, which the site signs
