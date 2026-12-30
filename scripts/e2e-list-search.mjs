@@ -116,7 +116,7 @@ await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern:
 // --- helpers --------------------------------------------------------------------------
 const BOX = `document.querySelector('[data-library-search] input')`;
 const ROWS = `[...document.querySelectorAll('ul.divide-y > li')].filter((li) => li.querySelector('[data-row-play]'))`;
-const titles = () => js(`${ROWS}.map((li) => li.querySelector('.font-display').textContent)`);
+const titles = () => js(`${ROWS}.map((li) => li.querySelector('.line-clamp-2').textContent)`);
 const count = () => js(`${ROWS}.length`);
 const nothing = () => js(`document.querySelector('[data-search-nothing]')?.innerText ?? null`);
 const loading = () => js(`document.querySelector('[data-search-loading]')?.innerText ?? null`);
@@ -165,6 +165,7 @@ await wait(500);
 asked.length = 0;
 await type('needle');
 t.equal('an episode beyond the first 50 is found', await titles(), ['The Needle Interview']);
+t.ok('one row has no order: no switch over it', !(await seen('newest first')));
 await wait(900);
 t.equal('"1 found." is said once the typing rests', await said(), '1 found.');
 await shot('show-found-desktop');
@@ -263,8 +264,10 @@ await shot('earlier-nothing-desktop');
 t.equal('no request left for the search', asked, []);
 await type('tomato');
 await js(`[...document.querySelectorAll('[data-earlier] li button')].find((b) => b.textContent.includes('Tomatoes')).click()`);
-await until(`location.pathname === '/podcasts/view'`, 8000);
-await js('history.back()');
+await until(`location.pathname === '/podcasts/view' && document.body.innerText.includes('Tomatoes in March')`, 8000);
+await wait(800);
+// The episode, then its show, then the list: one or two steps.
+for (let i = 0; i < 3 && (await js('location.pathname')) !== '/podcasts'; i += 1) { await js('history.back()'); await until(`location.pathname === '/podcasts'`, 2000); }
 t.ok('Back: the words and the row are there', await until(`location.pathname === '/podcasts' && ${BOX}?.value === 'tomato' && document.querySelectorAll('[data-earlier] li').length === 1`, 10000), [await boxText(), await early()]);
 
 // ------------------------------------------------------------------------------------
@@ -292,6 +295,8 @@ await until(`document.querySelectorAll('[data-earlier] li').length === 12`, 2000
 await type('garden'); await phone('EARLIER', `document.querySelector('[data-earlier] li')`); await shot('earlier-found-phone');
 await js(`document.documentElement.setAttribute('data-theme', 'light')`); await shot('earlier-found-phone-light');
 await js(`document.documentElement.style.fontSize = '150%'`); await wait(300);
+await clear(); await type('garden');
+t.ok('150% text: the box is in sight under the strip', await boxInSight());
 t.equal('150% text: no sideways overflow', await overflow(), 0);
 await shot('earlier-found-phone-150');
 

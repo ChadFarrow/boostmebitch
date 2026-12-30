@@ -104,7 +104,7 @@ export function useLibrarySearch(path: string, total: number, rises = '(pointer:
 export const SEARCH_ROOM = 'min-h-[100dvh]';
 
 /** The box of a page that holds one kind of thing: `what` is "library", "downloads", "albums". */
-export function LibrarySearchBox({ search, what, label = `Search your ${what}`, finds, found, partial = false, clear = 'scroll-mt-[calc(var(--app-header-h)+60px)]' }: {
+export function LibrarySearchBox({ search, what, label = `Search your ${what}`, finds, found, partial = false, clear = 'scroll-mt-[calc(var(--app-header-h)+3.75rem)]' }: {
   search: LibrarySearch;
   what: string;
   /** The box's name, where "your" is wrong: "Search this playlist". */
@@ -120,7 +120,7 @@ export function LibrarySearchBox({ search, what, label = `Search your ${what}`, 
   if (!search.offered) return null;
   return (
     // Clear of the header AND of the page's tab strip, which stays pinned under it: 52px and 8px of
-    // air, as on /favorites. With the header alone the strip covered the box.
+    // air, as on /favorites, in rem because the strip grows with the text. With the header alone the strip covered the box.
     <div ref={search.boxRef} data-library-search className={clear}>
       <FilterBox
         value={search.typed}
@@ -207,7 +207,7 @@ export function ListSearch({ path, total, what, label, finds, words, onWords, ke
   useEffect(() => { keepRef.current = keep; }, [keep, keepRef]);
   if (!search.offered) return null;
   return (
-    <div className="py-3">
+    <div className="pt-3">
       <LibrarySearchBox search={search} what={what} label={label} finds={finds} found={found} partial={!!loading} clear={clear} />
       {words && loading && <p role="status" data-search-loading className="mt-2 text-xs text-muted tabular-nums">{loading}</p>}
       {words && found === 0 && !loading && <NothingFound search={search} count={total} what={what} />}

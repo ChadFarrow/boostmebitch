@@ -1043,7 +1043,7 @@ export function EpisodeList({
         loading={pagesToCome ? (
           <>{pageError ? 'The rest did not load yet' : 'Still loading'}, {data.episodes.length.toLocaleString()} of {playlist.total.toLocaleString()} searched.</>
         ) : undefined}
-        clear="scroll-mt-[calc(var(--app-header-h)+var(--back-row-h))]"
+        clear="scroll-mt-[calc(var(--app-header-h)+var(--back-row-h)+0.5rem)]"
         // From sm: this header is pinned too, and the box is in sight below it.
         rises="(pointer: coarse) and (max-width: 639px)"
       />
@@ -1059,7 +1059,8 @@ export function EpisodeList({
           to reverse) and on a list too short to have an order at all, which is
           <RailPicker>'s rule: no choice, no control. */}
       {canReverse && (
-        <div className="flex flex-wrap items-center gap-2 py-3">
+        // One found row, or none, has no order.
+        <div className={`${words && foundEpisodes.length < 2 ? 'hidden' : 'flex'} flex-wrap items-center gap-2 py-3`}>
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
