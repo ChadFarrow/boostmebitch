@@ -902,6 +902,19 @@ function amountNow(s: StreamingStatus): { unit: 'rate' | 'track'; sats: number; 
   };
 }
 
+/**
+ * What is owed, and what the song that plays adds to it: at its end, or when the listener
+ * leaves it now. The two are never one number: "0 sats accrued" for a whole song, and then
+ * 100 sats go out, reads as a payment that nobody announced.
+ */
+function owedText(s: ReturnType<typeof streamingStatus>): string {
+  const sats = (n: number) => `${n.toLocaleString()} sat${n === 1 ? '' : 's'}`;
+  if (!s.endSats) return `${sats(s.accruedSats)} accrued`;
+  const owed = s.accruedSats - s.skipSats;
+  const [ends, leave] = s.settlesOnBlockChange ? ['the block changes', 'leave now'] : ['the track ends', 'skip it'];
+  return `${owed ? `${sats(owed)} accrued · ` : ''}${sats(s.endSats)} when ${ends}${s.skipSats ? `, or ${s.skipSats.toLocaleString()} if you ${leave}` : ''}`;
+}
+
 export function StreamMeter({ className = '' }: { className?: string }) {
   const [status, setStatus] = useState(streamingStatus);
 
@@ -965,18 +978,18 @@ export function StreamMeter({ className = '' }: { className?: string }) {
           )}
           {status.currentTrack && <> · to <span className="text-bone">{status.currentTrack}</span></>}
           {' · '}
-          {status.accruedSats} sat{status.accruedSats === 1 ? '' : 's'} accrued
+          {owedText(status)}
           {status.settling
             ? ' · sending…'
+            /* `owedText` names the moment and the sum of a song that pays at its end. */
+            : status.endSats
+            ? null
             /* A live block settles when the host moves on, which is minutes
                sooner than the interval — so showing the interval countdown
                answers "when does my money move?" with a number that is almost
                never the answer. Name the edge instead. */
             : status.settlesOnBlockChange
               ? ' · sends when the block changes'
-              /* A song pays when it ends, and what it has cost so far is what a skip costs. */
-              : status.paysAtEnd
-              ? ' · sends when the track ends'
               : status.msUntilSettle > 0
                 ? ` · next in ${mins}m`
                 : ' · due'}
@@ -1057,12 +1070,13 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
       title={
         `Streaming ${now.label}`
         + (usd ? ` ${usd}` : '')
-        + ` · ${s.accruedSats} accrued`
+        + ` · ${owedText(s)}`
         + (s.currentTrack ? ` · to ${s.currentTrack}` : '')
         + (s.settling ? ' · sending…' : '')
       }
     >
-      ≋ {s.accruedSats}
+      {/* Per track alone, nothing is owed before the end: a bare 0 for a whole song says that it is free. */}
+      ≋ {s.mode === 'track' && s.endSats && !s.accruedSats ? `${s.endSats.toLocaleString()}/track` : s.accruedSats}
     </span>
   );
 }

@@ -75,6 +75,7 @@ import {
   modeParts,
   resumeAt,
   saysLess,
+  songCosts,
   songGone,
   songMoved,
   msUntilSettle,
@@ -85,6 +86,7 @@ import {
   streamTick,
   tickSteps,
   trackBucket,
+  windowKnown,
   worthSaving,
   type BalancePayee,
   type SplitLoadState,
@@ -463,13 +465,14 @@ function playsSong(c: StreamContext, redirect: string | null): boolean {
  * Does anybody know yet what this second pays? Not while a song window is open here and its
  * payee is still being read, nor before the watcher has said what a live show plays. The
  * second goes to the show then, as ever, but it does not end the run of a song
- * (`streamTick`, `known`).
+ * (`streamTick`, `known`). A window that names nobody to pay is read again for as long as the
+ * item plays, and it is no answer for its own song only (`windowKnown`).
  */
-function targetKnown(c: StreamContext, live: LiveTarget | null, positionSec: number): boolean {
+function targetKnown(c: StreamContext, live: LiveTarget | null, positionSec: number, run: StreamLedger['run']): boolean {
   if (c.episode.liveStatus === 'live') return live?.guid === c.episode.guid;
   if (!c.splitsLoading && !c.splitRetry) return true;
   const open = splitAtPosition(c.episode.valueTimeSplits, positionSec);
-  return !open || c.splits.has(trackBucket(open));
+  return !open || windowKnown(run, trackBucket(open), c.splits.has(trackBucket(open)));
 }
 
 /**
@@ -528,6 +531,8 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let ctx: StreamContext | null = null;
 let ledger: StreamLedger | null = null;
 let lastPersistMs = 0;
+/** The listening that pays for fixed amounts, over all items: `STREAM_PLAY_BANK_MS`. */
+let playBankMs: number | undefined;
 
 /** This page load, in the records that it writes. */
 const TAB = randomId();
@@ -639,8 +644,11 @@ export interface StreamingStatus {
   amountPerTrack: number;
   /** With both amounts on: what plays now is a song, so it pays the fixed amount. */
   songNow: boolean;
-  /** A song plays that pays the fixed amount when it ends, so no countdown is shown. */
-  paysAtEnd: boolean;
+  /** What the song that plays costs when it ends, on top of what is owed already. 0 = it earns
+   *  no fixed amount. With one, no countdown is shown. */
+  endSats: number;
+  /** What it costs instead when the listener leaves it now. A part of `accruedSats`. */
+  skipSats: number;
   /**
    * True when only the amount per track is on and this item has no tracks to
    * pay for, so nothing will ever be sent.
@@ -717,13 +725,15 @@ export function streamingStatus(): StreamingStatus {
   // The press sends what waits at once, so while it waits for one there is no interval and no
   // next song to name: it is due. A balance under the floor stays, and keeps its countdown.
   const due = !!ctx && !!ledger && (!sounding || pressDue) && payable(ctx, ledger);
+  const song = ledger && !due ? songCosts(ledger) : { atEnd: 0, ifLeft: 0 };
   return {
     active: !!ctx && !!ledger,
     ratePerMin: ctx?.ratePerMin ?? plan?.ratePerMin ?? 0,
     mode: ctx?.mode ?? plan?.mode ?? 'rate',
     amountPerTrack: ctx?.amountPerTrack ?? plan?.amountPerTrack ?? 0,
     songNow: ctx?.mode === 'both' && !!ctx.song,
-    paysAtEnd: !!ledger?.run && ledger.run.dueMsat > 0 && !ledger.run.again && !due,
+    endSats: song.atEnd,
+    skipSats: song.ifLeft,
     // No song, no live block and no resolved valueTimeSplits means no track will ever
     // become current, so the fixed amount has nothing to attach to.
     trackModeIdle: ctx?.mode === 'track' && !ctx.song && !ctx.liveBucket && ctx.splits.size === 0,
@@ -778,7 +788,7 @@ function notifyIfChanged() {
     s.settlesOnBlockChange, s.blockImage,
     // Which amounts are on, the one that counts now, and `trackModeIdle`, the
     // "nothing will ever be sent" warning, are rendered: none may go stale.
-    s.mode, s.amountPerTrack, s.songNow, s.paysAtEnd, s.trackModeIdle,
+    s.mode, s.amountPerTrack, s.songNow, s.endSats, s.skipSats, s.trackModeIdle,
     // Both qualify the error line's copy, and neither is implied by
     // `s.lastError`: a batch can fail twice with the identical message while
     // the sats-already-sent figure changes underneath it.
@@ -1280,7 +1290,8 @@ interface SettleRun {
   windowStartMs: number;
   /** When the listener last heard the item: a balance that comes back keeps its age. */
   heardMs: number;
-  /** The last item played to its end (`settlePlayedOut`): the player is paused by itself. */
+  /** The item played to its end (`settlePlayedOut`): while it is still the one in the player,
+   *  the player is paused by itself, and not by the listener. */
   atEnd: boolean;
 }
 
@@ -1491,8 +1502,9 @@ function maybePublishReceipt(
 async function runSettle(c: StreamContext, run: SettleRun) {
   const { bucket, sats, atPositionSec, windowStartMs } = run;
   // The listener paused while it stood in line. A payment that is on its way is not stopped;
-  // this one is not on its way yet, so it waits for the next press.
-  if (!run.atEnd && !useApp.getState().isPlaying) {
+  // this one is not on its way yet, so it waits for the next press. The last item stops by
+  // itself at its end: nobody paused there. When the list moved on, a pause is the listener's.
+  if (!useApp.getState().isPlaying && !(run.atEnd && c.key === playerKey())) {
     refund(c, run, false);
     return;
   }
@@ -1798,7 +1810,7 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
   for (const at of ledger ? tickSteps(ledger, now, positionSec, edges) : []) {
     const allocation = allocationAt(c, at.positionSec);
     c.song = playsSong(c, allocationTrackBucket(allocation));
-    const counted = streamTick(ledger!, {
+    const counted = streamTick({ ...ledger!, playBankMs }, {
       ...at,
       playing,
       mode: c.mode,
@@ -1808,16 +1820,24 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
       anonymous: heard !== 'name',
       none: heard === 'none',
       song: c.song,
-      known: targetKnown(c, liveTargetSnapshot(), at.positionSec),
+      known: targetKnown(c, liveTargetSnapshot(), at.positionSec, ledger!.run),
       startSec: live ? null : splitAt(c.splits, at.positionSec)?.startTime ?? 0,
     });
     ledger = counted.ledger;
+    playBankMs = ledger.playBankMs;
     save ||= counted.save;
   }
   // A fixed amount is money, and so is the mark that hides it: don't wait for the 10 s
   // cadence, or a reload inside that gap loses it, or sends it with the name.
   if (save && ledger) persist(c, ledger);
   return allocationTrackBucket(allocationAt(c, positionSec));
+}
+
+/** What plays ended with its item, or with its live show: its song earned the fixed amount. */
+function endsWithItem(l: StreamLedger, now: number): StreamLedger {
+  const next = endSong({ ...l, playBankMs }, now);
+  playBankMs = next.playBankMs;
+  return next;
 }
 
 function tick() {
@@ -1903,7 +1923,7 @@ function tick() {
   // OWN metadata before anything else happens.
   if (ctx && (!next || next.key !== ctx.key)) {
     // The broadcast is over, and the listener was there: its last block ended.
-    if (ledger && owned && key === ctx.key && liveEndedGuid() === ctx.episode.guid) ledger = endSong(ledger, now);
+    if (ledger && owned && key === ctx.key && liveEndedGuid() === ctx.episode.guid) ledger = endsWithItem(ledger, now);
     releaseContext(true);
   }
   // Rate, mode and amount can all change mid-listen; keep the context's copies
@@ -1995,7 +2015,7 @@ export function settlePlayedOut(item: { episode: Episode; podcast: Podcast }, at
   // An audio stream that drops fires it too, and that is no end of a live show.
   if (owned && whole && ctx.episode.liveStatus !== 'live') {
     countTo(ctx, now, atSec, true, saysLess(streamingName(), wasHeard));
-    ledger = endSong(ledger, now);
+    ledger = endsWithItem(ledger, now);
     persist(ctx, ledger);
   }
   if (maySend(now)) ledger = maybeSettle(ctx, ledger, true, true);

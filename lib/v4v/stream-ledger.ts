@@ -117,9 +117,11 @@ export interface StreamLedger {
    * It is what keeps one moment from being paid two ways: the fixed amount for a song is this
    * much smaller (`creditFixed`). A song has such minutes when the amount per track went on in
    * the middle of it, or when the listener left it and came back to go on. A play from the
-   * start is a new one, and has none.
+   * start is a new one, and has none. Another item in between drops them with the ledger.
    */
   timed?: Record<string, number>;
+  /** What is in the bank of `STREAM_PLAY_BANK_MS`. Absent = full. Never read from the disk. */
+  playBankMs?: number;
   /**
    * Playback time (ms) that advanced but hasn't been billed yet — see accrue().
    *
@@ -263,13 +265,29 @@ export const STREAM_AMOUNT_MIN_SATS = 100;
  * on a real broadcast and fired two full payments.
  *
  * **A proven song has no such floor** (Chad, 2026-12-29: "always pay the per-track amount
- * once, when a track ends"): it earns at its end, however short it is.
+ * once, when a track ends"): it earns at its end, however short it is. How OFTEN that can
+ * happen has a limit: `STREAM_PLAY_BANK_MS`.
  *
  * **Deliberately NOT a filter on Split Kit's block `type`** with the amount per track alone.
  * Refusing `chapter`/`podcast` blocks was built and then removed: it would have cut a show's
  * own segments out of a mode whose amount the listener chose for the show.
  */
 export const STREAM_TRACK_MIN_PLAY_MS = 30_000;
+
+/**
+ * The fixed amount costs 30 seconds of listening from a bank that listening fills, and the bank
+ * holds three of them.
+ *
+ * The feed says where a song begins and ends, and that it is one. Without a limit an episode
+ * with 200 windows of a second each, or an album of such files, takes 200 fixed amounts in 200
+ * seconds. With it: three at once, then one for each 30 seconds PLAYED, whatever a feed says.
+ * A song that is heard for 30 seconds or more always pays, because it brings its own; a short
+ * one between longer ones does too. A song over the limit is left: its minutes, or nothing.
+ *
+ * It is one bank for all items (`playBankMs` in lib/v4v/streaming.ts): each item of an album
+ * has a ledger of its own.
+ */
+export const STREAM_PLAY_BANK_MS = 3 * STREAM_TRACK_MIN_PLAY_MS;
 
 /**
  * A jump that lands this close to the end of a song is a SKIP of it, and not its end: nobody
@@ -654,11 +672,32 @@ export function endSong(ledger: StreamLedger, nowMs: number): StreamLedger {
   const { run } = ledger;
   if (!run) return ledger;
   if (!run.shares || (run.jumped && run.sinceJumpMs < STREAM_END_HEARD_MS)) return leaveSong(ledger);
-  if (run.again || !(run.dueMsat > 0) || !(run.song || run.playedMs >= STREAM_TRACK_MIN_PLAY_MS)) {
+  const bank = ledger.playBankMs ?? STREAM_PLAY_BANK_MS;
+  if (run.again || !(run.dueMsat > 0) || !(run.song || run.playedMs >= STREAM_TRACK_MIN_PLAY_MS) || bank < STREAM_TRACK_MIN_PLAY_MS) {
     // This play of it is over, so its minutes are no part of the next one.
     return withoutTimed(leaveSong(ledger), run.target);
   }
-  return creditFixed({ ...ledger, run: undefined }, { msat: run.dueMsat, allocation: run.shares, bucket: run.target, nowMs, anonymous: !!run.anonymous, none: run.none });
+  const paid = creditFixed({ ...ledger, run: undefined }, { msat: run.dueMsat, allocation: run.shares, bucket: run.target, nowMs, anonymous: !!run.anonymous, none: run.none });
+  return { ...paid, playBankMs: bank - STREAM_TRACK_MIN_PLAY_MS };
+}
+
+/** `ms` more of listening in the bank. */
+function banked(ledger: StreamLedger, ms: number): number | undefined {
+  const bank = (ledger.playBankMs ?? STREAM_PLAY_BANK_MS) + ms;
+  return bank < STREAM_PLAY_BANK_MS ? bank : undefined;
+}
+
+/**
+ * What the song that plays will cost, on top of what is owed already: when it ends, and when the
+ * listener leaves it now. Both 0 for what earns no fixed amount. For the screen.
+ */
+export function songCosts(ledger: StreamLedger): { atEnd: number; ifLeft: number } {
+  const { run } = ledger;
+  if (!run || run.again || !(run.dueMsat > 0)) return { atEnd: 0, ifLeft: 0 };
+  const owed = accruedSats(ledger);
+  // As if it was heard to the end: the screen names the most that it can cost.
+  const heard = { ...ledger, playBankMs: undefined, run: { ...run, jumped: undefined, playedMs: STREAM_TRACK_MIN_PLAY_MS, shares: run.shares ?? [] } };
+  return { atEnd: accruedSats(endSong(heard, 0)) - owed, ifLeft: accruedSats(leaveSong(ledger)) - owed };
 }
 
 function withoutTimed(ledger: StreamLedger, target: string): StreamLedger {
@@ -666,6 +705,16 @@ function withoutTimed(ledger: StreamLedger, target: string): StreamLedger {
   const timed = { ...ledger.timed };
   delete timed[target];
   return { ...ledger, timed };
+}
+
+/**
+ * A song window is open. Does anybody know what it pays? With no payee yet, nobody does, and a
+ * reload in the middle of that song must not end it. But the song that ran BEFORE it is over,
+ * whoever is paid here: a window that names nobody never gets an answer, and until then a skip
+ * over it paid that song, and a skip out of it lost its amount.
+ */
+export function windowKnown(run: TrackRun | undefined, bucket: string, hasPayee: boolean): boolean {
+  return hasPayee || (!!run && run.target !== bucket);
 }
 
 /** The sound is on for a second or two before the page takes the record. */
@@ -765,7 +814,10 @@ export function streamTick(
     const next = accrue(before, { ...time, ratePerMin: 0 });
     return { ledger: next.run && missed ? { ...next, run: { ...next.run, jumped: true, sinceJumpMs: 0 } } : next, save: before !== ledger };
   }
-  if (target === null) return { ledger: accrue(before, { ...time, ratePerMin: perMinute ? args.ratePerMin : 0 }), save: before !== ledger };
+  if (target === null) {
+    const next = accrue(before, { ...time, ratePerMin: perMinute ? args.ratePerMin : 0 });
+    return { ledger: { ...next, playBankMs: banked(before, next.billedMs - before.billedMs) }, save: before !== ledger };
+  }
 
   let run = before.run;
   if (!run) {
@@ -809,7 +861,7 @@ export function streamTick(
   // the song with the name.
   const marked = after.anonymous !== run.anonymous || after.none !== run.none;
   const sats: Sats = waits ? { buckets: before.buckets, anonMsat: before.anonMsat, noneMsat: before.noneMsat } : { buckets, anonMsat, noneMsat };
-  return { ledger: { ...next, ...sats, run: after }, save: before !== ledger || marked };
+  return { ledger: { ...next, ...sats, run: after, playBankMs: banked(before, elapsedMs) }, save: before !== ledger || marked };
 }
 
 /**
