@@ -1,7 +1,8 @@
 'use client';
 
-import { useDeferredValue, useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
+import { keepSearch, keptSearch } from '@/lib/kept-search';
 import { filterWords } from '@/lib/text-filter';
 
 /**
@@ -36,6 +37,9 @@ export function FilterBox({ value, onChange, inputRef, label, placeholder, clear
         aria-label={label}
         aria-describedby={findsId}
         enterKeyHint="search"
+        // Names of songs and artists: a phone must not correct them.
+        autoCorrect="off"
+        spellCheck={false}
         className={`input h-11 ${SEARCH_CLEAR_PAD}`}
       />
       <span id={findsId} className="sr-only">Finds a title, a show or an artist.</span>
@@ -47,22 +51,12 @@ export function FilterBox({ value, onChange, inputRef, label, placeholder, clear
 /** With this many things or fewer the whole list is a glance, and there is no box. */
 export const FEW_THINGS = 8;
 
-/**
- * The words a reader left on a page when they opened a show or a list from it: MODULE STATE, as
- * `listScroll` is. The page reads them once, when it is drawn again, so Back finds the
- * same rows; a reload, and any other new visit, starts empty.
- */
-const kept = new Map<string, string>();
-export function keepSearch(path: string, typed: string): void {
-  if (typed) kept.set(path, typed);
-  else kept.delete(path);
-}
-
 export interface LibrarySearch {
-  path: string;
   /** What stands in the box. */
   typed: string;
   setTyped: (v: string) => void;
+  /** Call it before a press opens a show or a list: the box has its words again on the way back. Stable. */
+  keep: () => void;
   /** The words the list is narrowed by. They follow `typed` as fast as the phone can draw. */
   words: string;
   /** Words stand in the box or still narrow the list: no DELETE that takes more than what shows. */
@@ -75,8 +69,11 @@ export interface LibrarySearch {
 
 /** The state of one page's search box. `total`: how many things the page holds, unfiltered. */
 export function useLibrarySearch(path: string, total: number): LibrarySearch {
-  const [typed, setTypedState] = useState(() => kept.get(path) ?? '');
-  useEffect(() => { kept.delete(path); }, [path]);
+  const [typed, setTypedState] = useState(() => keptSearch(path));
+  useEffect(() => { keepSearch(path, ''); }, [path]);
+  // What stands in the box, not `words`: those are lower-case, and a draw behind.
+  const inBox = useRef(typed);
+  const keep = useCallback(() => keepSearch(path, inBox.current), [path]);
   // Once there, the box stays for the visit: deleting the ninth download must not take the box,
   // and the words in it, from under the reader.
   const [had, setHad] = useState(false);
@@ -92,9 +89,10 @@ export function useLibrarySearch(path: string, total: number): LibrarySearch {
     if (!typed && v && window.matchMedia('(pointer: coarse)').matches) {
       requestAnimationFrame(() => boxRef.current?.scrollIntoView({ block: 'start', behavior: 'instant' }));
     }
+    inBox.current = v;
     setTypedState(v);
   }
-  return { path, typed, setTyped, words, searching: now !== '' || words !== '', offered, inputRef, boxRef };
+  return { typed, setTyped, keep, words, searching: now !== '' || words !== '', offered, inputRef, boxRef };
 }
 
 /** On the results while a search is on: room to scroll the box to the top of a phone, however few are found. */
@@ -136,10 +134,12 @@ function FoundSaid({ words, found }: { words: string; found: number }) {
 }
 
 /** Nothing matches. The library is NOT empty, and the line says so with the true number. */
-export function NothingFound({ search, all }: {
+export function NothingFound({ search, count, what }: {
   search: LibrarySearch;
-  /** "170 downloads", "all" there is without the words. */
-  all: string;
+  /** How many there are without the words. */
+  count: number;
+  /** "downloads". */
+  what: string;
 }) {
   return (
     <p data-search-nothing className="break-words py-4 text-sm text-muted">
@@ -154,7 +154,7 @@ export function NothingFound({ search, all }: {
       >
         Clear the search
       </button>{' '}
-      to see all {all}.
+      to see {count === 1 ? 'the only one here' : `all ${count} ${what}`}.
     </p>
   );
 }

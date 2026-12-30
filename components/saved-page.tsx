@@ -30,7 +30,8 @@ import {
   useDownloadCovers,
   useFoundDownloads,
 } from '@/components/downloads-page';
-import { keepSearch, LibrarySearchBox, NothingFound, SEARCH_ROOM, useLibrarySearch } from '@/components/filter-box';
+import { LibrarySearchBox, NothingFound, SEARCH_ROOM, useLibrarySearch } from '@/components/filter-box';
+import { keepSearch } from '@/lib/kept-search';
 import { feedFinds, filterFinds, itemFinds } from '@/lib/text-filter';
 import { foundCount } from '@/lib/downloads/download-rules';
 import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
@@ -263,7 +264,7 @@ function SavedOverview({ side }: { side: SavedSide }) {
   const downloadsFound = useFoundDownloads(stored.rows, words);
   const found = sectionsFound.reduce((n, s) => n + sizeOf(s), 0) + artistsFound.length + foundCount(downloadsFound);
 
-  const downloads = <SavedDownloads side={side} stored={stored} found={downloadsFound} words={words} />;
+  const downloads = <SavedDownloads side={side} stored={stored} found={downloadsFound} words={words} keep={search.keep} />;
   const anything = sections.length > 0 || artists.length > 0;
 
   return (
@@ -281,12 +282,12 @@ function SavedOverview({ side }: { side: SavedSide }) {
       <div className={`mt-6 space-y-8 ${search.searching ? SEARCH_ROOM : ''}`}>
         {words && found === 0 && (checking
           ? <p className="text-muted text-sm">loading your favorites…</p>
-          : <NothingFound search={search} all={`${total} things in your library`} />)}
+          : <NothingFound search={search} count={total} what="things in your library" />)}
         {!online && downloads}
         {!hydrated ? (
           <p className="text-muted text-sm">loading your favorites…</p>
         ) : words ? (
-          <SavedSections side={side} sections={sectionsFound} all={sections} artists={artistsFound} parents={parents} words={words} />
+          <SavedSections side={side} sections={sectionsFound} all={sections} artists={artistsFound} parents={parents} words={words} keep={search.keep} />
         ) : !anything ? (
           checking ? <p className="text-muted text-sm">loading your favorites…</p> : (
             <div className="card p-6">
@@ -299,7 +300,7 @@ function SavedOverview({ side }: { side: SavedSide }) {
             </div>
           )
         ) : (
-          <SavedSections side={side} sections={sections} all={sections} artists={artists} parents={parents} words="" />
+          <SavedSections side={side} sections={sections} all={sections} artists={artists} parents={parents} words="" keep={search.keep} />
         )}
         {online && downloads}
         {hydrated && unknown > 0 && (
@@ -322,7 +323,7 @@ function SavedOverview({ side }: { side: SavedSide }) {
  * The favorites' sections and the artist chips. `memo`: it is drawn again when its rows or the
  * words change, not on every letter while the phone is still busy with the last one.
  */
-const SavedSections = memo(function SavedSections({ side, sections, all, artists, parents, words }: {
+const SavedSections = memo(function SavedSections({ side, sections, all, artists, parents, words, keep }: {
   side: SavedSide;
   /** What to draw: with words, what they found. */
   sections: Section[];
@@ -331,9 +332,10 @@ const SavedSections = memo(function SavedSections({ side, sections, all, artists
   artists: SavedArtist[];
   parents: ReadonlyMap<string, { medium?: string; image?: string }>;
   words: string;
+  /** `LibrarySearch.keep`. */
+  keep: () => void;
 }) {
   const { openFeed, openItem } = useListHandoff(ORIGIN[side]);
-  const keep = () => keepSearch(ORIGIN[side].path, words);
   return (
     <>
       {sections.map((s) => (
@@ -407,16 +409,17 @@ function knownHeading(list: { kind: 'feeds' | 'items'; medium: string }): string
 }
 
 /** A whole list's tiles or rows. `memo` as `SavedSections` is, and a list can be hundreds long. */
-const ListRows = memo(function ListRows({ section, parents, origin, words }: {
+const ListRows = memo(function ListRows({ section, parents, origin, keep }: {
   section: Section;
   parents: ReadonlyMap<string, { medium?: string; image?: string }>;
   origin: ShowOrigin;
-  words: string;
+  /** `LibrarySearch.keep`. */
+  keep: () => void;
 }) {
   const { openFeed, openItem } = useListHandoff(origin);
   const leave = () => {
     listScroll = { path: origin.path, y: window.scrollY };
-    keepSearch(origin.path, words);
+    keep();
   };
   return (
     <SectionBody
@@ -482,8 +485,8 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
           {search.offered && <div className="mt-4"><LibrarySearchBox search={search} what={section.heading} found={found} /></div>}
           <div className={`mt-6 ${search.searching ? SEARCH_ROOM : ''}`}>
             {words && found === 0
-              ? <NothingFound search={search} all={`${count} ${section.heading}`} />
-              : shown && <ListRows section={shown} parents={parents} origin={origin} words={words} />}
+              ? <NothingFound search={search} count={count} what={section.heading} />
+              : shown && <ListRows section={shown} parents={parents} origin={origin} keep={search.keep} />}
           </div>
         </>
       ) : !settled ? (
@@ -744,11 +747,13 @@ function useSideDownloads(side: SavedSide) {
  * With words in the search box: all that they found, grouped as `/downloads` groups them, under
  * its rule that no DELETE takes a download the search hides.
  */
-function SavedDownloads({ side, stored, found, words }: {
+function SavedDownloads({ side, stored, found, words, keep }: {
   side: SavedSide;
   stored: ReturnType<typeof useSideDownloads>;
   found: ReturnType<typeof useFoundDownloads>;
   words: string;
+  /** `LibrarySearch.keep`. */
+  keep: () => void;
 }) {
   const play = useApp((s) => s.play);
   const currentEpisode = useApp((s) => s.current?.episode);
@@ -757,7 +762,7 @@ function SavedDownloads({ side, stored, found, words }: {
   const shown = rows.slice(0, ROWS);
   const covers = useDownloadCovers(words ? rows : shown);
   const show = (d: DownloadRecord) => {
-    keepSearch(ORIGIN[side].path, words);
+    keep();
     openFeed(dbRowToPodcast(d));
   };
   const currentKey = downloadManager.storedKeyFor(currentEpisode);
@@ -771,7 +776,7 @@ function SavedDownloads({ side, stored, found, words }: {
       count={words ? foundCount(found) : rows.length}
       of={rows.length}
       words={words}
-      onAll={() => keepSearch(ORIGIN[side].path, words)}
+      onAll={keep}
       allHref={savedListHref(side, { kind: 'downloaded' })}
       allLabel={rows.length ? undefined : 'downloads'}
     >
@@ -832,7 +837,7 @@ function SavedDownloadedList({ side }: { side: SavedSide }) {
       </p>
       {search.offered && <div className="mt-4"><LibrarySearchBox search={search} what="downloads" found={foundCount(found)} /></div>}
       <div className={`mt-6 space-y-6 ${search.searching ? SEARCH_ROOM : ''}`}>
-        {words && found.length === 0 && <NothingFound search={search} all={`${rows.length} downloads`} />}
+        {words && found.length === 0 && <NothingFound search={search} count={rows.length} what="downloads" />}
         {!ready && <p className="text-muted text-sm">Reading your downloads…</p>}
         {readError && <DownloadsReadError />}
         {ready && (
@@ -848,7 +853,7 @@ function SavedDownloadedList({ side }: { side: SavedSide }) {
             currentKey={currentKey}
             onPlay={play}
             onShow={(d) => {
-              keepSearch(DOWNLOADED_ORIGIN[side].path, words);
+              search.keep();
               openFeed(dbRowToPodcast(d));
             }}
             canDelete={readOk}

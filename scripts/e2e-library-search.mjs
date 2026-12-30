@@ -214,17 +214,23 @@ await type('oldest');
 await js(`document.querySelector('[data-saved-section="music|feeds"] a[data-saved-all]').click(); true`);
 t.ok('ALL opens the whole list with an empty box', await until(`location.search === '?list=music&split=feeds' && ${BOX}?.value === '' && document.querySelectorAll('[data-saved-list] li').length === 30`, 8000));
 t.equal('...a box for that list', await js(`${BOX}.getAttribute('aria-label')`), 'Search your albums');
-await type('matt');
+await type('Matt');
 t.ok('it finds by the artist', await until(`document.querySelectorAll('[data-saved-list] li').length === 1`, 3000));
 await shot('library-list-phone', { width: 375, height: 667, mobile: true });
 await js(`document.querySelector('[data-saved-list] li button').click(); true`);
 await until(`location.pathname === '/music/view'`, 8000);
 await js('(history.back(), true)');
-t.ok('Back from the show: the words and the rows are there', await until(`location.pathname === '/music/saved' && ${BOX}?.value === 'matt' && document.querySelectorAll('[data-saved-list] li').length === 1`, 8000), await js(`${BOX}?.value ?? 'no box'`));
+t.ok('Back from the show: the words as typed and the rows are there', await until(`location.pathname === '/music/saved' && ${BOX}?.value === 'Matt' && document.querySelectorAll('[data-saved-list] li').length === 1`, 8000), await js(`${BOX}?.value ?? 'no box'`));
 await js(`document.querySelector('a[data-saved-back]').click(); true`);
 t.ok('← library: the words of the Library too', await until(`!document.querySelector('[data-saved-list]') && ${BOX}?.value === 'oldest'`, 8000), await js(`${BOX}?.value ?? 'no box'`));
+await js(`document.querySelector('[data-saved-section="music|feeds"] a[data-saved-all]').click(); true`);
+await until(`location.search === '?list=music&split=feeds'`, 8000);
+await js(`document.querySelector('a[href="/music/for-you"]').click(); true`);
+await until(`location.pathname === '/music/for-you'`, 8000);
+await js(`document.querySelector('a[href="/music/saved"]').click(); true`);
+t.ok('there by the strip and not by Back: it starts empty', await until(`location.pathname === '/music/saved' && ${BOX}?.value === ''`, 8000), await js(`location.pathname + ' ' + (${BOX}?.value ?? 'no box')`));
 await go('/music/saved');
-t.equal('a new visit starts empty', await until(`${BOX}?.value === ''`, 8000), true);
+t.equal('a reload starts empty', await until(`${BOX}?.value === ''`, 8000), true);
 
 // ------------------------------------------------------------------------------------
 section('7. The phone');
@@ -257,7 +263,27 @@ const big = await js(`(async () => {
   return { over: document.documentElement.scrollWidth - right, out: out.map((e) => (e.textContent || e.tagName).slice(0, 30)).slice(0, 5) };
 })()`);
 t.ok('text at 150%: nothing of the search leaves the screen', big.over <= 0 && big.out.length === 0, JSON.stringify(big));
+// SHOW and DELETE take a line of their own there; at the normal size they stay beside the name.
+const head = () => js(`(() => {
+  const h = document.querySelector('[data-group-head]'); const [name, count] = [h.querySelector('.truncate'), h.querySelector('[data-group-count]')].map((e) => e.getBoundingClientRect());
+  const show = [...h.querySelectorAll('button')].find((b) => b.textContent === 'SHOW').getBoundingClientRect();
+  const over = (r) => r.right > show.left && r.left < show.right && r.bottom > show.top && r.top < show.bottom;
+  return { name: Math.round(name.width), over: over(name) || over(count), below: show.top >= count.bottom };
+})()`);
+const large = await head();
+t.ok('...the name can be read, and nothing lies under SHOW', large.name >= 60 && !large.over && large.below, JSON.stringify(large));
+await js(`(document.documentElement.style.fontSize = '', true)`);
+await wait(300);
+const normal = await head();
+t.ok('at the normal size it is one line, as before', !normal.over && !normal.below, JSON.stringify(normal));
+await js(`(document.documentElement.style.fontSize = '24px', true)`);
+await wait(300);
+await js(`(document.querySelector('[data-library-search]').scrollIntoView(), true)`);
 await shot('downloads-found-large-text-phone', { width: 375, height: 667, mobile: true });
+await go('/music/saved?list=downloaded');
+await type('analys');
+t.ok('the whole DOWNLOADED list has the box and no section DELETE', /1 of 4 found/.test(await sec('music')) && await js(`!document.querySelector('[data-dl-section-delete]')`), await sec('music'));
+await shot('downloaded-list-phone', { width: 375, height: 667, mobile: true });
 await js(`(localStorage.setItem('bmb:theme', 'light'), true)`);
 await go('/downloads');
 await type('analys');
@@ -279,6 +305,9 @@ if (SHOTS) {
   await go('/music/saved?list=music&split=feeds');
   await type('album number 1');
   await shot('library-list-desktop', { width: 1280, height: 800 });
+  await go('/music/saved?list=downloaded');
+  await type('ti');
+  await shot('downloaded-list-desktop', { width: 1280, height: 800 });
   await go('/podcasts/saved');
   await shot('podcasts-library-desktop', { width: 1280, height: 800 });
   await go('/favorites');

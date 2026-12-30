@@ -7,15 +7,20 @@
  */
 import type { FavoriteEpisode, FavoritePodcast } from './types';
 
+/** One case, and one kind of quote: an iPhone types “don’t” where most titles have "don't". */
+function plain(s: string): string {
+  return s.toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"');
+}
+
 /** What was typed, as the rule below compares it. `''` means "no filter". */
 export function filterWords(typed: string): string {
-  return typed.trim().toLowerCase();
+  return plain(typed.trim());
 }
 
 /** Whether a row with these texts stays. The texts are read as one line, so words that run
  *  from a title into its show ("intro tinderbox") find the row too. */
 export function filterFinds(words: string, ...texts: (string | null | undefined)[]): boolean {
-  return !words || texts.map((t) => t ?? '').join(' ').toLowerCase().includes(words);
+  return !words || plain(texts.map((t) => t ?? '').join(' ')).includes(words);
 }
 
 /**

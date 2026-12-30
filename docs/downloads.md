@@ -711,7 +711,8 @@ their whole lists. It narrows what is on the device and asks nobody anything.
   not drawn. An album found by some of its songs holds THOSE songs only (`findDownloads`,
   `download-rules.ts`, pinned by `check:downloads`), so its DELETE says "Delete 1 of 14
   downloads?" and takes one. Found by its name or its artist it hides nothing: whole, closed and
-  with the true number, as without a search. A question that was open goes away when the words change.
+  with the true number, as without a search. A question that was open goes away when the words or the
+  songs change.
 - **Group first, narrow after.** The other way round, the one found song of an album is a group of
   one: a plain row that lost its album.
 - **An album found only by a song opens by itself.** The reader can close it; other words open it again.
@@ -723,7 +724,10 @@ their whole lists. It narrows what is on the device and asks nobody anything.
   downloads.*
 - **No box for 8 downloads or fewer** (`FEW_THINGS`; files, not entries: a closed album hides its songs).
   Once drawn it stays for the visit.
-- The words wait for the way back from a show or a list (`keepSearch`, module state); a new visit starts empty.
+- **The words wait for the way back** from a show or a list, as they were typed (`lib/kept-search.ts`, module
+  state). A reload starts empty, and so does a press on the dock or on a page's strip (`landAtTop`).
+- **An album's row wraps** (`data-group-head`): at 150% text the name was gone and "1 of 4 found" ran under
+  SHOW, so SHOW and DELETE take a line of their own there, and on a 320px phone.
 - On a phone the first letter scrolls the box to the top, and the page keeps a screen's height, so the
   results stand between the box and the keyboard.
 

@@ -15,7 +15,7 @@ import { storage } from '@/lib/storage';
 import { downloadSection } from '@/lib/util';
 import { cachedPodcastByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
 import { filterFinds } from '@/lib/text-filter';
-import { keepSearch, LibrarySearchBox, NothingFound, SEARCH_ROOM, useLibrarySearch } from '@/components/filter-box';
+import { LibrarySearchBox, NothingFound, SEARCH_ROOM, useLibrarySearch } from '@/components/filter-box';
 import type { FavoritePodcast } from '@/lib/types';
 
 /**
@@ -132,7 +132,7 @@ export function DownloadsPage() {
       ? own
       : (await resolvePodcastByGuid(r.feedGuid).catch(() => null)) ?? own;
     selectPodcast(podcast);
-    keepSearch(DOWNLOADS_ORIGIN.path, search.typed);
+    search.keep();
     // AFTER selectPodcast — that action clears `showOrigin`, so setting it first
     // would be undone without the caller knowing the field exists.
     setShowOrigin(DOWNLOADS_ORIGIN);
@@ -192,7 +192,7 @@ export function DownloadsPage() {
       <LibrarySearchBox search={search} what="downloads" found={found} />
 
       <div className={`space-y-6 ${searching ? SEARCH_ROOM : ''}`}>
-      {words && found === 0 && <NothingFound search={search} all={`${rows.length + unfinished.length} downloads`} />}
+      {words && found === 0 && <NothingFound search={search} count={rows.length + unfinished.length} what="downloads" />}
 
       {/* The quota is the BROWSER'S LIMIT for this site, not free space (Chad,
           2026-12-05: "699 MB of 123 GB used" read as 122 GB free). No web API
@@ -715,9 +715,10 @@ function ShowGroup({
   const [closedAt, setClosedAt] = useState<string | null>(null);
   const open = foundBySong === null ? openByHand : closedAt !== foundBySong;
   const [asking, setAsking] = useState(false);
-  // Other words, other songs: an open question was about the old ones.
-  const [askedAt, setAskedAt] = useState(words);
-  if (askedAt !== words) { setAskedAt(words); setAsking(false); }
+  // Other words or other songs: an open question was about the old ones.
+  const about = [words, ...records.map((r) => r.key)].join('\n');
+  const [askedAt, setAskedAt] = useState(about);
+  if (askedAt !== about) { setAskedAt(about); setAsking(false); }
   const listId = useId();
   const first = all[0];
   const name = downloadGroupName(all);
@@ -733,13 +734,15 @@ function ShowGroup({
 
   return (
     <li className={`card p-3 lg:p-4 ${holdsCurrent ? 'border-bolt/60' : ''}`}>
-      <div className="flex items-center gap-3">
+      {/* It wraps: with large text, or on a 320px phone, SHOW and DELETE take a line of their own.
+          On one line the name was gone and the number ran under SHOW. */}
+      <div data-group-head className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <button
           type="button"
           onClick={() => (foundBySong === null ? setOpenByHand(!open) : setClosedAt(open ? foundBySong : null))}
           aria-expanded={open}
           aria-controls={listId}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex min-w-[8.5rem] flex-1 items-center gap-3 text-left"
         >
           <PodcastCover
             image={cover ?? first.feedImage ?? first.image}
@@ -761,13 +764,13 @@ function ShowGroup({
                 truncate here ate "17 MB" at 390px, and the size is the number
                 someone reads before pressing DELETE on a whole album. */}
             <span className="flex flex-wrap gap-x-2 font-mono text-[11px] sm:text-xs text-muted">
-              <span data-group-count className={some ? '' : 'whitespace-nowrap'}>{count}</span>
+              <span data-group-count>{count}</span>
               {size && <span className="whitespace-nowrap">{size}</span>}
             </span>
             {artist && <FoundArtist name={artist} />}
           </span>
         </button>
-        <div className="flex flex-shrink-0 items-center gap-2">
+        <div className="ml-auto flex flex-shrink-0 items-center gap-2">
           {first.feedGuid && (
             <button type="button" onClick={() => onShow(first)} className="btn-ghost text-[11px] sm:text-xs">
               SHOW

@@ -903,6 +903,8 @@ section('the search box of /downloads: what it finds, and what a DELETE beside i
   compare('a single by its album', itemFinds('vertical', single), true);
   compare('a single by its artist, when this device knows it', itemFinds('delta', single, 'Delta OG'), true);
   compare('a word in the hidden guid finds nothing', itemFinds('music', single), false);
+  compare('an iPhone’s own apostrophe finds the plain one', filterFinds(filterWords('Don’t'), "Don't Stop"), true);
+  compare('...and the other way round', filterFinds(filterWords("don't"), 'Don’t Stop'), true);
   compare('the whole guid does', itemFinds(filterWords(single.itemGuid), single), true);
   compare('a favorite with no title is found by a part of its guid', feedFinds('9f3a', { podcastGuid: 'AA-9F3A-1' }), true);
   compare('one with a title is not', feedFinds('9f3a', { title: 'Time', podcastGuid: 'AA-9F3A-1' }), false);
