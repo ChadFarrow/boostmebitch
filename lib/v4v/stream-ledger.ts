@@ -133,6 +133,8 @@ export interface StreamLedger {
    * under-payment that never self-corrects.
    */
   posCarryMs: number;
+  /** The mode and the rate that `posCarryMs` was heard under. Another one begins with no carry. */
+  carryFor?: string;
   /**
    * The payout clock: playback time (ms) accrued since the last paying settle.
    *
@@ -459,6 +461,11 @@ function distribute(
  * forward seek funding later idle ticks would reintroduce the exact failure the
  * min() rule exists to prevent.
  *
+ * **A rate of 0 carries too** (2026-12-30). Per track, the time played decides if a
+ * song was heard to its end (`endSong`): with the surplus thrown away, 9.99 s were
+ * counted of 14 that played, and the song paid nothing. **A change of the mode or the
+ * rate clears the carry** (`carryFor`), so time heard for no rate never pays by the minute.
+ *
  * **The same elapsed time advances `billedMs`, the payout clock**, and it does
  * so whether or not a rate is being charged — per-track mode ticks this with
  * `ratePerMin: 0`. Settling on played time rather than wall time is what makes
@@ -484,9 +491,12 @@ export function accrue(
     none?: boolean;
     /** What plays, for `timed`. */
     target?: string;
+    /** With the rate: what the carry belongs to. */
+    mode?: StreamMode;
   },
 ): StreamLedger {
   const { nowMs, positionSec, playing, ratePerMin, allocation, anonymous, none, target } = args;
+  const carryFor = `${args.mode ?? ''}:${ratePerMin}`;
   const finite = Number.isFinite(positionSec);
   const pos = finite ? positionSec : ledger.lastPositionSec;
   const wallMs = nowMs - ledger.lastTickMs;
@@ -499,7 +509,7 @@ export function accrue(
     || posMs < 0
     || posMs - wallMs > STREAM_SEEK_TOLERANCE_MS
     || posMs > STREAM_MAX_TICK_MS;
-  const carryIn = seeked || !playing ? 0 : ledger.posCarryMs;
+  const carryIn = seeked || !playing || ledger.carryFor !== carryFor ? 0 : ledger.posCarryMs;
 
   // Every non-accruing exit clears the carry: it represents playback time, and
   // a pause or a stall means there wasn't any.
@@ -508,6 +518,7 @@ export function accrue(
     lastTickMs: nowMs,
     lastPositionSec: pos,
     posCarryMs: 0,
+    carryFor,
   };
   if (!playing || !finite) return stamped;
 
@@ -529,11 +540,7 @@ export function accrue(
   // reach an interval settle at all: a show sitting on one long track would
   // wait for a boundary that never comes.
   const billedMs = ledger.billedMs + elapsedMs;
-  // Rate 0 still clears the carry (it is `stamped`'s 0 that survives here, not
-  // the one computed above). The carry corrects a per-minute under-payment, and
-  // there is no per-minute payment to correct in track mode — banking it there
-  // would hand a unit switch a free head start.
-  if (!(ratePerMin > 0)) return { ...stamped, billedMs };
+  if (!(ratePerMin > 0)) return { ...stamped, posCarryMs, billedMs };
 
   const msat = (elapsedMs / 60_000) * ratePerMin * 1000;
   return {
@@ -809,7 +816,7 @@ export function streamTick(
   if (ledger.run && ledger.run.target !== target && (target !== null || known)) {
     before = playing && !leap && ledger.run.target !== ITEM_SONG ? endSong(ledger, nowMs) : leaveSong(ledger);
   }
-  const time = { nowMs, positionSec, playing, allocation, anonymous, none };
+  const time = { nowMs, positionSec, playing, allocation, anonymous, none, mode };
   if (!playing) {
     const next = accrue(before, { ...time, ratePerMin: 0 });
     return { ledger: next.run && missed ? { ...next, run: { ...next.run, jumped: true, sinceJumpMs: 0 } } : next, save: before !== ledger };
