@@ -6,6 +6,8 @@ import { useApp } from '@/lib/store';
 import { IS_ALPHA } from '@/lib/beta';
 import { storage, subscribeBoostShare, subscribeStreamRecordAs } from '@/lib/storage';
 import { rememberListPlace } from '@/lib/list-place';
+import { postsWord } from '@/lib/nostr-posts';
+import { ONE_CHOICE, useNostrPosts } from '@/lib/use-nostr-posts';
 import { plainPress, putStep, useArrival } from '@/lib/page-step';
 import { SETTINGS_GROUPS, SETTINGS_ORIGIN, groupOfPath, settingsHref, type SettingsGroup } from '@/lib/settings-groups';
 import { shortNpub } from '@/lib/nostr';
@@ -14,7 +16,7 @@ import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-pr
 import { FavoritesSettings } from '../favorites-settings';
 import { MenuRowFrame, PageRows, RowChevron } from '../menu-row';
 import { NostrSettingsScreen, boostPostWords } from '../nostr-auth/nostr-settings';
-import { StreamRecordChoice } from '../nostr-auth/stream-record-choice';
+import { GuestStreamChoice } from '../nostr-auth/stream-record-choice';
 import { PageBack } from '../page-back';
 import { ScrollCue, useScrollCue } from '../scroll-cue';
 import { useThemeMode } from '../theme-toggle';
@@ -140,7 +142,7 @@ export function SettingsPage({ group: named }: { group: SettingsGroup | null }) 
               <>
                 <div className="mt-5"><SignInCard /></div>
                 {/* As with a boost, a person who is not signed in can post as the site. */}
-                {IS_ALPHA && shown === 'nostr' && <Section title="Public posts"><StreamRecordChoice npub={null} /></Section>}
+                {IS_ALPHA && shown === 'nostr' && <Section title="Public posts"><GuestStreamChoice /></Section>}
               </>
             )
               : shown === 'general' ? <GeneralGroup />
@@ -171,6 +173,7 @@ function GroupList({ box, current, group, open }: {
   const wallet = useWalletName();
   const connecting = useApp((s) => s.walletRestoring);
   const boosts = useSyncExternalStore(subscribeBoostShare, boostPostWords, boostPostWords);
+  const posts = useNostrPosts(ONE_CHOICE ? identity?.npub ?? null : null);
   const streaming = useStreamingSummary();
   /** Signed out, the group holds this one choice ("When I stream sats"). */
   const guest = useSyncExternalStore(subscribeStreamRecordAs, () => (storage.streamRecordAs.get(null) === 'site' ? 'anonymous' : 'none'), () => 'none');
@@ -224,7 +227,7 @@ function GroupList({ box, current, group, open }: {
         ...(muted ? [`${muted} muted`] : []),
       ].join(' · '))}
       {row('wallet', '⚡', 'text-bolt', wallet ? `${wallet} · streaming ${streaming}` : connecting ? 'Your wallet is connecting…' : 'No wallet yet')}
-      {identity ? row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`) : IS_ALPHA && row('nostr', '◆', 'text-nostr', `When I stream sats: ${guest}`)}
+      {identity ? row('nostr', '◆', 'text-nostr', posts.length ? `Posts: ${postsWord(posts)}` : `Boosts: ${boosts}`) : IS_ALPHA && row('nostr', '◆', 'text-nostr', `When I stream sats: ${guest}`)}
       {row('favorites', '♡', 'text-nostr', identity ? `${mode ? FAVORITES_MODE_LABEL[mode] : 'Not set'} · backup, import` : 'Import shows from another app')}
       {row('help', '?', 'text-bone', 'Report a bug, privacy')}
     </>

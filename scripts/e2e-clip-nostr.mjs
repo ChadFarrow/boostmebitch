@@ -59,7 +59,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { madeOnce } from './made-once.mjs';
-import { goSettings } from './settings-nav.mjs';
+import { goSettings, openFineTune } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:3147');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start the server (see the top of this file).`);
@@ -300,7 +300,7 @@ if (OFF) {
   t.ok('off: no relay is asked for the kind', await page.js(`!window.__sent.some(([, d]) => d.includes('${KIND}'))`));
   t.equal('off: no clip event signed', clipKinds(), []);
   await goSettings(page.js, 'nostr');
-  t.ok('off: "Nostr settings" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clipvideos"]')`));
+  t.ok('off: "Nostr settings" has no choice for clips', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await openFineTune(page.js) && await page.js(`!document.querySelector('[data-choice^="clip"]')`));
   await call(A, 'DELETE', `/api/clips/${c}`);
   good.kill(); picky.kill(); files.closeAllConnections(); files.close();
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
@@ -815,7 +815,7 @@ await page.send('Page.navigate', { url: `${APP}/` }); // the home page has the h
 const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 await waitFor(trigger, 20000);
 await goSettings(page.js, 'nostr');
-t.ok('no switch posts clips by itself', await waitFor(`document.querySelector('[data-menu-screen=posting] [data-nostr-send="playlists"]')`, 5000) && await page.js(`document.querySelectorAll('[data-menu-screen=posting] [data-nostr-send]').length === 1`));
+t.ok('no switch posts clips by itself', await openFineTune(page.js) && await page.js(`[...document.querySelectorAll('[data-posts] [data-choice]')].map((r) => r.dataset.choice).filter((k) => k !== 'streamed').join() === 'boosts,playlists'`));
 await shotBoth('nostr-settings');
 
 await page.send('Page.navigate', { url: `${APP}/privacy` });

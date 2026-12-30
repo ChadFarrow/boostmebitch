@@ -26,7 +26,8 @@ const PRESSED: Record<RowTone, string> = {
 
 export interface Segment<T extends string> { value: T; label: string; disabled?: boolean }
 
-/** One choice of two or three, each at least 44px high. `value` null: nothing is chosen yet. */
+/** One choice of two or three, each at least 44px high, and never narrower than its longest word
+ *  (text at 200%). `value` null: nothing is chosen yet. */
 export function Segmented<T extends string>({ labelledBy, options, value, onChange, tone }: {
   labelledBy: string;
   options: readonly Segment<T>[];
@@ -35,7 +36,7 @@ export function Segmented<T extends string>({ labelledBy, options, value, onChan
   tone: RowTone;
 }) {
   return (
-    <div role="group" aria-labelledby={labelledBy} className="flex gap-2 mt-2">
+    <div role="group" aria-labelledby={labelledBy} className="flex flex-wrap gap-2 mt-2">
       {options.map((o) => (
         <button
           key={o.value}
@@ -43,7 +44,7 @@ export function Segmented<T extends string>({ labelledBy, options, value, onChan
           aria-pressed={value === o.value}
           disabled={o.disabled}
           onClick={() => onChange(o.value)}
-          className={`flex-1 min-w-0 min-h-11 px-1 border font-mono text-xs uppercase tracking-wide transition active:translate-y-px disabled:opacity-40 ${
+          className={`flex-1 min-w-min min-h-11 px-1 border font-mono text-xs uppercase tracking-wide transition active:translate-y-px disabled:opacity-40 ${
             value === o.value ? PRESSED[tone] : 'border-bone/40 text-bone'
           }`}
         >
