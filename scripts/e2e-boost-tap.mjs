@@ -9,7 +9,7 @@
 // row BOOST (x 265-309, y 672-716) lies inside SEND (x 178-345, y 673-711).
 // A double tap, or a second tap that lands as the sheet appears, paid.
 //
-// WHAT IT PINS, with real touch input (Input.synthesizeTapGesture, never
+// WHAT IT PINS, with real touch input (`finger` of cdp.mjs, never
 // el.click()) and the CPU slowed 4x, so a tap can queue behind the render:
 //   1. The hazard is real: a row BOOST is scrolled under SEND, and the script
 //      fails if it is not — unless fixed chrome (the dock) covers SEND's spot,
@@ -147,7 +147,7 @@ const settled = async (expr, stillMs = 250) => {
 };
 const inside = (p, r) => !!p && !!r && p.cx >= r.x && p.cx <= r.x + r.w && p.cy >= r.y && p.cy <= r.y + r.h;
 const fmt = (r) => r ? `x ${Math.round(r.x)}-${Math.round(r.x + r.w)}, y ${Math.round(r.y)}-${Math.round(r.y + r.h)}` : 'none';
-const tap = (x, y) => send('Input.synthesizeTapGesture', { x, y, duration: 50, tapCount: 1, gestureSourceType: 'touch' });
+const tap = (x, y) => page.finger(x, y);
 const money = async () => ({ asked: await js('window.__asked'), server: blocked.length });
 
 async function load(url) {

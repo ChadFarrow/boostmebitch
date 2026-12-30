@@ -47,7 +47,9 @@ export default function Page() {
           section uses. The three routes share a header pinned to that measure,
           so anything narrower starts the content at a different left edge than
           the header above it. */}
-      <main className="max-w-7xl mx-auto px-safe pt-8">
+      {/* The least height: with the lists still loading, the page is long enough to put
+          `#my-playlists` (the account menu's row) at the top. */}
+      <main className="max-w-7xl mx-auto px-safe pt-8 min-h-[calc(100dvh+16rem)]">
         <MusicNav active="playlists" />
         <PlaylistsPage />
         {OPML_LISTS.length > 0 && (
