@@ -280,6 +280,19 @@ await js(`(document.documentElement.style.fontSize = '24px', true)`);
 await wait(300);
 await js(`(document.querySelector('[data-library-search]').scrollIntoView(), true)`);
 await shot('downloads-found-large-text-phone', { width: 375, height: 667, mobile: true });
+// One song that is no album: its row has no head, and its name was gone in the same way (#1141's review).
+await type('copenhagen');
+const single = () => js(`(() => {
+  const name = document.querySelector('[data-dl-section="music"] li button').getBoundingClientRect(); const del = [...document.querySelectorAll('[data-dl-section="music"] li button')].find((b) => /^DELETE/.test(b.textContent)).getBoundingClientRect();
+  return { name: Math.round(name.width), below: del.top >= name.bottom, over: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+})()`);
+const one = await single();
+t.ok('a single download at 150%: the name has room, the buttons are under it', one.name >= 200 && one.below && one.over <= 0, JSON.stringify(one));
+await shot('downloads-single-large-text-phone', { width: 375, height: 667, mobile: true });
+await js(`(document.documentElement.style.fontSize = '', true)`);
+await wait(300);
+t.ok('...and at the normal size they stay beside it', !(await single()).below, JSON.stringify(await single()));
+await shot('downloads-single-phone', { width: 375, height: 667, mobile: true });
 // A ninth song: with eight the list has no box.
 await put([{ key: 'ninth', title: 'Ninth Song', feedTitle: 'Ninth Record', feedGuid: 'g-ninth', feedMedium: 'music', sizeBytes: 5e6 }]);
 await go('/music/saved?list=downloaded');

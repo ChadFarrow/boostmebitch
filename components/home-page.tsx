@@ -11,6 +11,7 @@ import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
 import { AppHeader } from '@/components/app-header';
 import Link from 'next/link';
 import { demuView } from '@/lib/demu-view';
+import { keepSearch, OPEN_LIST } from '@/lib/kept-search';
 import { useApp } from '@/lib/store';
 import { guidAnsweredMissing, loadEpisodeFromFeed, loadFeed, loadPlaylistPage, resolvePodcastByGuid, piMaybeUp, tripPiBreaker } from '@/lib/podcast-meta';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -909,6 +910,9 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
   const inDiscussion = useApp((s) => !!s.discussionEpisode);
   const inEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   const drilledIn = inDetailView || inEpisodeDetail || inDiscussion;
+  // The words of a show's search box wait for the way back from its episode, not for another show.
+  const openShowId = selected?.id;
+  useEffect(() => () => keepSearch(OPEN_LIST, ''), [openShowId]);
   // The show page's back control: the page that handed the show over, else on
   // a detail route the tab's first page (`TAB_ORIGIN`), else none ("← back to
   // results", on `/`).
