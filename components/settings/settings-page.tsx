@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, typ
 import { usePathname, useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { IS_ALPHA } from '@/lib/beta';
-import { storage, subscribeBoostShare } from '@/lib/storage';
+import { storage, subscribeBoostShare, subscribeStreamRecordAs } from '@/lib/storage';
 import { rememberListPlace } from '@/lib/list-place';
 import { plainPress, putStep, useArrival } from '@/lib/page-step';
 import { SETTINGS_GROUPS, SETTINGS_ORIGIN, groupOfPath, settingsHref, type SettingsGroup } from '@/lib/settings-groups';
@@ -172,6 +172,8 @@ function GroupList({ box, current, group, open }: {
   const connecting = useApp((s) => s.walletRestoring);
   const boosts = useSyncExternalStore(subscribeBoostShare, boostPostWords, boostPostWords);
   const streaming = useStreamingSummary();
+  /** Signed out, the group holds this one choice ("When I stream sats"). */
+  const guest = useSyncExternalStore(subscribeStreamRecordAs, () => (storage.streamRecordAs.get(null) === 'site' ? 'anonymous' : 'none'), () => 'none');
   const name = identity?.profile?.display_name || identity?.profile?.name;
 
   // In a low window the list scrolls, and each group is a new route, so it begins at its top again:
@@ -222,7 +224,7 @@ function GroupList({ box, current, group, open }: {
         ...(muted ? [`${muted} muted`] : []),
       ].join(' · '))}
       {row('wallet', '⚡', 'text-bolt', wallet ? `${wallet} · streaming ${streaming}` : connecting ? 'Your wallet is connecting…' : 'No wallet yet')}
-      {identity && row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`)}
+      {identity ? row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`) : IS_ALPHA && row('nostr', '◆', 'text-nostr', `Streamed sats: ${guest}`)}
       {row('favorites', '♡', 'text-nostr', identity ? `${mode ? FAVORITES_MODE_LABEL[mode] : 'Not set'} · backup, import` : 'Import shows from another app')}
       {row('help', '?', 'text-bone', 'Report a bug, privacy')}
     </>

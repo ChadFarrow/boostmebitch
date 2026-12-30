@@ -373,7 +373,7 @@ const SECTIONS = {
   async off(t) {
     const cases = [
       ['nothing is chosen (as it is at the start)', { [CHOICE_KEY(ME)]: undefined }],
-      ['an old yes to the parked receipts, and to the switch of the first version', { [CHOICE_KEY(ME)]: undefined, 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1', [`bmb:nostr_send:streamed:${ME.npub}`]: '1' }],
+      ['an old yes to the parked receipts', { [CHOICE_KEY(ME)]: undefined, 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' }],
       ['None', { [CHOICE_KEY(ME)]: 'none' }],
       ['My feed, and streamed payments have no name (None)', { 'bmb:stream_name': 'none' }],
       ['Anonymous, and streamed payments have no name (None)', { [CHOICE_KEY(ME)]: 'site', 'bmb:stream_name': 'none' }],
@@ -639,27 +639,18 @@ const SECTIONS = {
     await skip(3000); await rest();
     t.equal('...until the app is opened again', [records().length > 0, (await waits()).length], [true, 0]);
 
-    // Signed in on this page, with the choice made before. Another row is no new yes.
-    const out = signedIn(ME); delete out['bmb:npub']; delete out['bmb:signer'];
-    await begin(out, SHOW, 'Record item 1');
-    const press = (re) => tap(`[...document.querySelectorAll('button')].find((b) => ${re}.test((b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim()))`);
-    await press('/^sign in/i');
-    await until(`!!document.querySelector('[role="menuitem"]')`, 5000);
-    await press('/Sign in with Nostr/');
-    await until(`[...document.querySelectorAll('button')].some((b) => /Browser Extension/.test(b.textContent))`, 8000);
-    await press('/Browser Extension/');
-    t.ok('the listener signs in on the page', await until(`localStorage.getItem('bmb:npub') === '${ME.npub}'`, 10000));
-    await wait(600);
+    // A press on another row of the page is no new yes.
+    await begin(signedIn(ME), SHOW, 'Record item 1');
     signerSays = 'no';
     await hearAndPay();
     const said = asks();
     await openRow();
-    const other = `document.querySelector('[data-nostr-send="playlists"]')`;
-    t.ok('(another switch is there)', await until(`!!${other}`, 5000));
-    await tap(other); await wait(200); await tap(other); await wait(200);
+    for (const label of ['Anonymous', 'My feed']) { await tap(`[...document.querySelectorAll('[data-choice="boosts"] button')].find((b) => b.textContent.trim() === '${label}')`); await wait(200); }
+    t.equal('(the choice about boosts was pressed)', await js(`localStorage.getItem('bmb:share_nostr_as')`), 'self');
     await leaveSettings(js);
     await hearAndPay();
     t.equal('a no stays a no when another row is pressed', [said, asks(), records().length], [1, 1, 0]);
+    signerSays = 'yes';
 
     // The signer holds another account now.
     await begin(signedIn(ME), SHOW, 'Record item 1');
@@ -737,7 +728,7 @@ const SECTIONS = {
   /** The row on the settings page. */
   async row(t) {
     const seed = signedIn(ME); delete seed[CHOICE_KEY(ME)];
-    await fresh({ ...seed, 'bmb:stream_receipts': '1', [`bmb:nostr_send:streamed:${ME.npub}`]: '1' });
+    await fresh({ ...seed, 'bmb:stream_receipts': '1' });
     t.ok('the row is on Settings › Nostr', await openRow());
     t.equal('three choices, on None, also with an old yes; and nothing is written down yet', [await options(), await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], [['My feed', 'Anonymous', 'None'], 'None', null]);
     const text = await rowText();

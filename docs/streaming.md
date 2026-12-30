@@ -292,7 +292,7 @@ All in `components/streaming-settings.tsx`; each subscribes to `subscribeStreami
 
 ### The quiet record of a payment (kind:3369)
 
-**Alpha only, off until the person turns it on.** The design, the signer's rules and what is never
+**Alpha only, "None" until the person chooses My feed or Anonymous.** The design, the signer's rules and what is never
 named are in [`value-playback.md`](value-playback.md). Streaming's standing rule holds: no kind:1
 note, because a note per settle buries the person's own feed. No timeline draws a 3369.
 
@@ -304,9 +304,10 @@ note, because a note per settle buries the person's own feed. No timeline draws 
 - **The amount is the sum of the legs that PAID**, never the settle's own total.
 - **It cannot throw.** It runs inside a `try` whose `catch` REFUNDS the bucket, so a throw would
   credit sats that have left the wallet, and the next settle would pay them again.
-- **Anonymous and None publish nothing at all**, whichever choice says it. The event is signed, and
-  the signature IS the pubkey, so there is no quieter version to send. The same for a payment that
-  goes out without a name because its sats were heard as Anonymous.
+- **A payment without a name never makes a record under the person's key**: the signature IS the
+  pubkey. With Anonymous on either side the SITE signs, and the record has nothing about the
+  person; with None on either side there is none. The same for a payment that goes out without a
+  name because its sats were heard as Anonymous.
 - **Never awaited by the settle `chain`**, which serializes PAYMENTS. `keepQuietRecord` writes to
   the disk and returns.
 - **A failed publish must never reach `noteFailure`.** Two failed settles stop the engine for an
@@ -319,7 +320,7 @@ two derivations a track's record comes to name the playlist while the boostagram
 **`start` and `end` are the time in which THESE sats were heard.** Each bucket keeps its own
 stretch in the ledger (`StreamLedger.heard`), written by `markHeard` on each tick and carried
 wherever its sats go (`songMoved`, `songGone`, `drain`, `mergeBalances`, a refund, the disk). A
-stretch begins again after Anonymous, a page load or the switch. A new path that moves sats carries
+stretch begins again after a change of whose record it is (`recordBy`) or a page load. A new path that moves sats carries
 it too; one that forgets it loses the record, never a sat. `check:stream`, "markHeard".
 
 `StreamContext.sessionId` groups consecutive settles of one listen. It is
@@ -329,9 +330,8 @@ context. It is deliberately **not** persisted with the ledger: a session is one
 uninterrupted listen, and carrying it across a reload would tell a consumer two
 runs were contiguous when an arbitrary gap sits between them.
 
-**The switch says when it is withholding** (`<StreamRecordRow>`, Settings › Nostr): boosts on
-"Don't post" or "Anonymous", no name on streamed payments, Amber, a signer that said no or
-nothing. A silent correct decision is indistinguishable from a broken one.
+**The row says when it is withholding** (`<StreamRecordChoice>`, Settings › Nostr): no name on
+streamed payments, Amber, a signer that said no or nothing, relays that refuse. A silent correct decision is indistinguishable from a broken one.
 
 The rest of this section is the PARKED pair of switches (`NEXT_PUBLIC_STREAM_RECEIPTS=1`).
 

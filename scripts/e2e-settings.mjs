@@ -273,7 +273,8 @@ const sections = {
   async out() {
     await P.size(390, 844); await P.start({ signedIn: false });
     await P.openMenu(); await press(row('settings')); await until(`!!${row('group-help')}`, 8000);
-    t.equal('the groups that work without an account', await listed(), ['general', 'wallet', 'favorites', 'help']);
+    // Nostr is there on alpha only: signed out it holds one choice, "When I stream sats".
+    t.equal('the groups that work without an account', await listed(), ['general', 'wallet', 'nostr', 'favorites', 'help']);
     t.ok('...and Sign in', await js(`!!document.querySelector('nav[aria-label="Settings"] [data-settings-sign-in]')`));
     for (const g of ['nostr', 'account']) {
       await P.go(`/settings/${g}`); await open(g);

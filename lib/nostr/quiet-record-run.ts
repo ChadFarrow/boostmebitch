@@ -53,7 +53,7 @@ const refusing = new Set<string>();
 let mayPublish: () => boolean = () => false;
 
 const observable = createObservable();
-/** What stops the records of this account, and how many wait: for the switch's row. */
+/** What stops the records of this account, and how many wait: for `<StreamRecordChoice>`. */
 export const subscribeQuietRecords = observable.subscribe;
 export const quietWaiting = (npub: string | null): number => storage.streamRecords.list(npub).length;
 export function quietEnd(): Ended | 'relays' | null {
@@ -234,7 +234,7 @@ async function signOne(id: string, record: WaitingRecord, relays: string[]): Pro
   if (!(await waitForListSigner()) || !(await signerIsThere())) return false;
   // Asked again AFTER the waits, and nothing waits between here and the request.
   if (!activeNostr() || !mayAsk()) return false;
-  // Another tab may have it, or the switch went off.
+  // Another tab may have it, or the choice changed.
   if (!storage.streamRecords.take(id)) return true;
   const asked = Date.now();
   let signature: SignedRecord | null = null;

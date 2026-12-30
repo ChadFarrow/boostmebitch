@@ -1,6 +1,6 @@
 # Security — SSRF guard and show-notes sanitizer
 
-Read before touching `lib/safe-fetch.ts`, `lib/safe-url-attr.ts`, `sanitizeShowNotes` in `lib/pi.ts`, `app/api/transcript`, `app/api/nostr/site-sign`, `app/api/nostr/site-stamp`, `lib/site-stamp*.ts`, `lib/site-sign-template.ts`, `lib/stamp-address.ts`, or `next.config.mjs`.
+Read before touching `lib/safe-fetch.ts`, `lib/safe-url-attr.ts`, `sanitizeShowNotes` in `lib/pi.ts`, `app/api/transcript`, `app/api/nostr/site-sign`, `app/api/nostr/site-stamp`, `app/api/nostr/stream-record-sign`, `lib/site-stamp*.ts`, `lib/site-sign-template.ts`, `lib/stamp-address.ts`, or `next.config.mjs`.
 
 Core rules live in [`../CLAUDE.md`](../CLAUDE.md); this file holds the reasoning.
 
@@ -120,6 +120,31 @@ The wildcard had **no consumers**: the app contains exactly one `<Image>`, `src=
 **If a remote host ever genuinely needs optimizing, add that one hostname. Never restore the `**` wildcard** — and note the general lesson: when auditing outbound requests, grep the framework config, not just `fetch(`.
 
 **Cross-brand CORS on the two signing routes and the stamp route (`lib/cross-brand-cors.ts`, pinned by `check:brand`).** The Boost Me Bitch site (`https://www.boostmebitch.com`, `https://beta.boostmebitch.com` and, since 2026-12-08, the `alpha` test stage `https://alpha.boostmebitch.com`) posts boost notes for songs from BMB-hosted playlists in Buddy's wording, signed by Buddy's site key, so its browser POSTs to `/api/nostr/site-sign` and `/api/nostr/zap-receipt-sign` on the **Buddy deploy** (`NEXT_PUBLIC_BRAND=buddy`). Those routes — and `/api/nostr/site-stamp`, because a note signed by Buddy's key pays BUDDY's stamp — answer `OPTIONS` with 204 and put the CORS headers on **every** answer, errors included, for exactly those three origins (exact string match, never `*`, never a suffix test). The Bitch deploy (`bmb`) opens nothing. This adds no new capability: both routes were already public, unauthenticated, rate-limited and validated, and a non-browser caller never needed CORS. It only lets a page on one of those origins read the reply. `requireJsonBody`, `rateLimit`, every validation and the 503 are unchanged, and the preflight is not rate-limited because it signs nothing.
+
+### The record that the site signs (`app/api/nostr/stream-record-sign`)
+
+**ALPHA ONLY, and the first line of the route says so (404 on every other build).** It signs the
+public record of a streamed payment (kind 3369) for a listener who chose "Anonymous"
+([`value-playback.md`](value-playback.md)). **It has no proof of payment**, which the boost note above
+does have: a stamp would add a payment to each streamed one, and those must not change. So anyone can
+ask for a false record. The site's key must never leave alpha with this open: Chad is asked again
+before that. What bounds it until then:
+
+- **The caller sends no words.** `readSiteRecordAsk` takes guids, sats, an action, a time and a random
+  number, and drops every other field. Titles and the artist come from Podcast Index or from our own
+  playlists, so nobody can put a text or a link under the site's name. A `quietRecord` that this
+  server wrote is the only thing that `finalizeEvent` sees. The one text of the caller in an event is
+  an item's guid, and only when Podcast Index holds that item in that feed.
+- **The feed must be public**: Podcast Index holds it under that same guid. Otherwise 404, so a
+  private feed is never named, also not by a listener's own mistake.
+- **Its shape has no reader in a timeline**: kind 3369, no `p`, no `t`, empty content. It notifies
+  nobody and looks like no boost.
+- 20 requests a minute for each address, 8 KB, at most 100,000 sats, not older than 7 days, not in
+  the future. At most six questions to Podcast Index for one signature.
+- No CORS: only this site's own pages can read the answer.
+
+`e2e:recordsigner` drives the real route with a stand-in for Podcast Index; `check:quietrecord` pins
+the form.
 
 ### Response headers and CSP (`next.config.mjs`, `middleware.ts`)
 
