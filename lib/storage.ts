@@ -124,13 +124,13 @@ export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
 // A playlist draft slot was written or cleared in THIS tab (`playlistDraft.watch`).
 const playlistDraftChanged = createObservable();
 
-// "Also send to Nostr" changed (`storage.nostrSend`). Its box in a form and its switch on
+// "Also send to Nostr" changed (`storage.nostrSend`). Its box in a form and its row on
 // Settings › Nostr show one value, so a
 // write from either one has to reach the other.
 const nostrSendObservable = createObservable();
 export const subscribeNostrSend = nostrSendObservable.subscribe;
 
-/** A press on "When I stream sats" (`storage.streamRecordAs`), also on the choice that is on. */
+/** A press on the choice for streamed sats (`storage.streamRecordAs`), also on the one that is on. */
 const streamRecordAsObservable = createObservable();
 export const subscribeStreamRecordAs = streamRecordAsObservable.subscribe;
 
@@ -273,7 +273,7 @@ const KEYS = {
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
   streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
-  streamRecordAs: 'bmb:stream_record_as', // + ':<npub>' or ':guest' — 'self' | 'site' | 'none': who signs the public record of a streamed payment ("When I stream sats", alpha only). Absent = not chosen yet, which sends nothing. Per account and per device: a user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
+  streamRecordAs: 'bmb:stream_record_as', // + ':<npub>' or ':guest' — 'self' | 'site' | 'none': who signs the public record of a streamed payment ("Streamed sats" on Settings › Nostr, alpha only). Absent = not chosen yet, which sends nothing. Per account and per device: a user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   streamRecord: 'bmb:stream_record',   // + ':<id>' — one public record (kind 3369) of a streamed payment that waits for the signer or for a relay (lib/nostr/quiet-record.ts). Gone when it is sent, when the choice changes, and after 7 days. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamedPrefix: 'bmb:streamed',     // + ':<npub>' — settled-stream log. Deliberately NOT bmb:boosts (see the accessor note).
   // The amount each boost surface OPENS with, saved by its SET AS DEFAULT control. Three keys, never one: boost-all multiplies its number by the track count, so a single-boost default read there is an album spend N times larger. Digits only; absent = the surface's own start (blank for the single boost, 100 for the other two). Device settings, not caches — deliberately absent from EVICTABLE_PREFIXES.
@@ -2135,6 +2135,8 @@ export const storage = {
       if (!npub) return false;
       return safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`) === '1';
     },
+    /** Did this account ever answer? A no sends as little as no answer, but it is one. */
+    answered: (type: string, npub: string): boolean => safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`) !== null,
     set: (type: string, npub: string, v: boolean): boolean => {
       const landed = safeSet(`${KEYS.nostrSendPrefix}:${type}:${npub}`, v ? '1' : '0');
       nostrSendObservable.notify();
@@ -2964,7 +2966,7 @@ export const storage = {
     },
   },
 
-  /** "When I stream sats": who signs the public record of each streamed payment, per account
+  /** "Streamed sats" on Settings › Nostr: who signs the public record of each streamed payment, per account
    *  (`recordAs`, lib/nostr/quiet-record-run.ts, is the one reader that decides by it). */
   streamRecordAs: {
     /** Null: not chosen yet, which sends nothing, as "None" does. Signed out there is no `self`. */
