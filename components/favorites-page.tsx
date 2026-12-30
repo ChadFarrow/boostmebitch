@@ -21,8 +21,9 @@ import {
   groupByMedium, feedNoun, itemNoun, splitLabels, crossSplitLabel,
   useCollapsedGroups, CollapsibleHeading,
 } from '@/components/lists/grouping';
-import type { FavoriteEpisode, FavoritePodcast } from '@/lib/types';
-import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
+import type { FavoriteEpisode } from '@/lib/types';
+import { FilterBox } from '@/components/filter-box';
+import { feedFinds, filterFinds, filterWords, itemFinds } from '@/lib/text-filter';
 import { usePageStep } from '@/lib/page-step';
 import { settingsHref } from '@/lib/settings-groups';
 
@@ -215,17 +216,17 @@ export function FavoritesPage() {
   const split =
     tab === 'all' || !tabHasBothHalves || view.split === 'all' ? 'all' : view.split;
 
-  const query = q.trim().toLowerCase();
+  const query = filterWords(q);
   const feeds = useMemo(
-    () => sortFavorites(feedRows.filter((r) => inTab(r, tab) && matches(feedHay(r), query)), view.sort),
+    () => sortFavorites(feedRows.filter((r) => inTab(r, tab) && feedFinds(query, r)), view.sort),
     [feedRows, tab, query, view.sort],
   );
   const items = useMemo(
-    () => sortFavorites(itemRows.filter((r) => inTab({ medium: displayMedium(r, parents) }, tab) && matches(itemHay(r), query)), view.sort),
+    () => sortFavorites(itemRows.filter((r) => inTab({ medium: displayMedium(r, parents) }, tab) && itemFinds(query, r)), view.sort),
     [itemRows, tab, query, view.sort, parents],
   );
   const deviceShown = useMemo(
-    () => sortFavorites(deviceRows.filter((r) => inTab(r, tab) && matches(`${r.title ?? ''} ${r.author ?? ''}`.toLowerCase(), query)), view.sort),
+    () => sortFavorites(deviceRows.filter((r) => inTab(r, tab) && filterFinds(query, r.title, r.author)), view.sort),
     [deviceRows, tab, query, view.sort],
   );
 
@@ -600,22 +601,16 @@ export function FavoritesPage() {
             {/* 7.75rem is the hint and the ✕ beside it. A narrow phone has less
                 (320px had nothing at all), so there the row wraps and the sort takes a
                 line of its own. */}
-            <div className="relative min-w-[7.75rem] flex-1">
-              <input
-                ref={filterRef}
-                type="text"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                // Seven letters: at 390px the box has room for eight.
-                placeholder="filter…"
-                aria-label="Filter favorites"
-                aria-describedby="fav-filter-finds"
-                enterKeyHint="search"
-                className={`input h-11 ${SEARCH_CLEAR_PAD}`}
-              />
-              <span id="fav-filter-finds" className="sr-only">Finds a title, a show or an artist.</span>
-              <SearchClear value={q} onClear={() => setQ('')} inputRef={filterRef} label="Clear the filter" />
-            </div>
+            <FilterBox
+              value={q}
+              onChange={setQ}
+              inputRef={filterRef}
+              label="Filter favorites"
+              // Seven letters: at 390px the box has room for eight.
+              placeholder="filter…"
+              clearLabel="Clear the filter"
+              className="min-w-[7.75rem] flex-1"
+            />
             {/* One toggle, not two chips: the sort has exactly two states
                 and the label names the one you are in. */}
             <button
@@ -759,24 +754,6 @@ function inTab(row: { medium?: string }, tab: string): boolean {
   if (tab === 'all') return true;
   if (tab === '~unknown') return !row.medium;
   return row.medium?.toLowerCase() === tab;
-}
-
-/**
- * The guid is part of the haystack on purpose.
- *
- * An `<UnresolvedFavoriteRow>` has no title and prints its identifier — it is
- * the row a user is most likely to be hunting for, because it is the one they
- * might want to clean up. Matching only on titles would make every placeholder
- * vanish the moment anyone typed.
- */
-function feedHay(r: FavoritePodcast): string {
-  return `${r.title ?? ''} ${r.author ?? ''} ${r.podcastGuid}`.toLowerCase();
-}
-function itemHay(r: FavoriteEpisode): string {
-  return `${r.title ?? ''} ${r.podcastTitle ?? ''} ${r.itemGuid}`.toLowerCase();
-}
-function matches(hay: string, query: string): boolean {
-  return !query || hay.includes(query);
 }
 
 /**
