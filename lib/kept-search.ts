@@ -5,6 +5,9 @@
  * the same rows. A reload starts empty, and so does a press on the dock or on a page's strip
  * (`landAtTop`): that is a new visit, not the way back.
  */
+/** The one open show, album or playlist. `<HomePage>` drops its words when another one opens. */
+export const OPEN_LIST = 'open-list';
+
 const kept = new Map<string, string>();
 
 export function keepSearch(path: string, typed: string): void {

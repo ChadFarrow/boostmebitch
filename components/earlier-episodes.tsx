@@ -12,13 +12,15 @@
 //   `loadEpisodeFromFeed`), as in NEW EPISODES: these rows name no payee.
 // - "Nothing" is said only when every followed show answered.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import { EARLIER_CAP, EARLIER_PER_SHOW, epKey, paintedEarlierRows } from '@/lib/util';
 import { fmtDuration } from '@/lib/format';
 import { savedSide } from '@/lib/tabs';
 import { useOnline } from '@/lib/use-online';
+import { filterFinds } from '@/lib/text-filter';
+import { ListSearch, SEARCH_ROOM } from './filter-box';
 import { earlierProgress, fillEarlier, followedShows, readEarlier, subscribeEarlier } from '@/lib/earlier-episodes';
 import type { EarlierRow, Episode, FavoritePodcast, NewEpisodeMarks, Podcast } from '@/lib/types';
 import { PodcastRow, PODCAST_ROWS } from './lists';
@@ -77,8 +79,15 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
     now.getTime(),
   ), [stored.rows, newRows, record, followed, now]);
 
-  const { visible, remaining, more, shown } = useRevealed(rows, undefined, shownBefore.get(npub ?? ':guest'));
-  useEffect(() => { shownBefore.set(npub ?? ':guest', shown); }, [npub, shown]);
+  // All rows, not only the ones shown. NEW EPISODES above has its own few rows and stays as it is.
+  const [words, setWords] = useState('');
+  const keepSearch = useRef<() => void>(() => {});
+  const found = useMemo(
+    () => (words ? rows.filter((r) => filterFinds(words, r.title, followed.get(r.feedId)?.title)) : rows),
+    [rows, words, followed],
+  );
+  const { visible, remaining, more, shown } = useRevealed(found, words || undefined, shownBefore.get(npub ?? ':guest'));
+  useEffect(() => { if (!words) shownBefore.set(npub ?? ':guest', shown); }, [npub, shown, words]);
 
   const unanswered = [...followed.keys()].filter((id) => !stored.filled[id]);
   /** Some show has more than this list keeps. */
@@ -94,15 +103,27 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
   const again = useCallback(() => void fillEarlier(npub, true), [npub]);
 
   return (
-    <section data-earlier className="mt-6">
+    <section data-earlier className={`mt-6 ${words ? SEARCH_ROOM : ''}`}>
       <DateGroupHeading label="earlier, up to 90 days" />
-      {rows.length > 0 && (
+      <ListSearch
+        path="earlier"
+        total={rows.length}
+        what="episodes"
+        label="Search earlier episodes"
+        finds="Finds an episode or a show."
+        words={words}
+        onWords={setWords}
+        keepRef={keepSearch}
+        found={found.length}
+        loading={online && (filling || (waiting && !ready)) ? `Still loading, ${rows.length} episodes searched.` : undefined}
+      />
+      {found.length > 0 && (
         // The row's two buttons are the `<li>`'s own items (see `footer` below).
         // The text keeps 7rem: at 200 % text it takes a line of its own, where
         // two buttons beside it left one letter of the title.
         <ul className={`${PODCAST_ROWS} [&>li]:items-center max-sm:[&>li]:gap-2 [&>li>div:empty]:hidden [&>li>button.flex-1]:min-w-[7rem] [&>li>button.w-9]:my-1`}>
           {visible.map((r) => (
-            <Row key={`${r.feedId}|${epKey(r)}`} row={r} show={followed.get(r.feedId)!} now={now} cover={cover} onOpen={onOpen} />
+            <Row key={`${r.feedId}|${epKey(r)}`} row={r} show={followed.get(r.feedId)!} now={now} cover={cover} onOpen={onOpen && ((e) => { keepSearch.current(); onOpen(e); })} />
           ))}
         </ul>
       )}

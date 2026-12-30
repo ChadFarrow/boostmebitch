@@ -176,6 +176,9 @@ export async function resolvePlaylistTracks(
               coalesce(t.image, f.image) as "image",
               t."publishedAt"   as "publishedAt",
               t."chaptersUrl"   as "chaptersUrl",
+              -- For the list's search box only: Episode.searchText.
+              coalesce(nullif(t.album, ''), f.title)   as "album",
+              coalesce(nullif(t.artist, ''), f.artist) as "artist",
               -- Selected only so dbRowToEpisode can REFUSE a row we would
               -- otherwise answer with less than Podcast Index would. Never mapped.
               t."valueTimeSplits"     as "valueTimeSplits",
