@@ -210,7 +210,9 @@ string, not the public proxy one — the database has no reason to be reachable
 from the internet.
 
 **2. Railway service.** Root directory `services/nostr-index`, start command
-`npm start`. Nothing else; there is no build step.
+`npm start`; there is no build step. Then set the restart policy, the 100 retries
+and the 1 GB memory limit by hand: the settings table and the paragraph on memory
+below say why.
 
 > **The root directory is not optional, and getting it wrong is silent.**
 > `railway up` archives from the **git repository root**, not the working
@@ -241,42 +243,40 @@ from the internet.
 > `boostmebitch`. **A green deployment is not evidence the right thing is
 > running** — the package name in the log is.
 
-**`services/nostr-index/railway.json` pins the deploy settings — and it cannot
-pin the one that matters most.** Railway reads a config file from the service's
-ROOT DIRECTORY, so the file only takes effect once `rootDirectory` is set on the
-instance; `rootDirectory` is not a field the schema accepts, so it can never
-move into the repo. Config-as-code overrides the dashboard for the keys it
-names, and leaves everything else a dashboard setting.
+**The deploy settings of the index stand on its Railway service, and nowhere in
+this repo.** `services/nostr-index/railway.json` held them until 2026-12-28. It is
+gone because Railway stops reading `railway.json` and `railway.toml` on 1 January
+2027 ([their docs](https://docs.railway.com/infrastructure-as-code)): a file that
+nothing reads would look like a pin and hold nothing. The service had the same
+values already (read from the service itself on 2026-12-28). **So a
+re-created service starts with Railway's defaults: set these by hand** (service,
+Settings, Deploy), with `rootDirectory`:
 
-| Key | Why it is in the repo rather than on the instance |
+| Setting | Why this value |
 | --- | --- |
-| `restartPolicyMaxRetries: 100` | **This is the field that turned an OOM into a three-day outage** (#301). Railway's default is 10 and the leak took hours to develop, so the container spent its ten retries and set `deploymentStopped: true` rather than restarting. It was raised on the instance during that incident, where a re-created service would have silently reverted to 10. |
-| `restartPolicyType: ON_FAILURE` | Deliberately not `ALWAYS`. A persistent failure has to be able to stop eventually: a container that restarts forever on a bad variable produces nothing that reads as an error. |
-| `startCommand: npm start` | Matches the instance. It is the other half of the wrong-application trap above, and free to pin. |
+| Restart retries (`restartPolicyMaxRetries`): 100 | **This is the field that turned an OOM into a three-day outage** (#301). Railway's default is 10 and the leak took hours to develop, so the container spent its ten retries and set `deploymentStopped: true` rather than restarting. A re-created service silently goes back to 10. |
+| Restart policy (`restartPolicyType`): On Failure | Deliberately not Always. A persistent failure has to be able to stop eventually: a container that restarts forever on a bad variable produces nothing that reads as an error. |
+| Start command: `npm start` | It is the other half of the wrong-application trap above. |
 
-**`healthcheckPath` is deliberately NOT in that file, and the reason is a
-correction.** Read back from the live deploy manifest on 2026-09-07, the service
-runs with `healthcheckPath: null` — **no health check is configured at all.**
-The comment in `src/api.ts` about "Railway's check sends a bare `/health`", and
-the note below about a health check that cannot restart-loop the container,
-both describe a safeguard that is not currently wired up. The route is built for
-it and answers HTTP 200 in every case, so turning it on is a small change; it is
-a change, not a pin, so it does not belong in a file whose job is to record what
-already runs.
+**There is no health check.** The service runs with `healthcheckPath: null` (read
+on 2026-09-07 and on 2026-12-28). The comment in `src/api.ts` about
+"Railway's check sends a bare `/health`", and the note below about a health check
+that cannot restart-loop the container, both describe a safeguard that is not
+currently wired up. The route is built for it and answers HTTP 200 in every case,
+so turning it on is a small change on the service.
 
 There is deliberately **no `--max-old-space-size`**. It changes when the process
 dies, never whether it leaks, and the #301 leak is fixed in `src/node-yield.ts`.
 Adding one would only move the crash.
 
-**Both services carry a 1 GB memory limit, set on the instance on 2026-09-19 —
-and it is not in `railway.json` yet.** RAM is billed by use, and the plan default
+**Both services carry a 1 GB memory limit, set on the instance on 2026-09-19.**
+RAM is billed by use, and the plan default
 of 32 GB is also how far a leak can grow before anything kills it: about $10 a
 day at the top. The Postgres figure is mostly page cache for a 1.7 GB database,
 which a limit makes the kernel give back — 1.35 → 0.90 GB the moment it applied.
 Set in the dashboard or with `serviceInstanceLimitsUpdate` (GraphQL), a limit
-applies to the running container with no redeploy and no restart. The index's
-could be pinned — the schema accepts `deploy.limitOverride.containers.memoryBytes`
-— and until it is, a re-created service reverts to 32 GB. 1 GB for Postgres is a
+applies to the running container with no redeploy and no restart. A re-created
+service goes back to 32 GB: set the limit again. 1 GB for Postgres is a
 choice, not a measured floor: lower trades cache for disk reads.
 
 **3. Set the service variables.** `DATABASE_URL` (the private string),
@@ -686,9 +686,19 @@ The Preview environment already holds the rest.
 | `PLAYLIST_DB_URL`, `PLAYLIST_DB_CA` | same; `lib/playlist-db.ts` is read-only |
 | `COMMUNITY_DB_URL`, `NEXT_PUBLIC_COMMUNITY_PLAYLISTS`, `ADMIN_NPUBS` (and `COMMUNITY_DB_CA`) | community playlists on the REAL store, the one production reads; see "Community playlists database" below |
 | `NEXT_PUBLIC_IRC_GATEWAY_URL` | the IRC chat beside an opted-in live show (`docs/irc.md`), set on beta since 2026-11-21 and on Production of both projects since 2026-11-26; the chat leaves beta with #646 (Chad, 2026-11-27). The gateway's `wss://` address on Chad's box (thelounge-candr). Unset or not `wss://`: no chat anywhere. `NEXT_PUBLIC_`, so a change needs a rebuild, and each origin that serves it (both brands' sites and beta) must be in the gateway's `[allowed_origins]` |
+| `VERCEL_FORCE_NO_BUILD_CACHE` | `1` since 2026-12-30: each beta build starts with an empty cache (below) |
 
 The `boostmebuddy` project does not build `beta` (since 2026-12-13): its Ignored
 Build Step skips every branch but `main`.
+
+**A beta build that runs out of memory: the restored build cache.** On 30 December 2026 three
+beta builds ran out of memory on Vercel with the restored build cache; the same commit built
+without the cache. It happened on 23 December too. So `VERCEL_FORCE_NO_BUILD_CACHE=1` is set for
+the Preview branch `beta` of the project `boostmebitch`, and for nothing else: Vercel then skips
+the restore at the start of the build, and still saves a cache at its end
+([Vercel's page](https://vercel.com/docs/deployments/troubleshoot-a-build)). A beta build takes
+longer for it. If one still runs out of memory, the cache is not the cause: do not start it again
+and again.
 
 ## The alpha site
 
@@ -905,7 +915,7 @@ override with the Next 16 upgrade. The `ws` override beside it and the reasons:
 | `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN` | Origin of the public feed URLs. Default `https://www.boostmebuddy.com`; local tests set `http://localhost:3123` |
 | `NEXT_PUBLIC_NOSTR_PLAYLISTS` | `on` lets the deploy read and write kind 32333 playlists (docs/feeds.md, "Nostr-only playlists"): a `?playlist=naddr1…` link opens one, the maker offers Nostr only, and an account's RSS playlist gets a Nostr copy at a PUBLISH or SAVE with "Also send to Nostr" ticked (off until the account ticks it). Anything else: the deploy neither reads nor writes the kind. Inlined at BUILD time. Set on alpha only: the `boostmebitch` project, Preview, scoped to the branch `alpha` (Chad, 2026-12-15: he released #912 for alpha). Not on beta, `www` or Buddy (Chad, 2026-12-14: "I'm not ready to put this on a site yet") |
 | `NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS` | `on` makes an account's PUBLISH and SAVE of an RSS playlist, with "Also send to Nostr" ticked, send a POINTER (its feed URL, feed GUID, title and cover, no songs; docs/feeds.md, "The pointer form") in place of the full copy, and opens `/api/nostr/playlist-trust`. Independent of `NEXT_PUBLIC_NOSTR_PLAYLISTS`. Anything else: no pointer is written or read, and the trust route is a 404. Inlined at BUILD time. Set on alpha only since 2026-12-20 (Chad): the `boostmebitch` project, Preview, scoped to the branch `alpha`. Never Production, `beta` or the `boostmebuddy` project without a new yes. |
-| `NEXT_PUBLIC_CLIP_EVENTS` | `on` shows SEND TO NOSTR on a maker's own clips and "Also send to Nostr" in the clip sheet (kind 35333; docs/feeds.md, "Clips on Nostr"). It needs `NEXT_PUBLIC_CLIPS=on` too. Anything else: the deploy neither reads nor writes the kind. Inlined at BUILD time. Set on ALPHA ONLY (Chad, 2026-12-20): the `boostmebitch` project, Preview, scoped to the branch `alpha`. The form is a draft, so it stays off on beta, `www` and Buddy also when the clips go live there, until Chad says so. |
+| `NEXT_PUBLIC_CLIP_EVENTS` | `on` shows POST TO NOSTR under a made clip video (kinds 35333 and 1), and draws a clip note in the comments as a card with ▶ (docs/feeds.md, "Clips on Nostr"). It needs `NEXT_PUBLIC_CLIPS=on` too. Anything else: the deploy sends neither, and a clip note is an ordinary comment with a link. Inlined at BUILD time. Set on ALPHA ONLY (Chad, 2026-12-20): the `boostmebitch` project, Preview, scoped to the branch `alpha`. The form is a draft, so it stays off on beta, `www` and Buddy also when the clips go live there, until Chad says so. |
 | `COMMUNITY_PI_NOTIFY` | `on` announces each published or saved community playlist to Podcast Index (`lib/community/pi-notify.ts`: a keyless `hub/pubnotify`, a second one 15 s later, then a read-key lookup of the PI id; within the rules of `piNoticeAllowed`), test playlists included. PUBLIC AND PERMANENT: PI has no delete. It also needs the feed origin `https://www.boostmebuddy.com` and Vercel production or the branch `beta`; a PR preview and a laptop never send. Set it on the `boostmebitch` Preview environment scoped to branch `beta`, and on Production of both projects, ONLY when Chad says so: it is off everywhere since 2026-11-29 ("Turning on Podcast Index" below). The pubnotify needs no key; the lookups use the read-only `PODCAST_INDEX_KEY`. Needs the three `pi_*` columns (`npm run community:schema`), or it sends nothing. `PI_NOTIFY_API` and `PI_NOTIFY_SETTLE_MS` (tests only) point it at a loopback stub and shorten the wait |
 | `COMMUNITY_PODPING` | `on` is the podping's OWN switch (since 2026-12-16; `COMMUNITY_PI_NOTIFY` no longer turns it on or off): with the two `PODPING_*` below, each published, saved or deleted community playlist gets a podping, one per feed in 10 minutes at most, the first under the same daily caps as the Podcast Index notice (`podpingAllowed`; a delete's podping asks no throttle and no caps, and goes only for a feed that had a podping before). With `COMMUNITY_PI_NOTIFY` off, no Podcast Index call is made at all. PUBLIC AND PERMANENT (Hive). The first podping makes its two `podping_*` columns. On for every deploy that saves playlists (Chad, 2026-12-19: "across all versions"): Production of both projects, and the `boostmebitch` Preview environment scoped to `beta` and to `alpha` |
 | `PODPING_ENDPOINT_URL`, `PODPING_BEARER_TOKEN` | Both set, and `COMMUNITY_PODPING=on`, send a podping (medium `musicL`) through Chad's msp-podping-service when a community playlist is published, saved or deleted, within the rules of `COMMUNITY_PODPING` above (`lib/community/podping-notify.ts`). PUBLIC AND PERMANENT: it is written to Hive. The endpoint is the pusher's address (`https://…`, the `musicL-playlist-updater` value) and the token is `PODPING_BEARER_TOKEN` there, the Railway `PODPING_SHARED_SECRET`; mark the token *sensitive*. Same places as `COMMUNITY_PODPING`. A PR preview and a laptop never send. Tests use a loopback stub and a test token |
@@ -957,7 +967,7 @@ Since 2026-12-23 it is the database `bmb_community` on the Railway project "Post
 
 **The feeds are part of every playlist's address.** With both `NEXT_PUBLIC_COMMUNITY_PLAYLISTS` and `COMMUNITY_FEEDS` off on `boostmebuddy`, every `/feeds/playlists/*` answers 404, so every podcast app subscribed to a playlist loses it. To stop new playlists and keep the feeds, turn the feature switch off and leave `COMMUNITY_FEEDS=on`.
 
-**Turning on Podcast Index (Chad's step).** **Done for beta on 2026-11-22, and turned OFF again on 2026-11-29** (Chad: "If that's what sends them to Podcast Index, then that needs to stay off, because I don't have write keys yet"): `COMMUNITY_PI_NOTIFY` was removed from the `boostmebitch` Preview environment (branch `beta`) and beta redeployed. The podping has its own switch (below). No environment of `boostmebitch` or `boostmebuddy` has the switch. The steps below are how to turn it back on. Chad's PI key is read-only and a keyless `hub/pubnotify` adds no new feed (measured 2026-11-23), so Chad adds each playlist by hand from the `/admin` list "Not in Podcast Index" (docs/feeds.md, "NO KEY CAN ADD A FEED"); since #666 the app never calls `add/byfeedurl`. **The three `pi_*` columns (#666) must be in the shared database before the notices work**: run `npm run community:schema` with `COMMUNITY_DB_URL` unset, on the Mac mini (beta and production share that database). Without them every feed still works and no notice goes out. No playlist on beta may come from a test: the playlist e2e scripts refuse any server or database that is not on this machine (`scripts/local-target.mjs`, docs/testing.md). Each submission is public and permanent, so the switch goes on only when Chad says so. (1) Run `npm run community:schema` that way. (2) Add `COMMUNITY_PI_NOTIFY=on` to the `boostmebitch` Preview environment, scoped to branch `beta`, and redeploy beta. (3) Nothing is sent yet: the existing playlists go only when someone presses SAVE on them, and new ones when they are published. So the first playlist in PI is the one Chad saves or publishes first. (4) Read the `[community-pi]` lines in the Vercel runtime log of that request: `first notice`, then two `hub/pubnotify … 200`, then `in Podcast Index as feed <id>` or `not in Podcast Index yet`. `no notice (<reason>)` names the rule that stopped it. The `[community-feed] read` lines of the feed origin's project show whether PI's crawler came. Remove the variable and redeploy to stop.
+**Turning on Podcast Index (Chad's step).** **Done for beta on 2026-11-22, and turned OFF again on 2026-11-29** (Chad: "If that's what sends them to Podcast Index, then that needs to stay off, because I don't have write keys yet"): `COMMUNITY_PI_NOTIFY` was removed from the `boostmebitch` Preview environment (branch `beta`) and beta redeployed. The podping has its own switch (below). No environment of `boostmebitch` or `boostmebuddy` has the switch. The steps below are how to turn it back on. Chad's PI key is read-only and a keyless `hub/pubnotify` did not add a playlist (measured 2026-11-23), so Chad adds each playlist by hand from the `/admin` list "Not in Podcast Index" (docs/feeds.md, "NO KEY HERE CAN ADD A FEED"); since #666 the app never calls `add/byfeedurl`. **The three `pi_*` columns (#666) must be in the shared database before the notices work**: run `npm run community:schema` with `COMMUNITY_DB_URL` unset, on the Mac mini (beta and production share that database). Without them every feed still works and no notice goes out. No playlist on beta may come from a test: the playlist e2e scripts refuse any server or database that is not on this machine (`scripts/local-target.mjs`, docs/testing.md). Each submission is public and permanent, so the switch goes on only when Chad says so. (1) Run `npm run community:schema` that way. (2) Add `COMMUNITY_PI_NOTIFY=on` to the `boostmebitch` Preview environment, scoped to branch `beta`, and redeploy beta. (3) Nothing is sent yet: the existing playlists go only when someone presses SAVE on them, and new ones when they are published. So the first playlist in PI is the one Chad saves or publishes first. (4) Read the `[community-pi]` lines in the Vercel runtime log of that request: `first notice`, then two `hub/pubnotify … 200`, then `in Podcast Index as feed <id>` or `not in Podcast Index yet`. `no notice (<reason>)` names the rule that stopped it. The `[community-feed] read` lines of the feed origin's project show whether PI's crawler came. Remove the variable and redeploy to stop.
 
 **The podping is on for every deploy** (Chad, 2026-12-19: "Let's start sending pod pings out for any playlist creation or update across all versions"). It is public and permanent, and it has its own switch, so it runs while `COMMUNITY_PI_NOTIFY` stays off. Three variables, on Production of `boostmebitch` and of `boostmebuddy`, and on the `boostmebitch` Preview environment scoped to `beta` and to `alpha`: `COMMUNITY_PODPING=on`, `PODPING_ENDPOINT_URL`, and `PODPING_BEARER_TOKEN` (sensitive). Copy the token only by a pipe from the Mac mini Keychain item `shared/podping-token` (vibe-kit `secrets-map.md` lists every copy), never through a chat. No manual database step: the first podping makes `podping_at` and `podping_first_at` (`ensurePodpingColumns`). Nothing goes out by itself: an existing playlist gets its first podping at its next SAVE, and a SAVE inside 10 minutes of the last podping sends none. In the Vercel runtime log of that request the `[community-podping]` line says `enqueued <feed url>` for success; `pusher answered 401` means the token is wrong. To stop: remove `COMMUNITY_PODPING` and redeploy.
 

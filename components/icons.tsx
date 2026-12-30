@@ -407,6 +407,24 @@ export function BugIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
+/** A place in an episode, marked to clip later. `filled` for a moment after the tap. */
+export function BookmarkIcon({ className = 'w-4 h-4', filled = false }: { className?: string; filled?: boolean }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M6 3h12v18l-6-4.5L6 21z" />
+    </svg>
+  );
+}
+
 /**
  * Open scissors: ✂ CLIP and "My clips". It replaced the ✂ text glyph, which most
  * fonts draw thin and small, so it was hard to see on the tile (Chad, alpha,
@@ -427,6 +445,25 @@ export function ScissorsIcon({ className = 'w-4 h-4' }: { className?: string }) 
       <circle cx="6" cy="6" r="3" />
       <circle cx="6" cy="18" r="3" />
       <path d="M8.5 7.8 20 18.5M8.5 16.2 20 5.5" />
+    </svg>
+  );
+}
+
+/** A film camera: a clip that was made from the video of its episode. */
+export function VideoIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <rect x="2" y="6" width="13" height="12" rx="2" />
+      <path d="m15 11 7-4v10l-7-4" />
     </svg>
   );
 }

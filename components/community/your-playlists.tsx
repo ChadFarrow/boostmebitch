@@ -1,6 +1,6 @@
 'use client';
 
-// "Your playlists", the FIRST section of /playlists (Chad, 2026-11-25: "start
+// "My music playlists", the FIRST section of /playlists (Chad, 2026-11-25: "start
 // showing their playlist first, then community, then my playlist at the
 // bottom"). The visitor's published playlists — made under the signed-in
 // account, or under the guest key this browser keeps — and, under them, the
@@ -93,8 +93,10 @@ export function YourPlaylists({
   const empty = settled && !feeds.length && drafts === 0;
 
   return (
-    <section className="mt-8" data-your-playlists>
-      <h2 className="font-display text-lg">Your music playlists</h2>
+    // The account menu's "My playlists" opens the page HERE (`#my-playlists`): the heading stands
+    // under the app header and the 44px Music switch, which are both pinned.
+    <section id="my-playlists" className="mt-8 scroll-mt-[calc(var(--app-header-h)+44px+1rem)]" data-your-playlists>
+      <h2 className="font-display text-lg">My music playlists</h2>
       <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted">
         Music playlists you published, and the ones you started on this device.
       </p>

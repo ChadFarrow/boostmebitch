@@ -7,6 +7,7 @@ import {
   mutedWordHit,
   noteFromEvent,
   notePerson,
+  NotesOfShow,
   resolvePublishRelays,
   shortNpub,
   SpamReplies,
@@ -20,6 +21,10 @@ import { announcedBoost } from '@/lib/nostr/boost-echo';
 import { threadRootId } from '@/lib/nostr/thread-tags';
 import { offersZap } from '@/lib/nostr/zap-request';
 import { ZapDialog } from './zap-dialog';
+import { clipNoteText, clipOfNote, noteFiles } from '@/lib/nostr/clip-event';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { clipRangeLabel } from '@/lib/community/clip-rules';
+import { ClipNoteCard } from './clips/clip-note-card';
 import { useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import type { Episode, Podcast } from '@/lib/types';
@@ -151,13 +156,14 @@ function NoteCardImpl({
   // Outside a feed that provides one, a TOP-LEVEL card counts over its own
   // thread and hands the answer down to its replies through the same context.
   const feedSpam = useContext(SpamReplies);
+  const ofShow = useContext(NotesOfShow);
   const ownSpam = useMemo(
     () => (feedSpam || depth > 0 ? null : spamReplyIdsIn([note])),
     [feedSpam, depth, note],
   );
   const spamIds = feedSpam ?? ownSpam;
   const [showSpam, setShowSpam] = useState(false);
-  // The top-right menu's "Hide likely spam" switch, ON by default (Chad,
+  // The "Hide likely spam" switch of Settings, ON by default (Chad,
   // 2026-11-29: the fold box sat under every other post during the airdrop
   // wave). On: a marked reply and its fold box are not rendered at all. Off:
   // the fold below. Read HERE, through a selector, so every surface that
@@ -272,7 +278,15 @@ function NoteCardImpl({
   // 2026-11-22, the one line naming this site by its host.
   const withoutLinks = (ourNote ? landingLinksInNote(note.rawEvent?.tags ?? [], rawBody) : [])
     .reduce((text, url) => removeUrl(text, url), cardHref ? removeUrl(rawBody, cardHref) : rawBody);
-  const contentBody = ourNote ? withoutSiteDomainLine(withoutLinks, OUR_DOMAINS) : withoutLinks;
+  // The stretch this note names in a `clip` tag (this app's clip notes, Hopp's). The card shows
+  // its title, its times and its page, so those lines come out of the text. A boost is never a clip.
+  // ONLY A CLIP OF THE SHOW ON SCREEN (`NotesOfShow`). In a list of no show, that is the show
+  // this card names ("→ show", or its episode card); a reply there names none, so it has no ▶.
+  const clipTag = CLIP_EVENTS_ON && !note.isBoost ? clipOfNote(note.rawEvent) : null;
+  const shownShow = ofShow === undefined ? (depth ? null : podcast?.podcastGuid) : ofShow;
+  const clip = clipTag && shownShow?.toLowerCase() === clipTag.feedGuid ? clipTag : null;
+  const clipText = clip ? clipNoteText(withoutLinks, clipRangeLabel(clip.startSec, clip.endSec), noteFiles(note.rawEvent?.tags)) : null;
+  const contentBody = clipText ? clipText.rest : ourNote ? withoutSiteDomainLine(withoutLinks, OUR_DOMAINS) : withoutLinks;
   /**
    * The boost banner goes when the card is showing, and ONLY then.
    *
@@ -581,6 +595,8 @@ function NoteCardImpl({
             </span>
           </div>
         )}
+
+        {clip && clipText && <ClipNoteCard noteId={note.id} clip={clip} title={clipText.title} link={clipText.link} podcast={podcast ?? null} />}
 
         {contentBody && (
           <p className="text-sm text-bone whitespace-pre-wrap break-words mt-1.5">

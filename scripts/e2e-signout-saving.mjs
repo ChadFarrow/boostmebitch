@@ -46,8 +46,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goSettings, leaveSettings, settingsStep } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:3000'); // APP_URL overrides it, on this machine only
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -67,11 +69,13 @@ const X = hex('a');
 const W = hex('b');
 const T0 = Math.floor(Date.now() / 1000) - 3600;
 
+/** The page's time, which `__signedOutAt` has too. No save is timed while a skip runs. */
+const time = () => Date.now() + (browser?.page.ahead() ?? 0);
 const published = []; // { kind, pubkey, tags, at } for every event the relay accepted
 const relay = createRelay({
   port: 0,
   log: null,
-  onEvent: (e) => { published.push({ kind: e.kind, pubkey: e.pubkey, tags: e.tags, at: Date.now() }); },
+  onEvent: (e) => { published.push({ kind: e.kind, pubkey: e.pubkey, tags: e.tags, at: time() }); },
 });
 const PORT = await relay.ready;
 
@@ -100,18 +104,21 @@ let active = null;
 let holdSign = false;
 let held = [];
 let extSwitch = null; // { to, n }: the extension's first getPublicKey names `to`, the next ones fail
-let send; let js; let until;
+let send; let js; let until; let skipUntil;
+let pause; // `ms` of the page's time, ten times as fast and evenly: the signer and the relay answer in real time
 let browser = null;
 
 async function freshBrowser() {
   await browser?.close();
   browser = await launchChrome({
     name: 'signout-saving',
+    clock: true,
     autoplay: true,
     args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
   });
   const { page } = browser;
-  ({ send, until } = page);
+  ({ send, until, skipUntil } = page);
+  pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
   js = page.jsOrThrow;
   await send('Page.enable');
   await send('Runtime.enable');
@@ -196,8 +203,8 @@ async function freshBrowser() {
 
 // ---- the page --------------------------------------------------------------
 const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '') && !b.closest('[role="dialog"]:not([data-fullscreen-player])'))`;
-// The account menu: "Sign out" on its first screen, "← Account" on the others.
-const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || '') || !!m.querySelector('[data-menu-back]'))`;
+// The account menu.
+const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
 const signedIn = () => js(`localStorage.getItem('bmb:npub')`);
 
 const press = (steps, ms = 12000) => js(`(async () => {
@@ -211,9 +218,8 @@ const press = (steps, ms = 12000) => js(`(async () => {
   return Date.now();
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
-// "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Muted accounts" screen, so this step presses "← Account" first and waits.
-const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
+// After an unmute, on Settings › General, the menu is closed: this step opens it first.
+const signOutBtn = `() => { if (!${MENU}) { ${TRIGGER}?.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.textContent.includes('Still saving'))`;
 const dialogBtn = (label) => `() => [...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
@@ -238,7 +244,7 @@ async function openPlayer() {
 // A feed heart names what it saves (UI review, 2026-12-08): this fixture is an album.
 const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite album')
   ?? (document.querySelector('button[aria-label="More for this show"][aria-expanded="false"]')?.click(), null)`;
-const unmute = (pk) => `() => [...(${MENU}?.querySelectorAll('li') ?? [])].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
+const unmute = (pk) => `() => [...document.querySelectorAll("[data-muted-list] li")].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
 const until2 = async (fn, ms = 15000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await fn()) return true; await wait(50); }
@@ -250,18 +256,17 @@ const dialogState = () => js(`JSON.stringify((() => { const d = ${DIALOG}; if (!
     countdown: d.querySelector('[data-countdown]')?.textContent ?? null }; })())`).then(JSON.parse);
 const lists = (kind, who) => published.filter((e) => e.kind === kind && e.pubkey === who.pk);
 
-/** Open the account menu on its "Muted accounts" screen (a row of the first screen). */
+/** The accounts of the list "Muted accounts", on Settings › General. */
 async function mutedOnScreen() {
-  await press([openMenu]);
-  await wait(300);
+  await goSettings(js, 'general');
   return js(`(async () => {
-    if (!${MENU}?.querySelector('[data-muted-list]')) {
-      const b = ${MENU}?.querySelector('[data-menu-row="muted"]');
+    if (!document.querySelector('[data-muted-list]')) {
+      const b = document.querySelector('button[data-menu-row="muted"]');
       if (!b) return [];
       b.click();
     }
     await new Promise((r) => setTimeout(r, 300));
-    return [...${MENU}.querySelectorAll('li span[title^="npub"]')].map((s) => s.title).sort();
+    return [...document.querySelectorAll('[data-muted-list] li span[title^="npub"]')].map((s) => s.title).sort();
   })()`);
 }
 
@@ -274,7 +279,7 @@ async function loadAs(who) {
   await freshBrowser();
   const list = finalizeEvent({ kind: 10000, created_at: T0, tags: [['p', X], ['p', W]], content: '' }, who.sk);
   relay.events.set(list.id, list);
-  await send('Page.navigate', { url: `${APP}/manifest.json` }); // this origin, with no app running on it
+  await send('Page.navigate', { url: `${APP}/robots.txt` }); // this origin, with no app running on it
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
@@ -288,8 +293,8 @@ async function loadAs(who) {
     console.log('    hearts on the page:', await js(`JSON.stringify([...document.querySelectorAll('button[aria-label*="avorite"]')].map((b) => b.getAttribute('aria-label')))`));
   }
   t.ok('A\'s two mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 2, 25000));
-  await press([openMenu]); // close it
-  await wait(3000); // whatever the load started has settled
+  await leaveSettings(js); // the show, its heart and its tracks are on the page before
+  await pause(3000); // whatever the load started has settled
   published.length = 0;
 }
 
@@ -352,20 +357,18 @@ if (want(11)) {
   console.log('\n11. "Mute list" is off: an unmute waits for nothing, so sign-out asks nothing, and it goes out when the switch is on again');
   const A = account();
   await loadAs(A);
-  const SWITCH = `${MENU}?.querySelector('[data-nostr-sync="mutes"]')`;
-  const settings = `() => ${SWITCH} ? document.createElement('i') : (${MENU}?.querySelector('[data-menu-back]')?.click(), ${MENU}?.querySelector('[data-menu-row="posting"]'))`;
-  await press([openMenu, settings, `() => ${SWITCH}`]);
+  const SWITCH = `document.querySelector('[data-nostr-sync="mutes"]')`;
+  await press([settingsStep('nostr'), `() => ${SWITCH}`]);
   t.equal('it is off', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'false');
-  await press([`() => ${MENU}?.querySelector('[data-menu-back]')`]);
   await mutedOnScreen();
   await press([unmute(X), signOutBtn]);
   t.ok('signed out at once', await until2(async () => !(await signedIn()), 3000));
   t.equal('...no question was drawn, and nothing was published', [await js('window.__sawSaving'), published.length], [false, 0]);
   await press(SIGN_IN);
   t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
-  await wait(4000);
+  await pause(4000);
   t.equal('the unmute is kept here, and nothing went out', [await mutedOnScreen(), published.length], [[nip19.npubEncode(W)], 0]);
-  await press([settings, `() => ${SWITCH}`]);
+  await press([settingsStep('nostr'), `() => ${SWITCH}`]);
   t.ok('on again: it is published', await until2(async () => lists(10000, A).length === 1, 15000));
   t.equal('...without the unmuted account', lists(10000, A)[0]?.tags.filter((x) => x[0] === 'p').map((x) => x[1]), [W]);
 }
@@ -425,18 +428,18 @@ if (want(6)) {
   t.ok('the question comes', await until(`!!(${DIALOG})`, 3000));
   await shoot('still-saving');
   const waitedAt = await press([dialogBtn('Wait')]);
-  await wait(2000);
+  await pause(2000);
   let d = await dialogState();
   t.ok('Wait says that it waits', d?.buttons.includes('Saving…') && /signed out when it is done/.test(d?.status ?? ''), JSON.stringify(d));
   t.ok('the signer was asked', held.length >= 1, `${held.length} held`);
   t.equal('still signed in while the signer has it', await signedIn(), A.npub);
-  t.ok('after 10 s it says the signer has not answered', await until(`(${DIALOG})?.querySelector('[role="status"]')?.textContent.includes('has not answered')`, 12000));
+  t.ok('after 10 s it says the signer has not answered', (await skipUntil(`!!(${DIALOG})?.querySelector('[role="status"]')?.textContent.includes('has not answered')`, 12000, { rate: 10 })) !== null);
   d = await dialogState();
   t.ok('...and still offers Sign out anyway', d?.buttons.includes('Sign out anyway'), JSON.stringify(d));
   t.ok('...and counts down to the sign-out by itself', /signed out in \d+\sseconds?\./.test(d?.countdown ?? ''), d?.countdown);
   t.ok('...outside the live region, so a screen reader does not reread it each second', !/signed out in/.test(d?.status ?? ''), d?.status);
   await shoot('still-saving-slow');
-  t.ok('at 30 s it signs out by itself', await until2(async () => !(await signedIn()), 25000));
+  t.ok('at 30 s it signs out by itself', (await skipUntil(async () => !(await signedIn()), 25000, { rate: 10 })) !== null);
   const out = await js('window.__signedOutAt');
   if (process.env.DEBUG) console.log('    debug', JSON.stringify({ waitedAt, out, url: await js('location.href'), signIn: await js(`!!(${signInMenu.slice(6)})`), menus: await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].map((b) => b.textContent.trim().slice(0, 30))`) }));
   t.ok('...not before', out - waitedAt > 28000, `${out - waitedAt} ms after Wait`);
@@ -444,7 +447,7 @@ if (want(6)) {
   // (c) The held signature never answers. A new sign-in, then a sign-out with
   // nothing of ITS session pending, is one press again.
   holdSign = false;
-  const signInAt = Date.now();
+  const signInAt = time();
   await press(SIGN_IN);
   t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
   // What this sign-in starts has settled: it republishes A's mute list (the
@@ -454,7 +457,7 @@ if (want(6)) {
   // 5 s wait failed every full run (82/85) and passed every ONLY=6 run.
   t.ok('the unblock whose signature never came goes out now',
     await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000));
-  await wait(1000);
+  await pause(1000);
   await js('window.__sawSaving = false; window.__signedOutAt = 0');
   const at = await press([openMenu, signOutBtn]);
   t.ok('the next sign-out is one press', await until2(async () => !(await signedIn()), 5000));
@@ -533,7 +536,7 @@ if (want(9)) {
   t.equal('no question was drawn', await js('window.__sawSaving'), false);
   holdSign = false;
   for (const answer of held.splice(0)) await answer();
-  await wait(2000);
+  await pause(2000);
   t.equal('...and nothing went out under C', lists(10333, C).length + lists(10000, C).length, 0);
 }
 

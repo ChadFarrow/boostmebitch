@@ -30,7 +30,7 @@
 // Together: 67 of 67, and 0 of the 51 real replies in the same forest.
 //
 // WHAT THE CALLER DOES WITH IT IS THE VIEWER'S SWITCH. `<NoteCard>` reads the
-// top-right menu's "Hide likely spam" (`store.hideSpam`). ON, the default since
+// setting "Hide likely spam" (`store.hideSpam`). ON, the default since
 // 2026-11-29, it renders nothing for a marked reply: no card and no box. Chad
 // asked for that when the airdrop wave put "N replies hidden as likely spam ·
 // SHOW" under 72 of 97 home-page posts, and 85 of 85 folded replies that day

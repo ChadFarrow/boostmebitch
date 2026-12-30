@@ -237,7 +237,7 @@ export function readTrackCounts(body: unknown, asked: readonly string[]): Record
  *
  * Only keys the client ASKED about, only lower-case 64-hex pubkeys, at most four
  * a feed: anything else is dropped, never guessed. `/playlists` compares them to
- * the signed-in key, and a match lists the feed under "Your music playlists"
+ * the signed-in key, and a match lists the feed under "My music playlists"
  * (Chad, 2026-12-14). An absent URL is "names no maker, or could not read it".
  */
 export function readPlaylistMakers(body: unknown, asked: readonly string[]): Record<string, string[]> {
@@ -2210,6 +2210,38 @@ export function streamAction(
 }
 
 /**
+ * Can the code PROVE that a song plays now? With both streaming amounts on, a song pays the
+ * fixed amount per track and all else pays per minute (`streamTick`, stream-ledger.ts), so
+ * this picks which of the listener's two amounts counts. **It never picks who is paid.**
+ *
+ * `leg` is the redirect that is open now, absent when the show's own block is paid. In order:
+ *
+ * 1. Split Kit names each block, so its word is the answer both ways: `'music'` is a song, and
+ *    a promo, a photo or the show's default block is not, on any feed.
+ * 2. The item of an album or a playlist is a song. Not a live show on such a feed: it is
+ *    hours long, and only its blocks are songs.
+ * 3. A window is one when the feed it points at says that it is music (`feedMedium`), or when
+ *    the host wrote it on the window. **`feedMedium` belongs to `remoteItem.feedGuid` only**,
+ *    as in `trackFavoriteMedium`.
+ *
+ * Not `streamAction`: that one LABELS a payment and must not change what goes out for a show
+ * that streamed before. It cannot see the songs of a recorded show either, because hosts write
+ * no medium on their windows.
+ */
+export function isProvenSong(
+  podcast: Pick<Podcast, 'medium'>,
+  live: boolean,
+  leg?: { blockType?: string; split: Pick<ValueTimeSplit, 'remoteItem' | 'feedMedium' | 'parentFeedGuid'> } | null,
+): boolean {
+  if (leg?.blockType) return leg.blockType.toLowerCase() === 'music';
+  if (!live && playsAsTracks(podcast)) return true;
+  if (!leg) return false;
+  const { remoteItem, feedMedium, parentFeedGuid } = leg.split;
+  const ownFeed = parentFeedGuid === undefined || parentFeedGuid === remoteItem?.feedGuid;
+  return playsAsTracks({ medium: remoteItem?.medium }) || (ownFeed && playsAsTracks({ medium: feedMedium }));
+}
+
+/**
  * The key a PER-SHOW device setting is stored under.
  *
  * Guid first, PI feed id as the fallback: the guid is what every other client
@@ -2861,12 +2893,12 @@ export function planKnownLiveReads<T extends { id: number; alwaysOn: boolean; ha
  * updater twice with the same previous state, and that showed as a jump of
  * two in development. Nothing here is changed in place.
  */
-export function mergeUpcomingSeen(
-  prev: Readonly<Record<number, readonly LiveShow[]>>,
+export function mergeUpcomingSeen<T extends LiveShow>(
+  prev: Readonly<Record<number, readonly T[]>>,
   askedIds: readonly number[],
-  items: readonly LiveShow[],
-): Record<number, LiveShow[]> {
-  const next: Record<number, LiveShow[]> = {};
+  items: readonly T[],
+): Record<number, T[]> {
+  const next: Record<number, T[]> = {};
   for (const [id, list] of Object.entries(prev)) next[Number(id)] = [...list];
   for (const id of askedIds) delete next[id];
   for (const s of items) delete next[s.feedId];
@@ -6208,7 +6240,8 @@ const NOTE_TRACK_GUID_MAX = 200;
 function noteTrackText(s: string | undefined): string {
   const flat = (s ?? '').replace(/\s+/g, ' ').trim();
   return flat.length > NOTE_TRACK_TEXT_MAX
-    ? `${flat.slice(0, NOTE_TRACK_TEXT_MAX - 1).trimEnd()}…`
+    // Never half an emoji: a relay makes another id of it and refuses the event.
+    ? `${flat.slice(0, NOTE_TRACK_TEXT_MAX - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`
     : flat;
 }
 
@@ -6356,14 +6389,32 @@ export function boostSentence(a: {
     what = showTitle;
     by = albumArtist;
   }
+  return `${sender ? `${sender} boosted` : 'Boosted'} ${a.sats} sats${sentenceTail(what, by, where, noteTrackText(a.via))}`;
+}
+
+/** `[ to <what>[ by <artist>]][ from <where>][ via <app>]`, of names that `noteTrackText` cleaned. */
+function sentenceTail(what: string, by: string, where: string, via: string): string {
   // No "by" without a "to": "boosted 100 sats by X" names X as the booster.
-  if (!what || by.toLowerCase() === what.toLowerCase()) by = '';
-  const via = noteTrackText(a.via);
-  return `${sender ? `${sender} boosted` : 'Boosted'} ${a.sats} sats`
-    + (what ? ` to ${what}` : '')
-    + (by ? ` by ${by}` : '')
-    + (where ? ` from ${where}` : '')
-    + (via ? ` via ${via}` : '');
+  const artist = what && by.toLowerCase() !== what.toLowerCase() ? by : '';
+  return (what ? ` to ${what}` : '') + (artist ? ` by ${artist}` : '') + (where ? ` from ${where}` : '') + (via ? ` via ${via}` : '');
+}
+
+/** The page of a show, or of an item in it, on this app's site at `origin` (`siteLandingUrl`). Here
+ *  because the server writes it too, into the record that the site signs. */
+export function landingUrl(origin: string, feedGuid: string, itemGuid?: string): string {
+  const url = `${origin}/?podcast=${encodeURIComponent(feedGuid)}`;
+  return itemGuid ? `${url}&episode=${encodeURIComponent(itemGuid)}` : url;
+}
+
+/**
+ * The sentence of a streamed payment's public record (kind 3369, its `alt`): the boost note's,
+ * with another start (PC20-Nostr `nip-value-playback-events.md`, rule 11). It names nobody: the
+ * key that signs the record is the person. `episode` and `show` are where it was heard. Sats are
+ * rounded DOWN: a record never says more than what settled.
+ */
+export function streamSentence(a: { msat: number; what?: string; artist?: string; episode?: string; show?: string; via?: string }): string {
+  const where = [noteTrackText(a.episode), noteTrackText(a.show)].filter(Boolean).join(' of ');
+  return `${Math.floor(a.msat / 1000)} sats streamed${sentenceTail(noteTrackText(a.what), noteTrackText(a.artist), where, noteTrackText(a.via))}`;
 }
 
 /**
@@ -6873,10 +6924,82 @@ export function favoriteIdsFor(
  * the synced queue), or null: a live show, an item with no guids, and a feed opened by its own
  * address (a negative id), which can be private.
  */
-export function syncPairOf({ episode, podcast }: QueueItem): { feedGuid: string; itemGuid: string } | null {
-  const ids = episode.liveStatus ? null : favoriteIdsFor(episode, podcast);
-  const byAddress = episode.feedId < 0 || (!!ids?.containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
-  return ids && !byAddress ? { feedGuid: ids.feedGuid, itemGuid: ids.itemGuid } : null;
+export function syncPairOf(item: QueueItem): { feedGuid: string; itemGuid: string } | null {
+  const ids = item.episode.liveStatus ? null : favoriteIdsFor(item.episode, item.podcast);
+  return ids && !openedByAddress(item) ? { feedGuid: ids.feedGuid, itemGuid: ids.itemGuid } : null;
+}
+
+/** Was the feed that holds this item opened by its own address (a negative id)? It can be private. */
+function openedByAddress({ episode, podcast }: QueueItem): boolean {
+  const { containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  return episode.feedId < 0 || (containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
+}
+
+/** What one streamed payment was for, and where it was heard, by guid and by name. */
+export interface PaidPlace {
+  feed: string;
+  item?: string;
+  title?: string;
+  artist?: string;
+  /** Its feed may say who made it: a song, whose artist nobody here knows. */
+  findArtist?: true;
+  /** Nothing here says that it is in the PUBLIC feed: ask for the item too, and take its words from there. */
+  ask?: true;
+  /** The episode in which a song was heard, in the feed of that episode. */
+  episode?: { feed: string; item?: string; title?: string; ask?: true };
+  /** The show, the album or the playlist it was heard in. `hosted`: a playlist that this app serves. */
+  show?: { feed: string; title?: string; hosted?: true };
+}
+
+/**
+ * The places that the public record of a streamed payment may name, or null: NO record. `paid` is
+ * what the payment itself names (`paymentIds`, lib/v4v/streaming.ts), and `split` the song window
+ * that it paid, if it did.
+ *
+ * **A feed that was opened by its own address can be private** (a members' feed), so it is never
+ * named: paid, there is no record; heard in, that part is left out, its title too. The caller
+ * asks Podcast Index for each feed that is named here, and drops what it does not know.
+ *
+ * **A copy forgets that** (a download, a favorite, a row of the queue): its feed id is 0, "not
+ * known", for a private feed and for some public ones, beside the public show's guid. `ask` says
+ * so: the item itself must be in that feed at Podcast Index.
+ */
+export function paidPlaces(
+  item: QueueItem,
+  paid: { feedGuid?: string; itemGuid?: string },
+  split: ValueTimeSplit | undefined,
+  hostedFeedPrefix: string,
+): PaidPlace | null {
+  const { episode, podcast } = item;
+  const { feedGuid: feed, itemGuid } = paid;
+  const copy = !(episode.feedId > 0);
+  const closed = openedByAddress(item) || (copy && !episode.guid);
+  const own = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  const ask = copy || undefined;
+  if (!feed || (feed === own.feedGuid ? closed : !split)) return null;
+  const named = <T extends object>(x: T): T => Object.fromEntries(Object.entries(x).filter(([, v]) => v)) as T;
+  let show: PaidPlace['show'];
+  if (isPlaylistMedium(podcast)) {
+    const hosted = playlistBoostContext(podcast, episode, hostedFeedPrefix).hosted;
+    if (podcast.podcastGuid && (hosted || !(podcast.id < 0 || podcast.isPreview))) {
+      show = named({ feed: podcast.podcastGuid, title: podcast.title, hosted: hosted || undefined }) as PaidPlace['show'];
+    }
+  } else if (own.feedGuid && !closed) {
+    show = named({ feed: own.feedGuid, title: own.containerIsParent ? podcast.title : episode.feedTitle });
+  }
+  if (split) {
+    return named({
+      feed, item: itemGuid, title: split.title || split.feedTitle, artist: split.artist,
+      findArtist: !split.artist && !!itemGuid || undefined,
+      ask: feed === own.feedGuid ? ask : undefined,
+      episode: own.feedGuid && !closed ? named({ feed: own.feedGuid, item: episode.guid, title: episode.title, ask }) : undefined,
+      show,
+    }) as PaidPlace;
+  }
+  // An episode's author is its host, and a playlist's is its curator: neither made the item.
+  const track = playsAsTracks(podcast);
+  const artist = track && !copy && own.containerIsParent ? podcast.author ?? undefined : undefined;
+  return named({ feed, item: itemGuid, title: episode.title, artist, findArtist: (track && !artist && !!itemGuid) || undefined, ask, show }) as PaidPlace;
 }
 
 /**
@@ -7178,6 +7301,57 @@ export function episodeVideo(
   // picture, and only a FILE can come from a download, or fall back to its sound.
   if (alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '')) return alt;
   return { source: ep.enclosureUrl, type: ep.enclosureType };
+}
+
+/**
+ * The video FILE of an episode that a listener clip can name (docs/feeds.md, "Video clips").
+ * `main`: the main file, when it is a video. `alternate`: the one that `pickVideoAlternate`
+ * takes. Undefined for a stream (HLS), which has no fixed file to name a time in.
+ */
+export function clipVideoFile(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+  file: 'main' | 'alternate',
+): AlternateEnclosure | undefined {
+  if (file === 'main') return mainFileIsVideo(ep) ? { source: ep.enclosureUrl, type: ep.enclosureType } : undefined;
+  const alt = pickVideoAlternate(ep);
+  return alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '') ? alt : undefined;
+}
+
+/** Which of its files the picture of this episode comes from, in the words of a clip. */
+export function clipVideoOf(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): 'main' | 'alternate' | undefined {
+  const video = episodeVideo(ep)?.source;
+  if (!video) return undefined;
+  return (['main', 'alternate'] as const).find((file) => clipVideoFile(ep, file)?.source === video);
+}
+
+/** The same address, also when one of them was written another way (`new URL()` escapes it). */
+export function sameFile(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  try { return a === b || new URL(a).toString() === new URL(b).toString(); } catch { return false; }
+}
+
+/**
+ * The episode with the file of a video clip as its video (`episodeVideo`), so that the clip
+ * plays the file its times belong to. An episode that Podcast Index built has no alternates:
+ * the clip brings its own. Where the feed's list is known and no longer names that file, the
+ * feed wins. The same object when nothing changes.
+ */
+export function withClipVideo<E extends Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>>(
+  ep: E,
+  clip: { file: 'main' | 'alternate'; url: string; type?: string },
+): E {
+  const now = episodeVideo(ep)?.source;
+  const listed = ep.alternateEnclosures;
+  if (clip.file === 'main') {
+    if (!mainFileIsVideo(ep) || now === ep.enclosureUrl) return ep;
+    return { ...ep, alternateEnclosures: listed?.filter((a) => !isVideoAlternate(a)) };
+  }
+  if (sameFile(now, clip.url)) return ep;
+  const own = listed ? listed.find((a) => sameFile(a.source, clip.url)) : { source: clip.url, type: clip.type };
+  if (!own) return ep;
+  return { ...ep, alternateEnclosures: [...(listed ?? []).filter((a) => !isVideoAlternate(a)), own] };
 }
 
 /** Above this a file is lossless or nearly so: many times the data, no gain on a phone. */
@@ -8072,6 +8246,17 @@ export function artCandidates(
   if (preferOriginal) return raw.flatMap((u) => [u, ...small(u)]);
   if (smallFirst) return [...raw.flatMap(small), ...raw];
   return raw.flatMap((u) => [...small(u), u]);
+}
+
+/**
+ * The addresses of the cover for a clip's video, in their order. Under a picture the cover is a small tile, and
+ * the copy of 640 is one that the page shows already. With `large` (a sound look) it fills a frame of 1080, so
+ * the largest copy comes first, and the one of 640 is its reserve: a large copy that is late or refused must
+ * not cost the video its cover (Chad's iPhone, 2026-12-29).
+ */
+export function clipCoverUrls({ episodeArt, showArt }: { episodeArt?: string; showArt?: string }, large: boolean): string[] {
+  const at = (width: ArtWidth) => artCandidates(episodeArt, showArt, width, { smallFirst: true });
+  return large ? [...new Set([...at(1024).slice(0, 1), ...at(640).slice(0, 1), ...at(1024)])] : at(640);
 }
 
 /**
