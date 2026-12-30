@@ -3,7 +3,9 @@ import { withErrorHandling, requireJsonBody, readCappedRequestJson, NO_STORE } f
 import { rateLimit } from '@/lib/rate-limit';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { clipProblemLine, publicClip, validateClipDraft, MAX_CLIP_BODY_BYTES, CLIP_GUID_MAX, CLIP_ID_RE, type ClipDraft } from '@/lib/community/clip-rules';
-import { getEpisodeByGuid, getPodcastByGuid } from '@/lib/pi';
+import { getEpisodeByGuid, getItemPaymentFromRss, getPodcastByGuid } from '@/lib/pi';
+import { clipVideoFile } from '@/lib/util';
+import type { Episode, Podcast } from '@/lib/types';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
 import { authenticate, NOT_FOUND } from '@/lib/community/http';
@@ -79,6 +81,24 @@ export async function GET(req: Request) {
 }
 
 /**
+ * The file of a VIDEO clip (docs/feeds.md, "Video clips"). The request says only which one was on
+ * the screen; the address is the one that Podcast Index or the show's own feed gives. Podcast
+ * Index does not hold `<podcast:alternateEnclosure>`, so for that one the feed is read, at the
+ * address that Podcast Index lists. No such file, or a feed that does not answer: undefined, and
+ * the clip is saved as a sound clip, which the sheet then says.
+ */
+async function videoOf(d: ClipDraft, episode: Episode, podcast: Podcast | null) {
+  if (!d.video) return undefined;
+  let ep = episode;
+  if (d.video === 'alternate') {
+    const read = podcast?.url ? await getItemPaymentFromRss(podcast.url, d.itemGuid).catch(() => null) : null;
+    ep = { ...episode, alternateEnclosures: read?.read ? read.alternateEnclosures : undefined };
+  }
+  const video = clipVideoFile(ep, d.video);
+  return video && { file: d.video, url: video.source, type: video.type };
+}
+
+/**
  * The draft as Podcast Index lists its episode: the enclosure, titles, art and date come from
  * the index, never from the request (the Podcast Index ids too), and no transcript text is kept. A guest key costs nothing
  * to make, so a client-written snapshot would let anyone publish a page on this origin that
@@ -92,6 +112,7 @@ async function asIndexed(raw: unknown, d: ClipDraft): Promise<ClipDraft | 'unlis
     getPodcastByGuid(d.feedGuid),
   ]);
   if (!episode) return 'unlisted';
+  const video = await videoOf(d, episode, podcast);
   const v = validateClipDraft({
     ...(raw as object),
     enclosureUrl: episode.enclosureUrl,
@@ -104,6 +125,7 @@ async function asIndexed(raw: unknown, d: ClipDraft): Promise<ClipDraft | 'unlis
       showArt: podcast?.image ?? episode.feedImage,
       feedUrl: podcast?.url,
       pubDate: episode.datePublished,
+      video,
     },
   }, textHoldsSecret);
   return v.ok ? v.draft : 'bad';

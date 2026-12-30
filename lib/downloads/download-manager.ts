@@ -1688,6 +1688,8 @@ function recordBase(key: string, episode: Episode, podcast: Podcast | null): Rec
     // The container's title and art are withheld unless it really is the
     // parent — see `parentFeed`. `episode.*` first either way.
     feedTitle: episode.feedTitle ?? (containerIsParent ? podcast?.title : undefined),
+    // Same rule: a playlist's author is not its track's artist.
+    feedAuthor: containerIsParent ? podcast?.author || undefined : undefined,
     image: episode.image,
     feedImage: episode.feedImage
       ?? (containerIsParent ? podcast?.image ?? podcast?.artwork : undefined),

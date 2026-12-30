@@ -1,0 +1,695 @@
+// Streaming sats with an amount per minute AND one per track, both on: who gets how many sats,
+// in the real build (docs/streaming.md, "Two amounts").
+//
+// Usage:
+//   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
+//   APP_URL=http://127.0.0.1:4010 npm run e2e:streamboth
+//   ONLY=show,reload runs those sections; AUDIO_PORT=4015 moves the audio host;
+//   ONLY=maker needs a build with the clips on (NEXT_PUBLIC_CLIPS=on), so it runs only when asked
+//   SHOTS=<folder> also writes pictures of the two rows
+//
+// Chad, 2026-12-29: "Let's add a setting for per minute and per track here", and "Yes both and
+// not the selector". Then, the same day: "always pay the per-track amount once, when a track ends.
+// That goes for songs in shows, albums and playlists [...] If I skip a track before it ends, Per
+// track pays nothing for it. With both amounts on, a skipped song pays only the minutes I heard."
+// `check:stream` plays shows against the pure rule. This has the wiring: the song windows that
+// load late, a reload, the player's own end of an item, the disk, and the switches on the screen.
+//
+// NO MONEY: the wallet is a WebLN stand-in that writes each keysend down and pays nothing. Every
+// `/api/*` is answered here and the audio is silence from this machine.
+//
+// NO WAIT: the page has a clock that a skip moves, and the sound follows that clock (`SOUND`),
+// so eight minutes of a show take some seconds. At the end of a file the real element goes to its
+// real end, so the browser fires its own `ended` and the player moves on as it does for a person.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
+import { goSettings } from './settings-nav.mjs';
+
+const APP = localAppUrl('http://127.0.0.1:4010');
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const SHOTS = process.env.SHOTS ?? '';
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+
+// 1 sat a second and 300 a song. A song of 180 seconds costs 180 by the minute, so no wrong way
+// to count comes out at the right number.
+const RATE = 60;
+const TRACK = 300;
+
+// --- the audio host: 8 kHz silence ----------------------------------------------------------
+const SECONDS = 700;
+const SONG_SECONDS = 200;
+const silence = (seconds) => {
+  const b = Buffer.alloc(44 + 8000 * seconds, 128);
+  b.write('RIFF', 0); b.writeUInt32LE(b.length - 8, 4); b.write('WAVE', 8); b.write('fmt ', 12);
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24);
+  b.writeUInt32LE(8000, 28); b.writeUInt16LE(1, 32); b.writeUInt16LE(8, 34); b.write('data', 36); b.writeUInt32LE(8000 * seconds, 40);
+  return b;
+};
+const LONG = silence(SECONDS);
+const SHORT = silence(SONG_SECONDS);
+const BIT = silence(3);
+const host = createServer((req, res) => {
+  const WAV = req.url.startsWith('/song.wav') ? SHORT : req.url.startsWith('/bit.wav') ? BIT : LONG;
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'range', 'access-control-expose-headers': 'content-range, content-length, accept-ranges' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+  const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
+  const from = m ? Number(m[1]) : 0;
+  const to = m && m[2] ? Math.min(Number(m[2]), WAV.length - 1) : WAV.length - 1;
+  res.writeHead(m ? 206 : 200, { ...cors, 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-length': to - from + 1, ...(m ? { 'content-range': `bytes ${from}-${to}/${WAV.length}` } : {}) });
+  res.end(WAV.subarray(from, to + 1));
+});
+await new Promise((r) => host.listen(Number(process.env.AUDIO_PORT ?? 4015), '127.0.0.1', r));
+const HOST = `http://127.0.0.1:${host.address().port}`;
+
+/** Runs in the page: a sound that plays goes on with the page's clock, also in a skip. */
+const SOUND = `(() => {
+  const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+  const at = new Map(); // element -> { base, since }: since null = it stands still
+  const end = (el) => (Number.isFinite(el.duration) ? el.duration : Infinity);
+  const place = (el) => { const s = at.get(el); return !s ? real.get.call(el) : s.since === null ? s.base : Math.min(end(el), s.base + (performance.now() - s.since) / 1000); };
+  Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+    configurable: true, get() { return place(this); },
+    set(v) { const goes = at.get(this)?.since != null; real.set.call(this, v); at.set(this, { base: Number(v), since: goes ? performance.now() : null }); },
+  });
+  document.addEventListener('playing', (e) => { if (at.get(e.target)?.since == null) at.set(e.target, { base: place(e.target) < end(e.target) ? place(e.target) : real.get.call(e.target), since: performance.now() }); }, true);
+  document.addEventListener('pause', (e) => { at.set(e.target, { base: place(e.target), since: null }); }, true);
+  document.addEventListener('emptied', (e) => { at.delete(e.target); }, true);
+  // Play after the end: the browser goes back to the start by itself.
+  document.addEventListener('seeking', (e) => { if (at.get(e.target)?.base >= end(e.target) && real.get.call(e.target) < 1) at.delete(e.target); }, true);
+  setInterval(() => { for (const [el, s] of at) if (s.since !== null) {
+    if (place(el) < end(el)) { el.dispatchEvent(new Event('timeupdate')); continue; }
+    at.set(el, { base: end(el), since: null });
+    real.set.call(el, el.duration); // the browser ends it, with its own events
+  } }, 500);
+})();`;
+
+// --- the show, the album, and who each of them pays --------------------------------------------
+const node = (n) => `02${String(n).padStart(64, '0')}`;
+const names = new Map();
+const pays = (who, n) => { names.set(node(n), who); return { type: 'lightning', method: 'keysend', recipients: [{ name: who, type: 'node', address: node(n), split: 100 }] }; };
+const guid = (k) => `bada5500-0000-4000-8000-0000000001${String(k).padStart(2, '0')}`;
+const SHOW = { id: 900960, podcastGuid: 'bada5500-0000-4000-8000-000000000001', title: 'E2E Song Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/b1.xml', value: pays('Show', 90) };
+const ALBUM = { id: 900961, podcastGuid: 'bada5500-0000-4000-8000-000000000002', title: 'E2E Song Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/b2.xml', value: pays('Album', 80) };
+const window_ = (n, who, startTime, duration, remotePercentage, feedMedium) => ({
+  startTime, duration, remotePercentage, title: `${who} title`, feedTitle: `${who} feed`, feedMedium,
+  remoteItem: { feedGuid: `bada5500-0000-4000-8000-00000000020${n}`, itemGuid: guid(70 + n) }, value: pays(who, 30 + n),
+});
+/** One minute of talk, song A, half a minute of another podcast, song B, and talk to the end. */
+const WINDOWS = [
+  window_(1, 'Artist A', 60, 180, 90, 'music'),
+  window_(2, 'Promo', 240, 30, 100, 'podcast'),
+  window_(3, 'Artist B', 270, 180, 90, 'music'),
+];
+/** Its last song goes on to the end of the file. */
+const LAST = [window_(4, 'Artist C', 500, SECONDS - 500, 90, 'music')];
+/** Song A, then a minute of a song that names nobody to pay, then talk. */
+const GAP = [window_(1, 'Artist A', 60, 180, 90, 'music'), { ...window_(5, 'Nobody', 240, 60, 90, 'music'), value: undefined }];
+const listed = (windows) => windows.map(({ value: _, feedMedium: __, ...w }) => w);
+const item = (feed, k, title, extra = {}) => ({
+  id: 99600 + k, guid: guid(k), podcastGuid: feed.podcastGuid, feedId: feed.id, title, episode: k + 1, duration: SECONDS,
+  enclosureUrl: `${HOST}/long.wav?k=${k}`, enclosureType: 'audio/wav', value: feed.value, ...extra,
+});
+/** A track of a playlist is in a feed of its own, and that feed is paid. */
+const LIST = { id: 900962, podcastGuid: 'bada5500-0000-4000-8000-000000000003', title: 'E2E Song List', author: 'e2e', medium: 'musicL', url: 'https://feeds.example.invalid/b3.xml' };
+const TRACKS = [7, 8, 9].map((k) => ({
+  ...item({ id: 900970 + k, podcastGuid: `bada5500-0000-4000-8000-00000000030${k}`, value: pays(`Artist ${k}`, 40 + k) }, k, `Both track ${k}`),
+  duration: SONG_SECONDS, enclosureUrl: `${HOST}/song.wav?k=${k}`,
+}));
+const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: listed(WINDOWS) }), item(SHOW, 1, 'Both item 1'), item(SHOW, 2, 'Both item 2', { valueTimeSplits: listed(LAST) }), item(SHOW, 3, 'Both item 3', { valueTimeSplits: listed(GAP) })];
+/** An album of six files of three seconds. */
+const BITS = { id: 900964, podcastGuid: 'bada5500-0000-4000-8000-000000000004', title: 'E2E Bit Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/b4.xml', value: pays('Bits', 60) };
+const BIT_SONGS = [10, 11, 12, 13, 14, 15].map((k) => ({ ...item(BITS, k, `Both bit ${k}`), duration: 3, enclosureUrl: `${HOST}/bit.wav?k=${k}` }));
+const SONGS = [5, 6].map((k) => ({ ...item(ALBUM, k, `Both song ${k}`), duration: SONG_SECONDS, enclosureUrl: `${HOST}/song.wav?k=${k}` }));
+
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
+
+const chrome = await launchChrome({
+  name: 'streamboth', autoplay: true, clock: true,
+  args: ['--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
+});
+const pageErrors = [];
+const { page } = chrome;
+const { send, js, until, tap } = page;
+/** A second of the show at a time: the engine counts once a second, and the sound goes on with it. */
+const skip = (ms) => page.skip(ms, { slice: 1000, settle: 5 });
+const legs = [];
+let splitsLate = 0;
+page.on(async (m) => {
+  if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') { legs.push(JSON.parse(m.params.payload)); return; }
+  if (m.method === 'Runtime.exceptionThrown') { pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
+  if (m.method !== 'Fetch.requestPaused') return;
+  const { requestId, request } = m.params;
+  const u = new URL(request.url);
+  const json = (o, code = 200) => send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(o)).toString('base64') });
+  try {
+    const asked = [...u.searchParams.values()];
+    const ep = [...EPISODES, ...SONGS, ...BIT_SONGS, ...TRACKS].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+    const album = SONGS.includes(ep) || [ALBUM.podcastGuid, String(ALBUM.id)].some((id) => asked.includes(id));
+    const bits = BIT_SONGS.includes(ep) || [BITS.podcastGuid, String(BITS.id)].some((id) => asked.includes(id));
+    const list = asked.some((a) => [LIST.podcastGuid, String(LIST.id), LIST.url].includes(a));
+    const feed = album ? { podcast: ALBUM, episodes: SONGS } : bits ? { podcast: BITS, episodes: BIT_SONGS } : list ? { podcast: LIST, episodes: [] } : { podcast: SHOW, episodes: EPISODES };
+    if (u.pathname === '/api/value-splits' && splitsLate) await page.hold(splitsLate);
+    const answers = {
+      '/api/by-guid': { podcast: feed.podcast }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
+      '/api/value-splits': { splits: ep === EPISODES[0] ? WINDOWS : ep === EPISODES[2] ? LAST : ep === EPISODES[3] ? GAP : [] },
+      '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
+      '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [] },
+      '/api/btc-usd': { usd: 90_000 },
+      '/api/playlist': { podcast: LIST, episodes: TRACKS, total: TRACKS.length, offset: 0, nextOffset: null, notFound: 0, couldNotAsk: 0, sourceShow: null },
+    };
+    if (/^\/api\/(nostr|lightning)\//.test(u.pathname)) { await json({ error: 'e2e' }, 503); return; }
+    await json(answers[u.pathname] ?? {});
+  } catch { /* the page went away under a paused request */ }
+});
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+  ${SEEN_WHATS_NEW}
+  ${PICK_WEBLN}
+  ${SOUND}
+  // An iPhone with the page in the background, as far as the page can see it.
+  const ua = navigator.userAgent;
+  Object.defineProperty(Navigator.prototype, 'userAgent', { configurable: true, get() { return window.__iphone ? ${JSON.stringify(IPHONE_UA)} : ua; } });
+  Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get() { return window.__iphone ? 'hidden' : 'visible'; } });
+  window.webln = {
+    enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${node(1)}' }, methods: ['keysend', 'getBalance'] }),
+    getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
+    sendPayment: async () => { throw new Error('e2e: no invoice is paid here'); },
+    keysend: async (a) => { window.__leg(JSON.stringify({ to: a.destination, sats: Number(a.amount), b: JSON.parse(a.customRecords?.['7629169'] ?? 'null') }));
+      if (window.__hold) await new Promise((r) => { (window.__held ??= []).push(r); });
+      return { preimage: '00'.repeat(32) }; },
+  };
+})();` });
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
+await send('Page.enable'); await send('Runtime.enable'); await send('Runtime.addBinding', { name: '__leg' });
+const phone = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 3, mobile: true });
+await phone(375);
+
+// --- what the page says and does --------------------------------------------------------------
+const AU = `document.querySelector('${MINI_BAR} audio')`;
+const button = (re) => `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`;
+const at = () => js(`${AU}?.currentTime ?? -1`);
+const plays = () => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2; })()`, 15000, 50);
+const press = async () => { await tap(button('/^Play$/')); return plays(); };
+const pause = async () => { await tap(button('/^Pause$/')); await until(`${AU}?.paused === true`, 5000, 50); await skip(1500); await wait(200); };
+const tapRow = (title) => tap(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => [...x.querySelectorAll('*')].some((n) => n.textContent.trim() === '${title}'));
+  return li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; })()`);
+/** Listen on until the sound is at `sec`. */
+async function hearTo(sec) {
+  const left = sec - await at();
+  if (left > 0) await skip(left * 1000);
+  await wait(300); // a payment that this second started
+}
+/**
+ * Another item plays: what was owed for the one before goes out on the engine's next tick, so up
+ * to a second after the press (0.7 s on the laptop, which a wait of 0.5 s called "not paid").
+ * Wait for it, up to 5 s, then hear three more ticks: a second payment would come in those.
+ */
+async function leaveFor(title) {
+  const from = legs.length;
+  const pressed = Date.now();
+  await tapRow(title);
+  await plays();
+  while (legs.length === from && Date.now() - pressed < 5000) await wait(20);
+  const ms = legs.length > from ? Date.now() - pressed : null;
+  console.log(`         ${ms === null ? 'no payment in 5 s' : `paid ${ms} ms after the press`}`);
+  await skip(3000);
+  await wait(300);
+}
+/** Which item the element has: the number in its address. */
+const playingK = (k) => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2 && a.currentSrc.endsWith('?k=${k}'); })()`, 15000, 50);
+/** Until the wallet was asked, with a limit; then three more ticks, in which a second payment would come. */
+async function settled(from) {
+  for (const end = Date.now() + 5000; legs.length === from && Date.now() < end;) await wait(20);
+  await skip(3000);
+  await wait(300);
+}
+const goTo = (sec) => js(`(${AU}.currentTime = ${sec}, 1)`);
+const stored = () => js(`Object.fromEntries(Object.keys(localStorage).filter((k) => /^bmb:stream_(on|mode|rate|amount)/.test(k)).sort().map((k) => [k.slice(4), localStorage.getItem(k)]))`);
+/** Unsent sats, by who gets them. */
+const waiting = () => js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).map((k) => JSON.parse(localStorage.getItem(k)).buckets)`)
+  .then((all) => all.reduce((n, b) => n + Object.values(b).reduce((x, y) => x + y, 0), 0) / 1000);
+/** The wallet keeps each payment on its way, until it answers them all. */
+const walletWaits = () => js('(window.__hold = true, 1)');
+const walletAnswers = () => js('(window.__hold = false, (window.__held ?? []).splice(0).forEach((r) => r()), 1)');
+/** The line in the fullscreen player: what streams, and when it goes out. */
+async function meter(picture) {
+  const LINE = `[...document.querySelectorAll('[data-fullscreen-player] span')].find((e) => /^≋ streaming/.test(e.textContent))?.parentElement`;
+  await tap(button('/^Open fullscreen player/'));
+  await until(`!!${LINE}`, 8000, 50);
+  const text = await js(`${LINE}?.textContent ?? ''`);
+  if (SHOTS && picture) {
+    for (const [name, view] of [['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+      await send('Emulation.setDeviceMetricsOverride', view);
+      await wait(500);
+      await js(`${LINE}?.scrollIntoView({ block: 'center' })`);
+      await wait(200);
+      await shot(`${picture}-${name}`);
+    }
+    await phone(375);
+    await wait(300);
+  }
+  await tap(`document.querySelector('button[aria-label="Close fullscreen player"]')`);
+  await wait(400);
+  return text;
+}
+/** The mini bar's line: what streams now. */
+const says = () => js(`[...document.querySelectorAll('${MINI_BAR} [title^="Streaming "]')].map((e) => e.title)[0] ?? null`);
+const paid = (from = 0) => {
+  const by = {};
+  for (const l of legs.slice(from)) { const who = names.get(l.to) ?? l.to; by[who] = (by[who] ?? 0) + l.sats; }
+  return Object.fromEntries(Object.entries(by).sort());
+};
+async function fresh(seed, feed = SHOW) {
+  splitsLate = 0; legs.length = 0;
+  await send('Page.navigate', { url: `${APP}/llms.txt` });
+  await until('document.readyState === "complete"');
+  await js(`(() => { localStorage.clear(); sessionStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify({ 'bmb:rail_pref': 'webln', ...seed })})) localStorage.setItem(k, v); return 1; })()`);
+  await openFeed(feed);
+}
+async function openFeed(feed) {
+  await send('Page.navigate', { url: `${APP}/?podcast=${feed.podcastGuid}` });
+  await until(`location.pathname === '/' && document.body.textContent.includes('${feed === ALBUM ? 'Both song 5' : feed === BITS ? 'Both bit 10' : feed === LIST ? 'Both track 7' : 'Both item 0'}')`, 20000);
+  await wait(600);
+}
+/** The app opens again where the item stood, and the listener presses play. */
+async function reopen(late) {
+  splitsLate = late;
+  await send('Page.navigate', { url: `${APP}/` });
+  await until(`location.pathname === '/' && !!document.querySelector('${MINI_BAR}')`, 30000, 50);
+  await wait(800);
+}
+const both = (o = {}) => ({ 'bmb:stream_on': '1', 'bmb:stream_mode': 'both', 'bmb:stream_rate': String(RATE), 'bmb:stream_amount': String(TRACK), ...o });
+/** Minutes: a whole second at each end of a part can land on either side. */
+const about = (n, want, slack = 2) => Math.abs((n ?? 0) - want) <= slack;
+const shot = async (name) => {
+  if (!SHOTS) return;
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(join(SHOTS, `${name}.png`), Buffer.from((r.result ?? r).data, 'base64'));
+};
+
+/** The two rows, in Settings or in the window of one show. */
+const TOP = `([...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1) ?? document.querySelector('[data-settings-group="wallet"]'))`;
+const ROW = (unit) => `${TOP}?.querySelector('[data-stream-amount="${unit}"]')`;
+const SWITCH = (unit) => `${ROW(unit)}?.querySelector('[role="switch"]')`;
+const rows = () => js(`(() => { const one = (r) => r && { on: r.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true', sats: r.querySelector('input').value, usd: r.querySelector('[data-stream-usd]')?.textContent ?? null, locked: r.querySelector('input').disabled && r.querySelector('[role="switch"]').disabled };
+  return { minute: one(${ROW('rate')}), track: one(${ROW('track')}) }; })()`);
+const words = () => js(`${TOP}.textContent.replace(/\\s+/g, ' ')`);
+const flip = async (unit) => { await tap(SWITCH(unit)); await wait(150); };
+
+const SECTIONS = {
+  async show(t) {
+    await fresh(both());
+    await tapRow('Both item 0');
+    t.ok('the show plays', await plays());
+    await hearTo(30);
+    t.ok('in the talk the player says the amount per minute', /^Streaming 60 sats\/min ≈ USD 3\.2\/h/.test(await says() ?? ''), await says());
+    await hearTo(70);
+    t.ok('in a song it says the amount per track', /^Streaming 300 sats\/track ≈ USD 0\.3\/track .*to Artist A title/.test(await says() ?? ''), await says());
+    const line = await meter('meter-show');
+    t.ok('...what its end sends, and what a skip sends', /to Artist A title · (\d+ sats? accrued · )?300 sats when the track ends, or (9|1\d) if you skip it$/.test(line), line);
+    await hearTo(235);
+    t.equal('175 seconds into the song nothing is paid for it', paid()['Artist A'], undefined);
+    await hearTo(243);
+    t.equal('...and at its end the artist has 90 % of the fixed amount', paid()['Artist A'], 270);
+    await hearTo(480);
+    await pause();
+    t.equal('the last talk waits while it is paused', legs.filter((l) => names.get(l.to) === 'Show').length > 0, true);
+    await press();
+    await skip(1500); await wait(500);
+    const got = paid();
+    console.log(`         ${JSON.stringify(got)}`);
+    // By the minute alone each artist gets 162, and with both counted 432.
+    t.equal('each artist gets 90 % of the fixed amount, whatever the length of the song', [got['Artist A'], got['Artist B']], [270, 270]);
+    t.ok('30 seconds of another podcast cost 30 sats', about(got.Promo, 30), `${got.Promo}`);
+    t.ok('the show gets its 10 % of two songs, and 90 seconds of talk', about(got.Show, 60 + 90), `${got.Show}`);
+    t.ok('480 seconds cost 720 sats in all: two songs and two minutes', about(Object.values(got).reduce((a, b) => a + b, 0), 720, 4), JSON.stringify(got));
+    t.equal('each payment names its own receiver\'s song or the show', [...new Set(legs.map((l) => `${names.get(l.to)}: ${l.b?.action}`))].sort(), ['Artist A: stream', 'Artist B: stream', 'Promo: stream', 'Show: stream']);
+  },
+  async skipped(t) {
+    // Where the listener leaves song A, which ends at 240, and what he heard of it by then.
+    const cases = [
+      ['left after 20 seconds', 80, 455, 20],
+      ['left after 100 seconds', 160, 455, 100],
+      ['a drag to its last 3 seconds, which then play', 160, 237, 103],
+    ];
+    for (const mode of ['both', 'track']) for (const [what, until_, to, heard] of cases) {
+      await fresh(both({ 'bmb:stream_mode': mode }));
+      await tapRow('Both item 0');
+      await plays();
+      await wait(600); // the songs are read
+      await goTo(60);
+      await hearTo(until_);
+      await goTo(to);
+      await skip(6000); await wait(400);
+      const got = paid();
+      if (mode === 'both') t.ok(`both on, a song ${what}: its ${heard} seconds, and no fixed amount`, about(got['Artist A'], heard * 0.9, 3), JSON.stringify(got));
+      else t.equal(`per track alone, a song ${what}: nothing is paid and nothing waits`, [got, await waiting()], [{}, 0]);
+    }
+  },
+  /** A song that names nobody is asked for again for as long as the item plays: no answer comes. */
+  async nopayee(t) {
+    for (const mode of ['both', 'track']) {
+      const begins = async () => {
+        await fresh(both({ 'bmb:stream_mode': mode }));
+        await tapRow('Both item 3');
+        await plays();
+        await wait(600);
+        await goTo(60);
+      };
+      await begins();
+      await hearTo(235);
+      t.equal(`${mode}: before its end nothing is paid for song A`, paid()['Artist A'], undefined);
+      await hearTo(246);
+      t.equal(`${mode}: it is paid at its end, also when the next song names nobody`, paid()['Artist A'], 270);
+      await hearTo(306);
+      t.equal(`${mode}: ...and once`, paid()['Artist A'], 270);
+      await begins();
+      await hearTo(90);
+      await goTo(280);
+      await hearTo(306);
+      if (mode === 'both') t.ok('both: a drag into that song is a skip of song A: its 30 seconds', about(paid()['Artist A'], 27, 3), JSON.stringify(paid()));
+      else t.equal('track: a drag into that song is a skip of song A: nothing', [paid(), await waiting()], [{}, 0]);
+    }
+  },
+  /** A feed says how long its songs are, so it must not say how often the listener pays. */
+  async bits(t) {
+    await fresh(both({ 'bmb:stream_mode': 'track' }), BITS);
+    await tapRow('Both bit 10');
+    t.ok('an album of six files of 3 seconds plays', await playingK(10));
+    const OVER = `${AU}.paused && ${AU}.currentSrc.endsWith('?k=15')`;
+    for (let i = 0; i < 60 && !(await js(OVER)); i += 1) await skip(1000);
+    t.ok('...to its end', await js(OVER), await js(`${AU}.currentSrc`));
+    await settled(0);
+    t.equal('three of the six cost the fixed amount, and no more', [legs.length, paid()], [3, { Bits: 900 }]);
+  },
+  /** Chad, 2026-12-22: nothing is sent while the player is paused. Payments go one at a time. */
+  async line(t) {
+    const first = async () => { for (let i = 0; i < 100 && !legs.length; i += 1) await wait(50); };
+    await fresh(both({ 'bmb:stream_mode': 'track' }), LIST);
+    await tapRow('Both track 7');
+    await playingK(7);
+    await walletWaits();
+    await goTo(SONG_SECONDS - 14);
+    await skip(15000);
+    t.ok('track 7 ends, and track 8 plays', await playingK(8));
+    await first();
+    await goTo(SONG_SECONDS - 14);
+    await skip(15000);
+    t.ok('track 8 ends while the wallet still has the payment for track 7, and track 9 plays', await playingK(9));
+    t.equal('...so only that one is on its way', paid(), { 'Artist 7': 300 });
+    await pause();
+    await walletAnswers();
+    await skip(3000); await wait(500);
+    t.equal('the listener paused: the payment for track 8 is not sent', paid(), { 'Artist 7': 300 });
+    t.equal('...and its sats wait', await waiting(), 300);
+    const mark = legs.length;
+    await press();
+    await settled(mark);
+    t.equal('the next press sends it, once', [paid(mark), await waiting()], [{ 'Artist 8': 300 }, 0]);
+
+    // The last item stops by itself, and nobody may press play again.
+    await fresh(both({ 'bmb:stream_mode': 'track' }));
+    await tapRow('Both item 2');
+    await plays();
+    await wait(600);
+    await walletWaits();
+    await goTo(SECONDS - 14);
+    await skip(15000);
+    t.ok('the last song ends with its show, and nothing plays after it', await until(`${AU}?.paused === true`, 8000, 50));
+    await first();
+    t.equal('...one of its two payments is on its way', legs.length, 1);
+    await walletAnswers();
+    await skip(3000); await wait(500);
+    t.equal('...and the other one follows with no press', paid(), { 'Artist C': 270, Show: 30 });
+
+    // The same item plays again, as one track on repeat does: from there on a pause is the listener's.
+    await fresh(both({ 'bmb:stream_mode': 'track' }));
+    await tapRow('Both item 2');
+    await plays();
+    await wait(600);
+    await walletWaits();
+    await goTo(SECONDS - 14);
+    await skip(15000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await first();
+    await press();
+    await skip(3000);
+    t.ok('it ends again, and the listener plays 3 seconds from its start', await at() > 2 && await at() < 30, `${await at()}`);
+    await pause();
+    await walletAnswers();
+    await skip(3000); await wait(500);
+    const sent = legs.length;
+    t.equal('...then pauses: the payment in line is not sent', [sent, Object.values(paid())[0] + await waiting()], [1, 300]);
+    await press();
+    await settled(sent);
+    t.equal('...and the next press sends it, once', [paid(), await waiting()], [{ 'Artist C': 270, Show: 30 }, 0]);
+  },
+  async reload(t) {
+    for (const mode of ['both', 'track']) {
+      const begins = async () => {
+        await fresh(both({ 'bmb:stream_mode': mode }));
+        await tapRow('Both item 0');
+        await plays();
+        await wait(600);
+        await goTo(60);
+        await hearTo(100);
+        await reopen(3000);
+        t.ok(`${mode}: the app opens again in the song`, await press() && about(await at(), 100, 6), `${await at()}`);
+        t.equal(`${mode}: ...and that press pays nothing for it`, paid()['Artist A'], undefined);
+      };
+      await begins();
+      await hearTo(180);
+      await pause();
+      await press();
+      t.equal(`${mode}: a pause in the song pays nothing for it either`, paid()['Artist A'], undefined);
+      await hearTo(300);
+      t.equal(`${mode}: a reload in the middle of a song, with the songs read late: paid once, at its end`, paid()['Artist A'], 270);
+      await begins();
+      await hearTo(160);
+      await goTo(455);
+      await skip(3000); await wait(400);
+      if (mode === 'both') t.ok('both: skipped after the reload, it costs what was heard on both sides of it', about(paid()['Artist A'], 90, 7), JSON.stringify(paid()));
+      else t.equal('track: skipped after the reload, it costs nothing', [paid(), await waiting()], [{}, 0]);
+    }
+  },
+  async album(t) {
+    for (const mode of ['both', 'track']) {
+      await fresh(both({ 'bmb:stream_mode': mode }), ALBUM);
+      await tapRow('Both song 5');
+      t.ok(`${mode}: a song of an album plays`, await plays());
+      await hearTo(100);
+      const line = await meter(`meter-album-${mode}`);
+      const sum = new RegExp(` · 300 sats when the track ends${mode === 'both' ? ', or (9\\d|10\\d) if you skip it' : ''}$`);
+      const title = await says() ?? '';
+      t.ok('the player says what its end sends, and what a skip sends', /^Streaming 300 sats\/track/.test(title) && sum.test(title) && sum.test(line), `${title} | ${line}`);
+      if (SHOTS) await shot(`bar-album-${mode}`);
+      const chip = await js(`[...document.querySelectorAll('${MINI_BAR} [title^="Streaming "]')][0]?.textContent ?? ''`);
+      t.ok('...and the bar does not say 0 for a song that will cost 300', mode === 'both' ? /^≋ (9\d|10\d)$/.test(chip) : chip === '≋ 300/track', chip);
+      await hearTo(SONG_SECONDS - 4);
+      t.equal('4 seconds before its end nothing is paid', paid(), {});
+      await skip(5000);
+      t.ok('it ends, and the next one plays', await playingK(6));
+      await settled(0);
+      t.equal('it costs the fixed amount, once', paid(), { Album: 300 });
+
+      let mark = legs.length;
+      await hearTo(100);
+      await leaveFor('Both song 5');
+      if (mode === 'both') t.ok('the next one, skipped after 100 seconds, costs 100 sats', about(paid(mark).Album, 100, 3), JSON.stringify(paid(mark)));
+      else t.equal('the next one, skipped after 100 seconds, costs nothing, and nothing waits', [paid(mark), await waiting()], [{}, 0]);
+
+      await tapRow('Both song 6');
+      await playingK(6);
+      await wait(300);
+      mark = legs.length;
+      await goTo(0);
+      await hearTo(SONG_SECONDS - 2);
+      await skip(3000);
+      await until(`${AU}?.paused === true`, 8000, 50);
+      await settled(mark);
+      t.ok('the last song of the album: its end pays at once, with nothing after it', about(paid(mark).Album, 300, 3), JSON.stringify(paid(mark)));
+      t.equal('...and nothing waits', Math.floor(await waiting()), 0);
+    }
+  },
+  async playlist(t) {
+    await fresh(both({ 'bmb:stream_mode': 'track' }), LIST);
+    await tapRow('Both track 7');
+    t.ok('a track of a playlist plays', await playingK(7));
+    await skip((SONG_SECONDS + 1) * 1000);
+    t.ok('it ends, and the next one plays', await playingK(8));
+    await settled(0);
+    t.equal('its own artist has the fixed amount', paid(), { 'Artist 7': 300 });
+    // The app moves on a second BEFORE the end here, so there is no `ended` (docs/ui.md, #647).
+    await js(`(window.__iphone = true, document.dispatchEvent(new Event('visibilitychange')), 1)`);
+    const mark = legs.length;
+    await skip((SONG_SECONDS + 1) * 1000);
+    t.ok('an iPhone with the app in the background moves on to track 9', await playingK(9));
+    await settled(mark);
+    t.equal('...and the track before it is paid like one that ended', paid(mark), { 'Artist 8': 300 });
+    t.ok('...by the early move', await js(`JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').some((l) => /advance via=tracks early=1/.test(l))`));
+  },
+  /** The clip maker holds an episode for a clip, and nothing plays after its end (`makerHolds`). */
+  async maker(t) {
+    const [, TALK, ENDS] = EPISODES;
+    const mark = { id: 'e2e-1', at: 1_798_000_000_000, t: 600, feedGuid: SHOW.podcastGuid, itemGuid: ENDS.guid, feedId: SHOW.id, itemId: ENDS.id, enclosureUrl: ENDS.enclosureUrl, durationSec: SECONDS, episodeTitle: ENDS.title, showTitle: SHOW.title };
+    const SHEET = `document.querySelector('[data-clip-sheet]')`;
+    /** Who got what for one episode. */
+    const of = (ep, from = 0) => {
+      const by = {};
+      for (const l of legs.slice(from)) if (l.b?.episode === ep.title) by[names.get(l.to)] = (by[names.get(l.to)] ?? 0) + l.sats;
+      return Object.fromEntries(Object.entries(by).sort());
+    };
+    for (const mode of ['both', 'track']) {
+      await fresh(both({ 'bmb:stream_mode': mode, 'bmb:clip_bookmarks': JSON.stringify({ marks: [mark], gone: [] }) }));
+      await tapRow(TALK.title);
+      t.ok(`${mode}: an episode of talk plays`, await playingK(1));
+      await hearTo(50);
+      await pause();
+      await send('Page.navigate', { url: `${APP}/podcasts/clips` });
+      const MAKE = `document.querySelector('[data-clip-bookmark-make]')`;
+      t.ok('the bookmark of another episode is in My clips', await until(`!!${MAKE} && !!${AU}`, 20000));
+      await tap(MAKE);
+      if (!t.ok('the clip maker opens for it', await until(`!!${SHEET}`, 15000), await js(`document.querySelector('[data-clip-bookmark-problem]')?.textContent ?? ''`))) return;
+      await wait(600);
+      await tap(`document.querySelector('[data-clip-toggle]')`);
+      t.ok('...and plays from a minute before the bookmark, in the last song', await playingK(2) && about(await at(), 540, 4), `${await at()}`);
+      await hearTo(SECONDS - 4);
+      t.equal('4 seconds before its end nothing is paid for it', of(ENDS), {});
+      const from = legs.length;
+      await skip(5000);
+      t.ok('it ends there: the maker stays open, and nothing plays after it', await until(`${AU}?.paused === true`, 8000, 50) && await js(`!!${SHEET} && ${AU}.currentSrc.endsWith('?k=2')`));
+      await settled(from);
+      t.equal('...and its song is paid the amount per track, once', of(ENDS), { 'Artist C': 270, Show: 30 });
+      if (mode === 'both') t.ok('the talk that the maker took out of the player costs its 50 seconds', about(of(TALK).Show, 50, 3), JSON.stringify(of(TALK)));
+      else t.equal('the talk that the maker took out of the player costs nothing', of(TALK), {});
+      const closed = legs.length;
+      await tap(`document.querySelector('[data-clip-cancel]')`);
+      t.ok('the maker closes, and the talk is back, paused', await until(`!${SHEET} && ${AU}?.paused === true && ${AU}.currentSrc.endsWith('?k=1')`, 10000), await js(`${AU}?.currentSrc`));
+      await skip(3000); await wait(300);
+      t.equal('...which pays nothing, and nothing waits', [paid(closed), Math.floor(await waiting())], [{}, 0]);
+      await press();
+      t.ok('it goes on from its place', await playingK(1) && about(await at(), 50, 5), `${await at()}`);
+      await hearTo(80);
+      await pause();
+      await press();
+      await skip(3000); await wait(300);
+      if (mode === 'both') t.ok('...and costs its next 30 seconds, and the song nothing more', about(of(TALK, closed).Show, 30, 5) && !of(ENDS, closed)['Artist C'], JSON.stringify([of(TALK, closed), of(ENDS, closed)]));
+      else t.equal('...and costs nothing, as the song does', paid(closed), {});
+    }
+  },
+  async switches(t) {
+    await fresh({});
+    t.ok('Settings, Wallet and payments', await goSettings(js, 'wallet'));
+    // The price comes after the rows.
+    await until(`!!${ROW('track')}?.querySelector('[data-stream-usd]')`, 8000);
+    t.equal('a new device: per minute at 10 is on, per track at 100 is off', await rows(), {
+      minute: { on: true, sats: '10', usd: '≈ USD 0.5/h', locked: false }, track: { on: false, sats: '100', usd: '≈ USD 0.09/track', locked: false },
+    });
+    t.equal('there is no menu for the unit', await js(`${TOP}.querySelectorAll('select[aria-label="Streaming unit"]').length`), 0);
+    await tap(`${TOP}.querySelector('[data-menu-row="streaming"]')`);
+    await flip('track');
+    t.equal('per track goes on, and per minute stays on', [(await rows()).minute.on, (await rows()).track.on, (await stored()).stream_mode], [true, true, 'both']);
+    t.ok('the line says what a song costs, and all else', /A song that the app can tell is music pays 100 sats once, when it ends\. One that you skip pays only the minutes that you heard\. All else pays 10 sats\/min, ~600 sats\/hour/.test(await words()), await words());
+    await shot('settings-both-375');
+    await js(`${ROW('track')}.querySelector('input').focus()`);
+    await js(`${ROW('track')}.querySelector('input').select()`);
+    await send('Input.insertText', { text: '250' });
+    await wait(150);
+    t.ok('while it is typed, the line and the cost say the new number', /is music pays 250 sats/.test(await words()) && (await rows()).track.usd === '≈ USD 0.2/track', JSON.stringify(await rows()));
+    await flip('rate');
+    t.equal('per minute goes off by a tap that leaves the field no blur: the typed number is stored, and both stay', await stored(), { stream_amount: '250', stream_mode: 'track', stream_on: '1', stream_rate: '10' });
+    t.ok('...and the line says when it pays, and what pays nothing', /Sends 250 sats when a track ends, whatever its length: each song in a show, an album or a playlist.* A track that you skip pays nothing\. With this alone, an ordinary podcast streams nothing\./.test(await words()), await words());
+    await shot('settings-track-375');
+    await flip('track');
+    t.equal('both off', (await stored()).stream_mode, 'none');
+    t.ok('...and the line says that nothing streams', /Both amounts are off, so nothing streams\./.test(await words()), await words());
+    await shot('settings-none-375');
+    await js(`${SWITCH('rate')}.focus()`);
+    for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, ...(type === 'keyDown' ? { text: ' ' } : {}) });
+    await wait(200);
+    t.equal('Space turns a row on', (await stored()).stream_mode, 'rate');
+    t.equal('each switch has the name of its row', await js(`[${SWITCH('rate')}, ${SWITCH('track')}].map((b) => document.getElementById(b.getAttribute('aria-labelledby'))?.textContent)`), ['Per minute', 'Per track']);
+    for (const width of [375, 320]) {
+      await phone(width);
+      await wait(250);
+      t.equal(`${width} px: no sideways scroll, and each control is 44 px high`, await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        [...document.querySelectorAll('[data-stream-amount] input, [data-stream-amount] button')].filter((e) => { const r = e.getBoundingClientRect(); return r.height < 44 || r.width < 44 || r.right > document.documentElement.clientWidth; }).length]`), [0, 0]);
+    }
+    await phone(375);
+    t.ok('a reload keeps the choice', await js('location.reload(), 1') && await until(`!!${ROW('rate')}`, 15000) && (await rows()).minute.on === true && (await rows()).track.on === false, JSON.stringify(await rows()));
+  },
+  async before(t) {
+    const cases = [
+      ['an amount per minute', { 'bmb:stream_on': '1', 'bmb:stream_rate': '50' }, [true, '50', false, '100']],
+      ['an amount per track', { 'bmb:stream_on': '1', 'bmb:stream_rate': '50', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '250' }, [false, '50', true, '250']],
+    ];
+    for (const [what, seed, want] of cases) {
+      await fresh(seed);
+      const was = await stored();
+      await goSettings(js, 'wallet');
+      await until(`!!${ROW('track')}`, 8000);
+      const r = await rows();
+      t.equal(`a device from before with ${what}: the same one is on, at its number`, [r.minute.on, r.minute.sats, r.track.on, r.track.sats], want);
+      t.equal('...and nothing was written', await stored(), was);
+    }
+    await fresh({ 'bmb:stream_on': '1', 'bmb:stream_rate': String(RATE) });
+    await tapRow('Both item 0');
+    await plays();
+    await wait(600);
+    await goTo(60);
+    await hearTo(160);
+    await goTo(455);
+    await skip(3000); await wait(400);
+    t.ok('per minute alone, 100 seconds of a song still cost 100 sats', about(paid()['Artist A'], 90), JSON.stringify(paid()));
+  },
+  async oneshow(t) {
+    const KEY = SHOW.podcastGuid;
+    await fresh(both());
+    const open = async () => {
+      await tap(`document.querySelector('button[aria-label="More for this show"]')`);
+      const TILE = `[...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((b) => /STREAM/.test(b.textContent))`;
+      await until(`!!${TILE}`, 8000);
+      await tap(TILE);
+      await until(`!!${ROW('track')}`, 8000);
+    };
+    await open();
+    t.equal('a show that follows the default shows its two rows, read-only', await rows(), {
+      minute: { on: true, sats: '60', usd: '≈ USD 3.2/h', locked: true }, track: { on: true, sats: '300', usd: '≈ USD 0.3/track', locked: true },
+    });
+    t.ok('...and says so', /Follows your default\. A song that the app can tell is music pays 300 sats once/.test(await words()), await words());
+    await shot('dialog-following-375');
+    await tap(`${TOP}.querySelector('[role="switch"][aria-label="Streaming payments"]')`); // on by the default -> off for this show
+    await tap(`${TOP}.querySelector('[role="switch"][aria-label="Streaming payments"]')`);
+    await wait(150);
+    await flip('track');
+    t.equal('its own choice stands beside the default', [(await stored())[`stream_mode:${KEY}`], (await stored()).stream_mode], ['rate', 'both']);
+    await flip('rate');
+    t.ok('both off: nothing streams on this show', /Both amounts are off, so nothing streams on this show\./.test(await words()), await words());
+    await shot('dialog-none-375');
+    t.equal('no sideways scroll', await js('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
+    await js(`${TOP}.querySelector('button[aria-label="Close"]').click()`);
+    await wait(400);
+    await tapRow('Both item 0');
+    await plays();
+    await hearTo(120);
+    t.equal('...and nothing does: no payment, nothing waits, no line in the player', [paid(), await waiting(), await says()], [{}, 0, null]);
+  },
+};
+
+const t = checker();
+for (const name of ONLY) if (!Object.hasOwn(SECTIONS, name)) t.fail(`no section "${name}"`);
+for (const [name, run] of Object.entries(SECTIONS)) {
+  if (ONLY.length ? !ONLY.includes(name) : name === 'maker') continue;
+  console.log(`\n${name}`);
+  const from = Date.now();
+  try { await run(t); } catch (e) { t.fail('the section ran to its end', e.stack); }
+  console.log(`  (${Math.round((Date.now() - from) / 1000)} s)`);
+}
+t.equal('no exception in the page', pageErrors, []);
+console.log(t.fails ? `\n${t.fails} of ${t.count} stream-both checks FAILED.` : `\nAll ${t.count} stream-both checks passed.`);
+host.closeAllConnections();
+host.close();
+await exit(t.fails ? 1 : 0);

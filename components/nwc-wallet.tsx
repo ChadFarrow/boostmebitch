@@ -253,7 +253,7 @@ interface Props {
    */
   part?: 'main' | 'settings' | 'none';
   /**
-   * The Wallet settings row's value, sent up from the card because only the card
+   * The Backup and disconnect row's value, sent up from the card because only the card
    * holds the backup read (and `wallet-modal.tsx` may not import this file
    * statically, see `lib/v4v/nwc-state.ts`). `✓` only when `<BackupStatus>`
    * itself says the backup is this connection; a mark when it warns, or when a
@@ -274,9 +274,9 @@ function BackupToggle({ checked, disabled, canBackup, canRemove, signedIn, signe
    *  signer, not NIP-44. See `canRemoveBackup` in <NwcWallet>. */
   canRemove: boolean;
   signedIn: boolean;
-  /** Signed in with a remote signer whose adapter has not installed yet — a
-   *  signer that is still reconnecting, NOT one without NIP-44. */
-  signerPending: boolean;
+  /** This session's own signer is not there yet — a remote one that is still
+   *  reconnecting, or a key that this device did not open. NOT one without NIP-44. */
+  signerPending: 'bunker' | 'local' | null;
   /** Amber is the active signer, so this costs two approvals — see below. */
   amber: boolean;
   onToggle: (next: boolean) => void;
@@ -308,7 +308,7 @@ function BackupToggle({ checked, disabled, canBackup, canRemove, signedIn, signe
             {!signedIn
               ? 'Sign in with Nostr to enable.'
               : signerPending
-                ? 'Waiting for your signer to connect.'
+                ? signerPending === 'local' ? 'This device did not open your key yet.' : 'Waiting for your signer to connect.'
                 : 'Your signer doesn’t support NIP-44 encryption.'}
             {checked && canRemove && ' You can still turn it off.'}
           </span>
@@ -402,7 +402,8 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
   // NIP-46 signer installs its adapter AFTER page load, and a card that opened
   // first used to say the signer had no NIP-44 for as long as it stayed open.
   const canBackup = !!identity && getNip44() !== null;
-  const signerPending = !!identity && !canBackup && storage.signer.get() === 'bunker';
+  const signerKind = storage.signer.get();
+  const signerPending = !!identity && !canBackup && (signerKind === 'bunker' || signerKind === 'local') ? signerKind : null;
   // Removing the backup is a SIGNATURE, not an encryption: `deleteEncryptedNwc`
   // publishes an empty tombstone. Gating it on `canBackup` (NIP-44) meant a
   // checked box could not be unticked, and Disconnect SKIPPED the tombstone,
@@ -552,7 +553,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
     return () => { cancelled = true; };
   }, [cardOpen, identity]);
 
-  // The Wallet settings row's value (see `onSettingsValue`). Derived from the
+  // The Backup and disconnect row's value (see `onSettingsValue`). Derived from the
   // same `backupStatus` the settings screen prints, so the row cannot say ✓
   // over a warning. Silent until the head read answers.
   const flagOn = mode === 'card' && !!identity && storage.nwcBackup.get(identity.npub);
@@ -879,7 +880,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
           )}
           {canMakeInvoice && <ReceivePanel />}
         </div>
-        {/* Wallet settings: the connection, the backup, Disconnect. */}
+        {/* Backup and disconnect: the connection, the backup, Disconnect. */}
         <div hidden={part !== 'settings'} className="space-y-2" data-card-part="settings">
           {/* `break-all`, because this is the wallet's 64-hex pubkey and has no
               space to wrap at. Without it the line is ~600px of monospace on a
@@ -966,7 +967,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
             {canRemoveBackup
               ? ' Remove it, or a later restore could bring this connection back.'
               : signerPending
-                ? ' Remove it once your signer connects.'
+                ? signerPending === 'local' ? ' Remove it once this device opens your key.' : ' Remove it once your signer connects.'
                 : ' Sign in again to remove it.'}
           </div>
           {canRemoveBackup && (
