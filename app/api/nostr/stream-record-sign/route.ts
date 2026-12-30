@@ -45,7 +45,8 @@ const PLACES: PublicPlaces = {
 
 export async function POST(req: Request) {
   if (!IS_ALPHA) return NextResponse.json({ error: 'not found' }, { status: 404 });
-  const limited = rateLimit(req, 'stream-record-sign', 20);
+  // 60 for all callers together: a relay that gets a flood under the site's key can refuse that key.
+  const limited = rateLimit(req, 'stream-record-sign', 20, 60);
   if (limited) return limited;
   const notJson = requireJsonBody(req);
   if (notJson) return notJson;

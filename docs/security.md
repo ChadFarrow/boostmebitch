@@ -142,8 +142,9 @@ old alpha deployment that is still reachable has the open route too: delete it. 
   private feed is never named, also not by a listener's own mistake.
 - **Its shape has no reader in a timeline**: kind 3369, no `p`, no `t`, empty content. It notifies
   nobody and looks like no boost.
-- 20 requests a minute for each address, 8 KB, at most 100,000 sats, not older than 7 days, not in
-  the future. A few questions to Podcast Index for one signature: one for each feed and item it names.
+- 20 requests a minute for each address and 60 for all of them on one server instance (a relay that
+  gets a flood under the site's key can refuse that key, and the boost notes of `www` have the same
+  one), 8 KB, at most 100,000 sats, not older than 7 days, not more than 5 minutes in the future. A few questions to Podcast Index for one signature: one for each feed and item it names.
 - No CORS: only this site's own pages can read the answer.
 
 `e2e:recordsigner` drives the real route with a stand-in for Podcast Index; `check:quietrecord` pins

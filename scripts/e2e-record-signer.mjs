@@ -77,10 +77,12 @@ async function serve(port, key) {
 }
 const [APP, NO_KEY] = await Promise.all([serve(PORT, Buffer.from(SITE).toString('hex')), ALPHA && serve(PORT + 1, '')]);
 
+let answered = 0; // each call that the limit let through
 let ip = 1; // a new address for each call, so the rate limit is not what answers
 async function sign(body, { app = APP, from = `10.7.0.${ip++}`, type = 'application/json' } = {}) {
   const r = await fetch(`${app}/api/nostr/stream-record-sign`, { method: 'POST', headers: { 'x-real-ip': from, 'content-type': type }, body: typeof body === 'string' ? body : JSON.stringify(body) });
   const text = await r.text();
+  if (app === APP && r.status !== 429) answered += 1;
   let event; try { event = JSON.parse(text).event; } catch { /* no JSON */ }
   return { status: r.status, text, event, cache: r.headers.get('cache-control') ?? '', cors: r.headers.get('access-control-allow-origin') };
 }
@@ -131,6 +133,8 @@ if (!ALPHA) {
   await refused('a server with no key of the site', song, 503, { app: NO_KEY });
   const many = await Promise.all(Array.from({ length: 24 }, () => sign({ ...song, msat: 0 }, { from: '10.7.1.1' })));
   t.equal('one address: 20 a minute, then 429', [many.filter((x) => x.status === 400).length, many.filter((x) => x.status === 429).length], [20, 4]);
+  await Promise.all(Array.from({ length: 60 }, () => sign({ ...song, msat: 0 })));
+  t.equal('all addresses together: 60 a minute, so a flood under the site\'s key ends there', answered, 60);
   t.equal('our server asked Podcast Index and nobody else', [...new Set(readFileSync(CALLS, 'utf8').trim().split('\n').map((l) => l.split(' ')[0]))], ['api.podcastindex.org']);
 }
 console.log(t.fails ? `\n${t.fails} of ${t.count} record-signer checks FAILED.` : `\nAll ${t.count} record-signer checks passed.`);

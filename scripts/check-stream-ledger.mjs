@@ -2063,7 +2063,7 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // A bot that posts automatic boosts reads `nostr`, so the word is left out for no payment whose
   // record says less than the payment. Behaviour: `e2e:streamrecord`, sections `off` and `private`.
   check('…and a payment says "do not post" unless its record has the same name, and a place that cannot be private',
-    /return !!place\?\.show && !place\.ask && !place\.episode\?\.ask && \(record\?\.self \|\| as === 'anonymous'\);/.test(engine), true);
+    /const record = quietEnd\(\) \? null : recordFor\(c, run, as\);\s*const place = record\?\.place;\s*return !!place\?\.show && !place\.ask && !place\.episode\?\.ask && \(record\?\.self \|\| as === 'anonymous'\);/.test(engine), true);
   // Which seconds a record may name: the choice before and after each, and the switch.
   check('…nor does time that was not heard under the name: the clock of `markHeard` starts again',
     /const by = recordBy\(\);\s*if \(by !== heardBy\) \{ heardBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);

@@ -204,9 +204,10 @@ async function signBySite(id: string, record: WaitingRecord, relays: string[]): 
       body: JSON.stringify(siteRecordAsk(id, record)), signal: AbortSignal.timeout(SITE_MS),
     });
   } catch { return false; }
-  // It could not sign now. The next one can be of another feed, but a limit is for all of them.
+  // It could not sign now (408: Podcast Index was too slow). The next one can be of another feed,
+  // but a limit is for all of them.
   if (res.status === 429) return false;
-  if (res.status >= 500) return true;
+  if (res.status === 408 || res.status >= 500) return true;
   const event = res.ok ? ((await readCappedJson(res).catch(() => null)) as { event?: SignedRecord } | null)?.event : undefined;
   if (res.ok && !event) return true;
   // Another tab may have sent it, or the choice changed since: then it is dropped.

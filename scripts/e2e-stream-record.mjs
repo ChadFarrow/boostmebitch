@@ -640,12 +640,14 @@ const SECTIONS = {
     await hearAndPay();
     t.ok('...so the next payment has its record', records().length > 0, `${asks()} asked`);
 
-    await begin(signedIn(ME), SHOW, 'Record item 1');
+    await begin(signedIn(ME, { 'bmb:share_nostr': '0' }), SHOW, 'Record item 1');
     signerSays = 'silent';
     await hearAndPay();
     t.equal('a signer that says nothing was asked once', asks(), 1);
     await skip(66_000); await rest();
+    const held = legs.length;
     await hearAndPay();
+    t.equal('...with boosts on None, a payment says "do not post this" again: no record stands beside it', [legs.length > held, legs.slice(held).every((l) => l.b.nostr === false)], [true, true]);
     t.equal('...and is not asked again in this session: later records wait', [asks(), records().length, (await waits()).length > 0], [1, 0, true]);
     await openRow();
     t.ok('...and the row says it, with how many wait', /did not answer.*[1-9] records? not sent yet/.test(await rowText()), await rowText());

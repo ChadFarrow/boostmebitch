@@ -68,7 +68,7 @@ that one person plays can point to them.
   is left out, and the sats are the show's. With `ask` (below) there is no record.
 - It goes to the app's relays only (`DEFAULT_RELAYS`). Any list of the listener's would point to them.
 - No signer is asked, so it goes out of a hidden tab too, and signed out as well (as a boost).
-- `429` or no answer: it waits. A `5xx`: it waits, and the next one is tried. Any other no: dropped.
+- `429` or no answer: it waits. A `408` or a `5xx`: it waits, and the next one is tried. Any other no: dropped.
   So a show whose `podcast:guid` is no UUID gets no Anonymous record, and a device whose clock is more
   than 5 minutes fast gets none.
 

@@ -56,7 +56,7 @@ import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { resolvePublishRelays } from '@/lib/nostr/relays';
-import { BY_SITE, keepQuietRecord, recordBy, startQuietRecords } from '@/lib/nostr/quiet-record-run';
+import { BY_SITE, keepQuietRecord, quietEnd, recordBy, startQuietRecords } from '@/lib/nostr/quiet-record-run';
 import { queueSummaryUpdate } from '@/lib/nostr/value-playback';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { sendBoost, pickRail, paidAny } from './boost';
@@ -1110,7 +1110,8 @@ function streamingIsAnonymous(): boolean {
  *  - `!streamingIsAnonymous()`: "Anonymous" or "None", in the streaming section. A record is
  *    signed, so the signature is the name that such a payment does not carry.
  *
- * `receiptsWithheld` and `<StreamRecordRow>` mirror this.
+ * This is the test of the PARKED switch, and `receiptsWithheld` mirrors it. "When I stream sats"
+ * (alpha) is a choice of its own: `recordAs`, lib/nostr/quiet-record-run.ts.
  */
 function streamingMayPublish(): boolean {
   return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site' && !streamingIsAnonymous();
@@ -1415,11 +1416,12 @@ function recordFor(c: StreamContext, run: SettleRun, as: StreamName) {
 /**
  * Does the record make public ALL that the payment says? The payment names the show, and the person
  * when it carries the name. So a site's record beside a payment with a name does not, and nor does
- * one that leaves out, or may leave out (`ask`), a feed that can be private.
+ * one that leaves out, or may leave out (`ask`), a feed that can be private. And while the signer or
+ * the relays hold the records back (`quietEnd`), there is none to stand beside it.
  */
 function recordSaysAll(c: StreamContext, run: SettleRun, as: StreamName): boolean {
   try {
-    const record = recordFor(c, run, as);
+    const record = quietEnd() ? null : recordFor(c, run, as);
     const place = record?.place;
     return !!place?.show && !place.ask && !place.episode?.ask && (record?.self || as === 'anonymous');
   } catch {
