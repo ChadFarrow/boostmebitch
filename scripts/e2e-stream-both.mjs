@@ -422,6 +422,27 @@ const SECTIONS = {
     await walletAnswers();
     await skip(3000); await wait(500);
     t.equal('...and the other one follows with no press', paid(), { 'Artist C': 270, Show: 30 });
+
+    // The same item plays again, as one track on repeat does: from there on a pause is the listener's.
+    await fresh(both({ 'bmb:stream_mode': 'track' }));
+    await tapRow('Both item 2');
+    await plays();
+    await wait(600);
+    await walletWaits();
+    await goTo(SECONDS - 14);
+    await skip(15000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await first();
+    t.ok('it ends again, and the listener plays it from its start', await press() && await at() < 30, `${await at()}`);
+    await skip(3000);
+    await pause();
+    await walletAnswers();
+    await skip(3000); await wait(500);
+    const sent = legs.length;
+    t.equal('...then pauses: the payment in line is not sent', [sent, Object.values(paid())[0] + await waiting()], [1, 300]);
+    await press();
+    await settled(sent);
+    t.equal('...and the next press sends it, once', [paid(), await waiting()], [{ 'Artist C': 270, Show: 30 }, 0]);
   },
   async reload(t) {
     for (const mode of ['both', 'track']) {

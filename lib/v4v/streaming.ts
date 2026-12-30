@@ -533,6 +533,8 @@ let ledger: StreamLedger | null = null;
 let lastPersistMs = 0;
 /** The listening that pays for fixed amounts, over all items: `STREAM_PLAY_BANK_MS`. */
 let playBankMs: number | undefined;
+/** Counts the ticks in which something was heard: `SettleRun.atEnd`. */
+let heardTicks = 0;
 
 /** This page load, in the records that it writes. */
 const TAB = randomId();
@@ -1290,9 +1292,9 @@ interface SettleRun {
   windowStartMs: number;
   /** When the listener last heard the item: a balance that comes back keeps its age. */
   heardMs: number;
-  /** The item played to its end (`settlePlayedOut`): while it is still the one in the player,
-   *  the player is paused by itself, and not by the listener. */
-  atEnd: boolean;
+  /** The item played to its end (`settlePlayedOut`), when so many ticks were heard. While nothing
+   *  was heard since, the player is paused by itself, and not by the listener. */
+  atEnd: number | null;
 }
 
 /**
@@ -1503,8 +1505,9 @@ async function runSettle(c: StreamContext, run: SettleRun) {
   const { bucket, sats, atPositionSec, windowStartMs } = run;
   // The listener paused while it stood in line. A payment that is on its way is not stopped;
   // this one is not on its way yet, so it waits for the next press. The last item stops by
-  // itself at its end: nobody paused there. When the list moved on, a pause is the listener's.
-  if (!useApp.getState().isPlaying && !(run.atEnd && c.key === playerKey())) {
+  // itself at its end: nobody paused there. When something played since, the next item or this
+  // one again, a pause is the listener's.
+  if (!useApp.getState().isPlaying && !(run.atEnd === heardTicks && c.key === playerKey())) {
     refund(c, run, false);
     return;
   }
@@ -1633,7 +1636,7 @@ function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean, atEnd = 
     batchSentSats = 0;
   });
   for (const { bucket, sats, anonMsat, noneMsat } of runs) {
-    const run = { bucket, sats, anonMsat, noneMsat, atPositionSec, windowStartMs, heardMs, atEnd, saved: !!c.savedMsat?.[bucket] };
+    const run = { bucket, sats, anonMsat, noneMsat, atPositionSec, windowStartMs, heardMs, atEnd: atEnd ? heardTicks : null, saved: !!c.savedMsat?.[bucket] };
     if (run.saved) c.savedMsat = { ...c.savedMsat, [bucket]: 0 };
     pendingSettles++;
     chain = chain
@@ -1807,6 +1810,7 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
   // Per minute alone, a long tick goes to the target at its end, as it always has.
   const edges = !live && modeParts(c.mode).perTrack ? [...c.splits.values()].flatMap((w) => [w.startTime, w.startTime + w.duration]) : [];
   let save = false;
+  const before = ledger?.billedMs ?? 0;
   for (const at of ledger ? tickSteps(ledger, now, positionSec, edges) : []) {
     const allocation = allocationAt(c, at.positionSec);
     c.song = playsSong(c, allocationTrackBucket(allocation));
@@ -1827,6 +1831,7 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
     playBankMs = ledger.playBankMs;
     save ||= counted.save;
   }
+  if ((ledger?.billedMs ?? 0) > before) heardTicks += 1;
   // A fixed amount is money, and so is the mark that hides it: don't wait for the 10 s
   // cadence, or a reload inside that gap loses it, or sends it with the name.
   if (save && ledger) persist(c, ledger);
