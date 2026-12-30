@@ -391,6 +391,13 @@ const SECTIONS = {
     await begin(signedIn(ME, { [CHOICE_KEY(ME)]: 'none', 'bmb:share_nostr': '0' }), SHOW, 'Record item 1');
     await hearAndPay();
     t.equal('None, and boosts on None too: no record, and the payment says "do not post this"', [records().length, legs.length > 0, legs.every((l) => l.b.nostr === false)], [0, true, true]);
+    // The site's record has no name, but this payment has it: a bot must not post that.
+    await begin(signedIn(ME, { [CHOICE_KEY(ME)]: 'site', 'bmb:share_nostr': '0' }), SHOW, 'Record item 1');
+    await hearAndPay();
+    t.equal('Anonymous, a payment with the name, and boosts on None: a record, and the payment still says "do not post this"', [records().length > 0, legs.every((l) => l.b.nostr === false && l.b.sender_name)], [true, true]);
+    await begin(signedIn(ME, { [CHOICE_KEY(ME)]: 'site', 'bmb:share_nostr': '0', 'bmb:stream_name': 'anonymous' }), SHOW, 'Record item 1');
+    await hearAndPay();
+    t.equal('...and a payment with no name says nothing: the record says as much', [records().length > 0, legs.some((l) => 'nostr' in l.b)], [true, false]);
     // It is a choice of its own: the one about boosts does not count here.
     for (const [what, o] of [['boosts are on None', { 'bmb:share_nostr': '0' }], ['boosts are on Anonymous', { 'bmb:share_nostr_as': 'site' }]]) {
       await begin(signedIn(ME, o), SHOW, 'Record item 1');
@@ -400,16 +407,19 @@ const SECTIONS = {
       t.equal('...and the payment does not say "do not post this"', legs.map((l) => 'nostr' in l.b), legs.map(() => false));
     }
     // A feed that was opened by its own address can hold the listener's key in that address.
-    await begin(signedIn(ME), SECRET, 'Members item 8');
+    // With boosts on None here: the show is private, so each payment says so, the song's too.
+    const silent = () => legs.length > 0 && legs.every((l) => l.b.nostr === false);
+    await begin(signedIn(ME, { 'bmb:share_nostr': '0' }), SECRET, 'Members item 8');
     await skip(97_000);
     await hearAndPay(4);
     const all = records();
+    t.equal('a private feed, boosts on None: each payment says "do not post this", the song\'s too', silent(), true);
     t.ok('a private feed is paid and gets no record, but a song in it does', payments().length > all.length && all.length > 0, `${payments().length} payments, ${all.length} records`);
     t.equal('...which says nothing of where it was heard', [all.every((e) => ids(e)[0].startsWith(`guid:${uuid(21)}`) || ids(e)[0].startsWith(`guid:${uuid(22)}`)), /Members|key-abc|item 8/.test(JSON.stringify(all)), JSON.stringify(all).includes(SECRET.podcastGuid)], [true, false, false]);
 
     // The same out of a download: the copy cannot say that its feed was private.
     const fromQueue = async (n) => {
-      await fresh(signedIn(ME, { [`bmb:listen_queue:${ME.npub}`]: JSON.stringify([COPIES[n]]) }));
+      await fresh(signedIn(ME, { 'bmb:share_nostr': '0', [`bmb:listen_queue:${ME.npub}`]: JSON.stringify([COPIES[n]]) }));
       await send('Page.navigate', { url: `${APP}/listen` });
       const { title } = COPIES[n].episode;
       if (!(await until(`document.body?.textContent.includes(${JSON.stringify(title)})`, 20000))) throw new Error(`${title} is not in the queue`);
@@ -422,6 +432,7 @@ const SECTIONS = {
     await skip(97_000);
     await hearAndPay(4);
     const out = records();
+    t.equal('...and out of a download, where nothing says that it is private', silent(), true);
     t.ok('a private item out of a download is paid and gets no record, but a song in it does', payments().length > out.length && out.length > 0, `${payments().length} payments, ${out.length} records`);
     t.equal('...which says nothing of where it was heard', [out.every((e) => ids(e)[0].startsWith(`guid:${uuid(21)}`) || ids(e)[0].startsWith(`guid:${uuid(22)}`)), /members|Copy|Record Show/i.test(JSON.stringify(out)), JSON.stringify(out).includes(SHOW.podcastGuid)], [true, false, false]);
     await fromQueue(1);

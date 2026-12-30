@@ -1225,13 +1225,8 @@ function paymentIds(
  * Read `streamAction`'s comment before touching this — which signals can find a
  * music show is measured there, and the two obvious tests both fail.
  */
-function buildBoostagram(
-  c: StreamContext,
-  bucket: string,
-  sats: number,
-  atPositionSec: number,
-  as: StreamName,
-): Boostagram {
+function buildBoostagram(c: StreamContext, run: SettleRun, as: StreamName): Boostagram {
+  const { bucket, sats, atPositionSec } = run;
   const { episode, podcast } = c;
   const { feedGuid, itemGuid } = paymentIds(c, bucket);
   return {
@@ -1257,9 +1252,9 @@ function buildBoostagram(
     ...senderFields(as),
     // `false` asks each receiver not to post this payment: with None, and with "Don't post" for
     // boosts, read when this one goes out. But a listener whose OWN choice for streamed sats makes
-    // a public record of it (alpha) did not say that, and `false` beside that record would be
-    // untrue. Else nothing is said. Never `true`: a quiet record is no wish for a post.
-    nostr: as === 'none' || (!storage.shareNostr.get() && !recordBy()) ? false : undefined,
+    // all of it public (alpha) did not say that, so then nothing is said. Never `true`: a quiet
+    // record is no wish for a post.
+    nostr: as === 'none' || (!storage.shareNostr.get() && !recordSaysAll(c, run, as)) ? false : undefined,
   };
 }
 
@@ -1403,6 +1398,35 @@ function noteFailure(
   });
 }
 
+/** What the public record of this run would name if it settles now, and whose it is. Null: none. */
+function recordFor(c: StreamContext, run: SettleRun, as: StreamName) {
+  const by = recordBy();
+  if (!by || !run.heard || as === 'none') return null;
+  // Under their own key: all of it heard so, by this account, and the payment carried the name.
+  const self = by !== BY_SITE;
+  const npub = useApp.getState().identity?.npub;
+  if (self ? run.heard.by !== by || as !== 'name' : run.heard.by !== BY_SITE && run.heard.by !== npub) return null;
+  const split = splitOf(c, run.bucket);
+  if (split && !hasValueRecipients(split.value)) return null;
+  const place = paidPlaces(c, paymentIds(c, run.bucket), split, COMMUNITY_FEED_ORIGIN + COMMUNITY_FEED_PATH);
+  return place && { self, place, feedTitle: split?.feedTitle ?? c.podcast.title };
+}
+
+/**
+ * Does the record make public ALL that the payment says? The payment names the show, and the person
+ * when it carries the name. So a site's record beside a payment with a name does not, and nor does
+ * one that leaves out, or may leave out (`ask`), a feed that can be private.
+ */
+function recordSaysAll(c: StreamContext, run: SettleRun, as: StreamName): boolean {
+  try {
+    const record = recordFor(c, run, as);
+    const place = record?.place;
+    return !!place?.show && !place.ask && !place.episode?.ask && (record?.self || as === 'anonymous');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Keep the public record (kind 3369) of a payment that SETTLED. `lib/nostr/quiet-record-run.ts`
  * signs it and sends it, now or when it can; docs/value-playback.md has the design.
@@ -1411,7 +1435,7 @@ function noteFailure(
  * wallet that never answered (NIP-47 timeout) may have paid or not. A signed record cannot be
  * taken back, so an unknown result gets none, and the amount is the sum of the legs that paid.
  *
- * No record at all:
+ * No record at all (`recordFor`):
  *  1. **The person did not choose one**, or the payment says nothing ("None"): `recordBy`. A
  *     payment without a name never gets a record under the person's key: the signature IS the
  *     pubkey. Under "Anonymous" the site signs, and nothing about the person goes in.
@@ -1426,18 +1450,12 @@ function noteFailure(
 function noteRecord(c: StreamContext, run: SettleRun, results: BoostResult[], sent: Boostagram, as: StreamName) {
   try {
     const { identity } = useApp.getState();
-    const by = recordBy();
-    if (!by || !run.heard || as === 'none') return;
-    // Under their own key: all of it heard so, by this account, and the payment carried the name.
-    const self = by !== BY_SITE;
-    if (self ? run.heard.by !== by || as !== 'name' : run.heard.by !== BY_SITE && run.heard.by !== identity?.npub) return;
+    const record = recordFor(c, run, as);
     const msat = results.reduce((n, r) => (r.ok && r.sats > 0 ? n + r.sats * 1000 : n), 0);
-    const split = splitOf(c, run.bucket);
-    if (msat <= 0 || (split && !hasValueRecipients(split.value))) return;
-    const place = paidPlaces(c, paymentIds(c, run.bucket), split, COMMUNITY_FEED_ORIGIN + COMMUNITY_FEED_PATH);
-    if (!place) return;
+    if (!record || !run.heard || msat <= 0) return;
+    const { self, place } = record;
     // For the parked totals (kind 33369): one address for each feed, named by the feed.
-    if (self) (c.summarizedFeeds ??= new Map()).set(place.feed, split?.feedTitle ?? c.podcast.title);
+    if (self) (c.summarizedFeeds ??= new Map()).set(place.feed, record.feedTitle);
     const facts = { at: Math.floor(Date.now() / 1000), msat, action: actionFor(c, run.bucket), ...place };
     keepQuietRecord(!self || !identity ? { as: 'site', npub: identity?.npub ?? null, ...facts } : {
       as: 'self',
@@ -1458,7 +1476,7 @@ function noteRecord(c: StreamContext, run: SettleRun, results: BoostResult[], se
 }
 
 async function runSettle(c: StreamContext, run: SettleRun) {
-  const { bucket, sats, atPositionSec } = run;
+  const { bucket, sats } = run;
   // The listener paused while it stood in line. A payment that is on its way is not stopped;
   // this one is not on its way yet, so it waits for the next press. The last item stops by
   // itself at its end: nobody paused there. When something played since, the next item or this
@@ -1496,7 +1514,7 @@ async function runSettle(c: StreamContext, run: SettleRun) {
   // were heard as Anonymous go out without a name after a press on "My name" too. None as well.
   const as = saysLess(streamingName(), run.noneMsat > 0 ? 'none' : run.anonMsat > 0 ? 'anonymous' : 'name');
   try {
-    const boostagram = buildBoostagram(c, bucket, sats, atPositionSec, as);
+    const boostagram = buildBoostagram(c, run, as);
     const results = await sendBoost({
       value,
       totalSats: sats,
