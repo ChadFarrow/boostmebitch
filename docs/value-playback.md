@@ -44,8 +44,9 @@ note**: a note per payment buries the person's own feed, which is why streaming 
 | The choice | `<StreamRecordChoice>`, "When I stream sats", Settings › Nostr; `bmb:stream_record_as:<npub>` |
 
 **It is a choice of its own, and the name on the payments can only make it less.** "When I boost" is
-about boosts and is not read here. So a payment does not say `nostr: false`, also with boosts on
-"Don't post", when its record says all that it says ([`money-boosts.md`](money-boosts.md)). "Name on streamed payments" is: with Anonymous there, "My feed"
+about boosts and is not read here. The payment keeps its own word: with boosts on "Don't post" it says
+`nostr: false`, with or without a record ([`money-boosts.md`](money-boosts.md)). That asks the
+receivers not to post it. "Name on streamed payments" is read here: with Anonymous there, "My feed"
 makes an Anonymous record too, and with None nothing (`stricterRecord`). A record under the
 listener's key beside a payment without a name would say who paid. **"Not chosen yet" is stored as
 no key at all, not as "None"**, so a later choice for all posts can tell the two apart. The old yes to
