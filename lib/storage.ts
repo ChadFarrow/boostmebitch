@@ -265,7 +265,7 @@ const KEYS = {
   // switching streaming off doesn't destroy the number the user typed. Also the
   // prefixes for the per-show overrides `…:<podcastGuid|feedId>`.
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
-  streamMode: 'bmb:stream_mode',      // which of the two amounts are on: 'rate' (per minute), 'track', 'both', 'none'; absent = 'rate'. Show-scope entry overrides the global one, same precedence as the rate.
+  streamMode: 'bmb:stream_mode',      // which amount is on: 'rate' (per minute), 'track' or 'none'; absent = 'rate', and so is the 'both' of alpha and beta on 2026-12-29 (`readStreamMode`). Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   streamName: 'bmb:stream_name',      // 'name' | 'anonymous' | 'none': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -2851,8 +2851,8 @@ export const storage = {
     //
     // The rate path pays `rate × time`, so a six-minute song earns three times
     // what a two-minute one does. Per-track pays both the same, which is how a
-    // listener thinks about what a song is worth. The mode says which of the
-    // two are ON: either, both or neither (`streamTick` has the rule for both).
+    // listener thinks about what a song is worth. The mode says which one is
+    // ON, or neither. Never both (Chad, 2026-12-30; docs/streaming.md).
     //
     // Mode and amount are their own keys, and the amount is deliberately NOT
     // stored in `streamRate`: the two numbers mean different things and each

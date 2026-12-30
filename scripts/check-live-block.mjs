@@ -23,7 +23,7 @@
 // importable by plain Node because its only import is `import type` — keep it
 // that way.
 
-import { parseLiveBlock } from '../lib/v4v/live-block.ts';
+import { isDefaultBlock, parseLiveBlock } from '../lib/v4v/live-block.ts';
 
 let failures = 0;
 
@@ -191,6 +191,14 @@ console.log('\nreal payloads — Homegrown Hits ep.145');
     chapter.feedGuid, undefined);
   check('…but it still has a stable blockGuid to key a bucket on',
     chapter.blockGuid, '2a4bd70a-fa18-4b74-81a1-032729a7623d');
+}
+
+console.log('isDefaultBlock — "the show\'s own block plays" is an answer, and silence is not');
+// Per track, the show's own block earns an amount at its end. A block that names nobody, or a
+// message that nobody can read, says nothing about it.
+check('an empty object: back to the show\'s own block', [isDefaultBlock({}), parseLiveBlock({})], [true, null]);
+for (const [name, data] of [['a block', BLOCK], ['a block with nobody to pay', { title: 'Photo', type: 'chapter' }], ['nothing', undefined], ['null', null], ['a list', []], ['text', '']]) {
+  check(`${name} is not`, isDefaultBlock(data), false);
 }
 
 if (failures) {

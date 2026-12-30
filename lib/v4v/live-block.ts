@@ -42,15 +42,17 @@ export interface LiveBlock {
    * Observed live: `'music'` for songs, `'chapter'` for the host's own segments
    * (promos, a PayPal link, a phone number, shared photos), `'podcast'` for the
    * show's default block. Load-bearing for per-track streaming, which pays a
-   * fixed amount per target change: on one 71-minute broadcast 10 of 17 changes
-   * were `chapter`, so paying them a song's worth sent two thirds of the money
-   * to pictures. Absent on every non-Split-Kit source, and absent must stay
+   * fixed amount per block: on one 71-minute broadcast 10 of 17 changes were
+   * `chapter`, two of them photos 16 seconds apart, so what is not `music` must
+   * have played for 30 seconds, and segments in a row that pay the same people
+   * are one block (`segmentPayees`, streaming.ts). Absent on every non-Split-Kit source, and absent must stay
    * ELIGIBLE — album valueTimeSplits carry no type and are all genuine tracks.
    */
   type?: string;
 }
 
-type Handler = (block: LiveBlock | null) => void;
+/** `saidDefault`: null, because the show says that its own default block plays. */
+type Handler = (block: LiveBlock | null, saidDefault: boolean) => void;
 
 /**
  * Split Kit's `split` is a percentage its own sender divides by 100, while a
@@ -122,6 +124,11 @@ export function parseLiveBlock(data: unknown): LiveBlock | null {
   };
 }
 
+/** "Back to the show's default block": an empty object. A block that names nobody to pay is not one. */
+export function isDefaultBlock(data: unknown): boolean {
+  return !!data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 0;
+}
+
 /**
  * Connect to a show's live-value channel. Returns a disposer.
  *
@@ -158,17 +165,17 @@ export function connectLiveValue(uri: string, onBlock: Handler): () => void {
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] remoteValue payload:', data);
         }
-        onBlock(parseLiveBlock(data));
+        onBlock(parseLiveBlock(data), isDefaultBlock(data));
       });
       s.on('connect_error', (e: Error) => {
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] socket connect_error:', e?.message ?? e);
         }
-        if (!disposed) onBlock(null);
+        if (!disposed) onBlock(null, false);
       });
     } catch {
       // Import or connect failed — the RSS fallback owns it from here.
-      if (!disposed) onBlock(null);
+      if (!disposed) onBlock(null, false);
     }
   })();
 
