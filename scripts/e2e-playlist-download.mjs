@@ -44,6 +44,9 @@ const SHOTS = process.env.SHOTS ?? null;
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm start\` (after \`npm run build\`).`);
 
 const HOLD_MS = 400;
+/** Section 5: the enclosures after this many get no answer, so STOP always comes DURING a download. */
+let answerOnly = Infinity;
+let unanswered = 0;
 /** 0.25 s of 8 kHz mono 16-bit silence: a 44-byte header + 4052 bytes = 4096. */
 const BODY = (() => {
   const n = 2026;
@@ -129,6 +132,7 @@ on((m) => {
     requests.push(n);
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
+    if (requests.length > answerOnly) { unanswered += 1; return; }
     setTimeout(() => {
       inFlight -= 1;
       void send('Fetch.fulfillRequest', {
@@ -189,18 +193,27 @@ const control = () => js(`(() => {
   };
 })()`).then((v) => v ?? {}, () => ({}));
 
-/** A real pointer press on the first button in the playlist row whose text matches. */
+/** A real pointer press on the first button in the playlist row whose text matches. It waits until
+ *  the button stands still under the point: on a busy machine the row still moved, and the press hit
+ *  a track, which then played (2026-12-26). */
 const press = async (re) => {
-  const at = await js(`(() => {
+  const find = (scroll) => js(`(() => {
     const root = document.querySelector('[data-playlist-actions]');
     const b = root && [...root.querySelectorAll('button')].find((x) => ${re}.test((x.textContent || '').trim()));
     if (!b) return null;
-    b.scrollIntoView({ block: 'center' });
+    if (${scroll}) b.scrollIntoView({ block: 'center', behavior: 'instant' });
     const r = b.getBoundingClientRect();
-    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+    const x = Math.round(r.x + r.width / 2); const y = Math.round(r.y + r.height / 2);
+    return { x, y, on: b.contains(document.elementFromPoint(x, y)) };
   })()`);
+  let at = await find(true);
+  for (let i = 0; at && i < 30; i++) {
+    await wait(300);
+    const now = await find(false);
+    if (now?.on && now.x === at.x && now.y === at.y) break;
+    at = await find(true);
+  }
   if (!at) return false;
-  await wait(300);
   for (const type of ['mousePressed', 'mouseReleased']) {
     await send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
   }
@@ -342,15 +355,20 @@ section('5. DOWNLOAD, then STOP: what finished stays, nothing more is asked');
   await open();
   await press('/DOWNLOAD PLAYLIST/');
   await until(async () => (await control()).ask, 20000);
+  // The fourth track never ends by itself. With an answer after 400 ms, a busy machine
+  // finished it before the press on STOP arrived, and "2 or 3 are stored" was red (2026-12).
+  answerOnly = requests.length + 3;
   await press('/^DOWNLOAD$/');
   const prog = await until(async () => (await control()).progress, 5000);
   t.ok('a progress line counts the playlist', /Playlist: \d+ of 6 downloaded/.test(prog ?? ''), prog);
   await until(async () => requests.length >= 3, 10000);
   await press('/^STOP$/');
   await wait(1500);
-  const n = requests.length;
   await wait(2000);
-  t.equal('after STOP no further enclosure is requested', requests.length, n);
+  // Only the held fourth one may have been asked for: a fifth means that STOP ended one download and not the list.
+  t.ok('after STOP no further enclosure is requested', requests.length <= answerOnly + 1, JSON.stringify(requests));
+  answerOnly = Infinity;
+  inFlight -= unanswered; // STOP ended them
   const rec = await stored();
   t.ok('what finished stays on the device', rec && rec.length >= 2 && rec.length <= 3, JSON.stringify(rec));
   const c = await control();

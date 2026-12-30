@@ -44,7 +44,7 @@ const list = (relays: readonly string[]) => relays.map((r) => `\`${r}\``).join('
 
 /** Only where the app writes the kind (`NEXT_PUBLIC_CLIP_EVENTS`: alpha). The spec is a draft,
  *  so this names its pull request, which stays when the branch goes. */
-const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr: one addressable event, kind:35333, signed by their own key, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. It is not a note and not a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
+const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr, as two events signed by their own key. The saved clip: one addressable event, kind:35333, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. The clip note: one kind:1 under the episode, with the same \`i\` tags, one \`["clip", "<start>", "<duration>"]\` tag in seconds, and a \`q\` tag with the address of the saved clip. When the clip is in the note as a video, an \`imeta\` tag describes the MP4, and its address is alone on the last line. A clip note by somebody who did not make the clip is the same with no \`q\` tag. Neither is a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
 `;
 
 function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON, clipsOn: boolean = CLIPS_ON, clipEventsOn: boolean = CLIP_EVENTS_ON): string {
@@ -76,7 +76,7 @@ A clip is a named moment of a podcast episode: a start, an end and a title. No a
 
 - [The clips feed](${CLIP_LINK_ORIGIN}/feeds/clips.xml) (RSS 2.0, every public clip, newest first, no key, no paging). It is at this address only. A clip that is made, changed or deleted shows at the next request. Pages for people: [all clips](${CLIP_LINK_ORIGIN}/clips), and one clip at \`${CLIP_LINK_ORIGIN}/clip/<id>\`.
 - The episode: \`<podcast:remoteItem feedGuid itemGuid feedUrl title>\` inside each \`<item>\`. The podcast namespace defines that tag under \`<channel>\`; inside an \`<item>\` it is this site's extension. \`feedUrl\`, and RSS \`<source>\` with the show's name, are there when the show's address is known.
-- The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode.
+- The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode. For a clip made from the episode's video it is that video file, with a \`video/\` type, because the times belong to it.
 - The maker: \`<itunes:author>\` and \`<dc:creator>\` are the name the maker typed, so it does not prove who they are. \`<podcast:txt purpose="npub">\` is the Nostr key that signed the save; it can be a key made in the browser with no profile. A maker who hides their name has none of these.
 - The feed names nobody to pay. To pay a clip's show, read \`<podcast:value>\` in the episode's own feed.
 ${clipEventsOn ? CLIP_EVENTS_LINE : ''}`
@@ -96,6 +96,7 @@ The app runs in the browser. A plain HTTP GET of a page returns the app shell, n
 - [DeMu](${o}/demu): self-hosted music albums, newest first.
 - [Favorites](${o}/favorites): the signed-in person's saved shows and tracks.
 - [Listen](${o}/listen): Up Next and play history, kept on this device.
+- [Settings](${o}/settings): every setting, in groups: \`/settings/general\`, \`/settings/wallet\`, \`/settings/nostr\`, \`/settings/favorites\`, \`/settings/account\`, \`/settings/help\`. Only the person changes them.
 
 ## Link forms
 
@@ -107,7 +108,7 @@ Each show link works for any feed that Podcast Index holds. Replace each \`<…>
 - A show by Podcast Index feed id: \`${o}/?feed=<feed id>\`
 - An episode or track: add \`&episode=<item guid>\` to a show link.
 - A moment in an episode: add \`&t=<seconds>\` to an episode link. The app can cue the episode and wait for the person to press play.
-- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`
+- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`. \`${o}/?album=<podcast:guid of that feed>\` goes on to the same page.
 - A playlist maker's publisher feed: \`${o}/?publisher=<https feed URL>\`
 - Boosts sent to a Nostr account: \`${o}/npub/<npub>\`
 - A host's current live stream: \`${o}/live/<npub>\`
@@ -132,7 +133,7 @@ ${IS_ALPHA ? '  - kind:32334 with `d` "boostmebitch": the person\'s Up Next queu
 
 - A boost pays each recipient in the feed's value block: by keysend with the boostagram in TLV record \`7629169\`, or by LNURL-pay to a Lightning address. Its \`app_name\` is \`${brand.wireName}\`.
 - The person's own wallet pays: Nostr Wallet Connect (NWC), a WebLN browser extension, or a Spark wallet in the browser. The site never holds the person's money.
-- Streaming sats pays a per-minute rate from a timer while the person listens, with no prompt for each payment. It is off until the person turns it on.
+- Streaming sats pays an amount per minute, a fixed amount per song when the song ends, or both, while the person listens, with no prompt for each payment. It is off until the person turns it on.
 
 ## Rules for AI agents
 

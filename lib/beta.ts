@@ -13,6 +13,8 @@
 // list, unchanged, to relays with an older copy (`resendList`), and two switches,
 // off until the person turns them on, send the place and the queue to their other
 // devices, and so does "App settings" with this site's settings (docs/nostr.md).
+// One button of alpha does reach a recipient: "None" for the name on streamed sats, which
+// leaves the name out of the payment (docs/streaming.md). Every build obeys a stored one.
 //
 // `process.env.NEXT_PUBLIC_BETA` and `process.env.NEXT_PUBLIC_ALPHA` ARE WRITTEN
 // OUT LITERALLY, ONCE EACH, for the reason `lib/brand.ts` gives: Next.js inlines

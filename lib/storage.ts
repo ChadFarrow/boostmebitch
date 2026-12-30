@@ -16,11 +16,13 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // value import from it here cannot close a cycle.
 import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
+// An import-free leaf (`check:clips`).
+import { noBookmarks, readBookmarks, type BookmarkStore } from './community/bookmark-rules';
 import type { Heard, HeardHere } from './now-sync';
 import { keepNotes, readLog, type Change, type OpenedNote, type RelayWord } from './queue-sync';
 import type { Event as NostrEvent } from 'nostr-tools';
 // An import-free leaf (`check:stream` runs it under plain Node).
-import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
+import { parseStreamBalance, readStreamMode, readStreamName, type StreamBalance, type StreamMode, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
@@ -45,7 +47,7 @@ import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapsh
 
 // Rail-pref changes need to reach live UI (account-menu summary, balance
 // chip, open wallet modal) no matter who wrote them — recordLastRail after
-// a boost, the Nostr settings restore in loadProfile, or the wallet modal's
+// a boost, the settings restore from Nostr in loadProfile, or the wallet modal's
 // switch picker. Notifying from the setter is the one choke point that
 // covers every writer.
 const railPrefObservable = createObservable();
@@ -63,8 +65,12 @@ export const subscribeRailPref = railPrefObservable.subscribe;
 const favPrivacyObservable = createObservable();
 export const subscribeFavPrivacy = favPrivacyObservable.subscribe;
 
+/** Where a boost note goes changed. The settings list says it beside the control that sets it. */
+const boostShareObservable = createObservable();
+export const subscribeBoostShare = boostShareObservable.subscribe;
+
 // Streaming-rate changes reach three live surfaces that don't share a parent:
-// the wallet modal's global control, the per-show chip in the episode list, and
+// the global control on the settings page, the per-show chip in the episode list, and
 // the streaming engine itself (which reads the rate every tick but must react
 // immediately when a user turns streaming off mid-listen). Same one-choke-point
 // reasoning as railPrefObservable — notify from the setter, not the callers.
@@ -83,6 +89,9 @@ export const subscribeStreamName = (fn: () => void): (() => void) => {
   window.addEventListener('storage', onStorage);
   return () => { off(); window.removeEventListener('storage', onStorage); };
 };
+
+/** A sign-in that this app ended by itself: whose it was, and what kind of signer it had. */
+export interface EndedSession { npub: string; name: string; via: 'bunker' | 'local' | 'ext' }
 
 /** The community-playlist maker's saved draft (`storage.playlistDraft`). */
 export interface PlaylistDraftCache {
@@ -105,9 +114,8 @@ export type PlaylistDraftSlot = 'default' | `new-${string}` | (string & {});
 /** The prefix of an extra unpublished draft's slot id; a server id is a UUID, so it never starts so. */
 export const NEW_DRAFT_PREFIX = 'new-';
 
-// A default boost amount changed. It is shown in two places that can be open
-// AT ONCE — the wallet modal's Default amounts section opens on top of a boost
-// modal, whose SET AS DEFAULT control shows the same key — so a write from
+// A default boost amount changed. It is shown in two places: Settings ›
+// Wallet and payments, and the SET AS DEFAULT control of each pay window — so a write from
 // either one has to reach the other. Notified from the setter, as above.
 const amountDefaultObservable = createObservable();
 export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
@@ -116,13 +124,13 @@ export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
 const playlistDraftChanged = createObservable();
 
 // "Also send to Nostr" changed (`storage.nostrSend`). Its box in a form and its switch on
-// "Nostr settings" can be on screen at once (the account menu opens over the form), so a
+// Settings › Nostr show one value, so a
 // write from either one has to reach the other.
 const nostrSendObservable = createObservable();
 export const subscribeNostrSend = nostrSendObservable.subscribe;
 
 // A sync switch (`storage.nostrSync`) or "Open my private lists by themselves"
-// (`storage.listUnlock`) changed. Both have more than one reader on screen in the account menu.
+// (`storage.listUnlock`) changed. Both have more than one reader on screen.
 const nostrSettingsObservable = createObservable();
 export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
 
@@ -133,8 +141,9 @@ export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
 export type NostrSyncId = 'mutes' | 'settings' | 'spark';
 /** The fields of the synced app settings, by name (`storage.settingsWaiting`). */
 export type SyncedSettingsField = 'railPref' | 'favPrivacy';
-/** A change of one field that has not gone out: when (unix seconds), and the value before it. */
-export interface WaitingSetting { at: number; was: string | null }
+/** A change of one field that has not gone out: when (unix seconds), and the value before it.
+ *  `stays`: made by a boost with "Don't post" (`boostWrites`), so it starts no send of its own. */
+export interface WaitingSetting { at: number; was: string | null; stays?: true }
 export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
 /** One version of the now-playing note (`storage.nowCopy`): the event, and what it says. */
 export interface NowCopy extends Heard { id: string; created_at: number }
@@ -155,16 +164,17 @@ const KEYS = {
   relays: 'bmb:relays',
   senderNamePrefix: 'bmb:sender_name', // + ':<npub>' — the boost modal's "From". Per-npub because it's an identity-linked display name, not a device setting.
   ircNickPrefix: 'bmb:irc_nick', // + ':<npub>' — the IRC chat's nick (docs/irc.md). Per-npub for the same reason as sender_name.
-  clipNostrPrefix: 'bmb:clip_nostr', // + ':<npub>' — LEGACY, read only: the clips' own "Also send to Nostr" choice before it joined `nostrSendPrefix` (type `clips`). `storage.nostrSend` reads it while the new key is absent and removes it on the first change.
   ircHoldPrefix: 'bmb:irc_hold', // + ':<channel, lower case>' — the IRC chat's held session on this device: the hold token, the last line number, the nick and the last 200 rows, so a refresh, a lock or a reopened app resumes it with the same nick (docs/irc.md "A refresh is a drop"). localStorage since 2026-11-24 (Chad reopened the app and met his own nick as "taken"). Cleared on HOLD GONE, QUIT and a leave; stale after 6 h. NOT evictable: dropping it brings back exactly that "taken" nick, so it displaces caches like a setting.
   shareNostr: 'bmb:share_nostr',
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
-  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
+  bookmarkSyncPrefix: 'bmb:bookmark_sync', // + ':<npub>' — "Sync my bookmarks" (alpha only): the values of `nowSyncPrefix`, absent = OFF, the default. While it is there, whatever its value, the account has a bookmark list of its own. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  bookmarkCopyPrefix: 'bmb:bookmark_copy', // + ':<npub>' — { id, created_at, text }: the newest bookmark list on Nostr that this device sent or opened, in plain text. Gone when the switch goes off. Not evictable: without it the signer opens the list again.
   queueSyncPrefix: 'bmb:queue_sync', // + ':<npub>' — "Sync my queue" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, 'press' = on, but only a press on SYNC QUEUE asks the signer (Amber, or a signer that asks each time), absent = OFF, the default. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   queueLogPrefix: 'bmb:queue_log', // + ':<npub>' — QueueLog: the changes of Up Next made here that the relays have not shown back yet, and a press of the switch that no relay has yet. Alpha only, while the switch is on. NOT a cache: evicting it brings back what the person played or deleted, or loses what they added, so deliberately absent from EVICTABLE_PREFIXES.
   queueMarkPrefix: 'bmb:queue_mark', // + ':<npub>' — QueueMark: the newest queue event (kind 32334) this device read or sent, whole, and what is in it. It is what tells an old copy on a relay from the newest one, so deliberately absent from EVICTABLE_PREFIXES.
@@ -206,6 +216,7 @@ const KEYS = {
   mutesEditsPrefix: 'bmb:mutes_edits', // + ':<npub>' — what this device blocked and unblocked that no relay has yet, and the version `mutedPrefix` is (`MuteEdits`). A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
+  sessionEnded: 'bmb:session_ended',  // { npub, name, via, at } — the sign-in that THIS APP ended with no press, because it was proven dead (lib/nostr/session-end.ts). The header and the sign-in window say so until the next sign-in or the ×. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
   weblnPick: 'bmb:webln_picked',      // 'balance' | 'quiet' — the person PICKED WebLN on this device by a press (wallet modal row, "Enable for this site", "Switch wallet" row, boost modal "Pay via"). Absent = never picked, so a present extension is NOT a wallet (Chad, 2026-12-17). 'quiet' = picked, but the extension refused a balance read: no balance read until the next pick press. Cleared by Disconnect and by connecting another wallet (`weblnDisable`). Device-wide, never synced, not a cache: deliberately absent from EVICTABLE_PREFIXES. `bmb:rail_pref` 'webln' is NOT a pick.
@@ -214,7 +225,7 @@ const KEYS = {
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
   followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set ({ at, hexes }) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
-  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it pressed "ask me again instead". Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
+  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it turned the switch off. Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
   favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
   sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
   sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
@@ -249,9 +260,9 @@ const KEYS = {
   // switching streaming off doesn't destroy the number the user typed. Also the
   // prefixes for the per-show overrides `…:<podcastGuid|feedId>`.
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
-  streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
+  streamMode: 'bmb:stream_mode',      // which of the two amounts are on: 'rate' (per minute), 'track', 'both', 'none'; absent = 'rate'. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
-  streamName: 'bmb:stream_name',      // 'name' | 'anonymous': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  streamName: 'bmb:stream_name',      // 'name' | 'anonymous' | 'none': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -263,7 +274,7 @@ const KEYS = {
   boostAllDefault: 'bmb:boost_all_default', // boost-all, PER TRACK
   zapDefault: 'bmb:zap_default',            // the note card's zap dialog
   deleteAfterPlay: 'bmb:dl_delete_played', // '1' when a podcast episode's download is deleted once it plays to the end; absent = keep (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
-  newBadgeOff: 'bmb:new_badge_off', // '1' when the top-right menu's "New count on the tab" switch is OFF on this device: the New tab shows no number, and the app does not run the New checks when it opens (New's own check still runs when New opens). Absent = ON (the default, Chad 2026-12-05). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES, as bmb:spam_fold.
+  newBadgeOff: 'bmb:new_badge_off', // '1' when the "New count on the tab" switch is OFF on this device: the New tab shows no number, and the app does not run the New checks when it opens (New's own check still runs when New opens). Absent = ON (the default, Chad 2026-12-05). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES, as bmb:spam_fold.
   whatsNew: 'bmb:whats_new', // the id of the newest "What's new" entry (lib/whats-new.ts) this device has seen and closed, or stamped on a first visit. DEVICE-wide, not per-npub: the note is about the app, not an account. A READ MARKER, not a cache — deliberately absent from EVICTABLE_PREFIXES: evicting it shows the note again.
   spamFold: 'bmb:spam_fold', // '1' when the "Hide likely spam" switch is OFF on this device, so a reply the spam rule marks is folded behind "N replies hidden as likely spam · SHOW"; absent = hidden, no fold (the default, Chad 2026-11-29). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   gifMotion: 'bmb:gif_motion', // '1' when the GIF picker plays its GIFs although Reduce Motion is on (its "Play anyway"); absent = still pictures under Reduce Motion (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -273,8 +284,13 @@ const KEYS = {
   playAs: 'bmb:play_as',             // StoredPlayAs — which VERSION the listener picked, Audio or Video, for each episode that has both (`picks`, by resumeKey, PICKS_CAP newest), and the video files that failed here in the last day (`fails`, by URL, FAILS_CAP newest). DEVICE-wide like bmb:resume; never sent anywhere. Not a cache: nothing can rebuild a choice, so deliberately absent from EVICTABLE_PREFIXES.
   liveLast: 'bmb:live_last',          // the LIVE item last in the player: feed id, item guid, time. A cold start within 6 h reads it from its feed again and shows it PAUSED (docs/ui.md). Ids only, as above. Removed when anything else plays, or when the feed says it is over.
   playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
+  clipBookmarks: 'bmb:clip_bookmarks', // BookmarkStore (lib/community/bookmark-rules.ts) — the places in episodes that a listener marked to clip later, and the ids and times of removed ones. DEVICE-wide like bmb:resume; + ':<npub>' is the list of an account with "Sync my bookmarks" on, which goes to Nostr encrypted (alpha only). Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
 } as const;
+
+/** The device's list, or the one of an account that syncs it. */
+const clipBookmarksKey = (npub: string | null) => (npub ? `${KEYS.clipBookmarks}:${npub}` : KEYS.clipBookmarks);
+export interface BookmarkCopy { id: string; created_at: number; text: string }
 
 /** An Amber request we dispatched and are waiting on across a page load.
  *  Deliberately carries no payload and no secret — just enough to recognise
@@ -334,8 +350,6 @@ export interface NewSeen {
 }
 
 export type RailPref = 'nwc' | 'spark' | 'webln';
-/** What the streaming number means: sats per minute, or sats per track. */
-export type StreamMode = 'rate' | 'track';
 /** The surfaces that save their own default amount — see `storage.amountDefault`. */
 export type AmountDefaultKind = 'boost' | 'boostAll' | 'zap';
 export type ShareNostrAs = 'self' | 'site';
@@ -716,7 +730,7 @@ function onDisk(key: string): string | null {
  */
 function safeSet(key: string, value: string): boolean {
   const landed = safeSetOnly(key, value);
-  settingWritten?.(key);
+  settingWritten?.(key, staysHere);
   return landed;
 }
 
@@ -726,8 +740,8 @@ function safeSet(key: string, value: string): boolean {
  * gets the key and reads the value back through the typed accessor. Nobody else listens, and
  * with no listener nothing happens.
  */
-let settingWritten: ((key: string) => void) | null = null;
-export function watchSettingWrites(fn: (key: string) => void): () => void {
+let settingWritten: ((key: string, stays: boolean) => void) | null = null;
+export function watchSettingWrites(fn: (key: string, stays: boolean) => void): () => void {
   settingWritten = fn;
   return () => { if (settingWritten === fn) settingWritten = null; };
 }
@@ -736,6 +750,16 @@ export function quietly(write: () => void): void {
   const fn = settingWritten;
   settingWritten = null;
   try { write(); } finally { settingWritten = fn; }
+}
+/**
+ * The settings that a boost writes by itself: the wallet that paid and the "From" name. With
+ * "Don't post" (`stays`) nothing of that boost may go to Nostr, so such a write is kept and
+ * starts no send. It goes out in the note of the next setting that the person changes.
+ */
+let staysHere = false;
+export function boostWrites(stays: boolean, write: () => void): void {
+  staysHere = stays;
+  try { write(); } finally { staysHere = false; }
 }
 
 function safeSetOnly(key: string, value: string): boolean {
@@ -766,7 +790,7 @@ function safeRemove(key: string) {
   memoryMirror.delete(key);
   if (!isBrowser()) return;
   try { localStorage.removeItem(key); } catch { /* ignore */ }
-  settingWritten?.(key);
+  settingWritten?.(key, staysHere);
 }
 
 function safeKeys(): string[] {
@@ -925,12 +949,8 @@ function clampAmount(sats: number): number {
   return Math.min(STREAM_AMOUNT_MAX_SATS, Math.max(STREAM_AMOUNT_MIN_SATS, Math.floor(sats)));
 }
 
-/** Anything that isn't an explicit `'track'` reads as per-minute — the mode that
- *  existed before this key, so an absent or corrupt value keeps old behaviour. */
 function readMode(key: string): StreamMode | null {
-  const raw = safeGet(key);
-  if (raw === null) return null;
-  return raw === 'track' ? 'track' : 'rate';
+  return readStreamMode(safeGet(key));
 }
 
 /** Read an on/off flag: true, false, or null for "no opinion recorded". */
@@ -1097,7 +1117,7 @@ function collapsedKeys(key: string) {
  * from a background tab of www: "stop the 3369/33369 events for now").
  *
  * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
- * was: the switches in "Nostr settings" and the wallet's Streaming screen,
+ * was: the switches on the settings page (Nostr, and Wallet and payments),
  * and the publishing behind them. Written as the literal
  * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
  * This is the ONE switch: nothing else needs to change.
@@ -1116,11 +1136,13 @@ export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_R
 /**
  * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
  * another tab stored that later. This tab's own "name" is the shorter text, so over a stored
- * "anonymous" it always fits. An "anonymous" in memory gives way to nothing.
+ * "anonymous" it always fits. An "anonymous" in memory gives way to a "none" on the disk only,
+ * and a "none" to nothing.
  */
 const streamNameNow = () => {
   const held = safeGet(KEYS.streamName);
-  return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
+  const disk = onDisk(KEYS.streamName);
+  return readStreamName(held === 'name' || disk === 'none' ? disk ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
 };
 /** Before a boost choice changes: what streamed payments do now stays, whatever it becomes.
  *  Quietly: nobody chose a name here, and as a choice it would undo "Anonymous" of another device. */
@@ -1143,11 +1165,14 @@ function setBoostShare(key: string, value: string): boolean {
   // There may be room by now. `kept` is never less private than what another tab stored.
   if (isMemoryOnly(KEYS.streamName)) quietly(() => { safeSet(KEYS.streamName, kept); });
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
-  if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
+  if (kept !== 'name' && reloadSays(onDisk) !== 'name' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);
+    boostShareObservable.notify();
     return false;
   }
-  return safeSet(key, value);
+  const landed = safeSet(key, value);
+  boostShareObservable.notify();
+  return landed;
 }
 
 const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
@@ -1157,6 +1182,9 @@ export const storage = {
     get: () => safeGet(KEYS.npub),
     set: (v: string) => safeSet(KEYS.npub, v),
     clear: () => safeRemove(KEYS.npub),
+    /** True when a part of this sign-in did not reach disk (a full or blocked store),
+     *  so the next page load does not find it. */
+    isEphemeral: (): boolean => [KEYS.npub, KEYS.signer, KEYS.bunker].some(isMemoryOnly),
   },
 
   /** Which signer the user picked. Absent = NIP-07 extension or signed out;
@@ -1224,6 +1252,24 @@ export const storage = {
       }
     },
     clear: () => safeRemove(KEYS.bunker),
+  },
+
+  /** The sign-in that this app ended by itself (`KEYS.sessionEnded`). */
+  sessionEnded: {
+    get: (): EndedSession | null => {
+      const raw = safeGet(KEYS.sessionEnded);
+      if (!raw) return null;
+      try {
+        const v = JSON.parse(raw);
+        if (!v || typeof v.npub !== 'string' || typeof v.name !== 'string') return null;
+        if (v.via !== 'bunker' && v.via !== 'local' && v.via !== 'ext') return null;
+        return { npub: v.npub, name: v.name, via: v.via };
+      } catch {
+        return null;
+      }
+    },
+    set: (v: EndedSession) => safeSet(KEYS.sessionEnded, JSON.stringify({ npub: v.npub, name: v.name, via: v.via, at: Date.now() })),
+    clear: () => safeRemove(KEYS.sessionEnded),
   },
 
   /**
@@ -1424,11 +1470,11 @@ export const storage = {
    * "off". Chad: decrypt both lists on load for a NIP-46 bunker with no press,
    * "because I guess the user could set permissions in their signer for this".
    * So absent now lets the signer kind decide (`chosen` answers `null`), and
-   * "ask me again instead" must write an explicit `'0'` — removing the key,
+   * the switch turned off must write an explicit `'0'` — removing the key,
    * as it did, would turn the default straight back on for a bunker.
    */
   listUnlock: {
-    /** Pressed ON (`'1'`). What `<ListUnlockSection>` shows its way back for. */
+    /** Pressed ON (`'1'`). */
     get: (npub: string | null | undefined): boolean =>
       safeGet(identityKey(KEYS.listUnlockPrefix, npub)) === '1',
     /** The user's choice, or `null` when they never made one. The gate's read. */
@@ -2080,16 +2126,10 @@ export const storage = {
   nostrSend: {
     get: (type: string, npub: string | null | undefined): boolean => {
       if (!npub) return false;
-      const v = safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`);
-      // Clips kept this choice under their own key first (#987): read it until the first
-      // change, so a yes saved before the move is still a yes. Read only, never written here.
-      if (v === null && type === 'clips') return safeGet(identityKey(KEYS.clipNostrPrefix, npub)) === '1';
-      return v === '1';
+      return safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`) === '1';
     },
     set: (type: string, npub: string, v: boolean): boolean => {
       const landed = safeSet(`${KEYS.nostrSendPrefix}:${type}:${npub}`, v ? '1' : '0');
-      // The new key holds the choice now; the old one goes only once it did land.
-      if (landed && type === 'clips') safeRemove(identityKey(KEYS.clipNostrPrefix, npub));
       nostrSendObservable.notify();
       return landed;
     },
@@ -2123,6 +2163,31 @@ export const storage = {
       const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
       nostrSettingsObservable.notify();
       return landed;
+    },
+  },
+  /** "Sync my bookmarks" (alpha only; lib/nostr/bookmark-list.ts reads it). The values of
+   *  `nowSync` above. Null = off. */
+  bookmarkSync: {
+    get: (npub: string): string | null => safeGet(`${KEYS.bookmarkSyncPrefix}:${npub}`),
+    /** Returns whether it reached disk. Null turns it off. */
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.bookmarkSyncPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** The newest list of bookmarks on Nostr that this device sent or opened, so it is opened once. */
+  bookmarkCopy: {
+    get: (npub: string): BookmarkCopy | null => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.bookmarkCopyPrefix}:${npub}`) ?? 'null') as BookmarkCopy | null;
+        return typeof v?.id === 'string' && typeof v.created_at === 'number' && typeof v.text === 'string' ? v : null;
+      } catch { return null; }
+    },
+    set: (npub: string, v: BookmarkCopy | null): boolean => {
+      const key = `${KEYS.bookmarkCopyPrefix}:${npub}`;
+      return v ? safeSet(key, JSON.stringify(v)) : (safeRemove(key), true);
     },
   },
   /** The newest now-playing note that this device sent or opened. */
@@ -2222,16 +2287,29 @@ export const storage = {
         const v = JSON.parse(safeGet(`${KEYS.settingsWaitingPrefix}:${npub}`) ?? '{}') as Record<string, Partial<WaitingSetting> | undefined>;
         for (const f of ['railPref', 'favPrivacy'] as const) {
           const x = v?.[f];
-          if (x && typeof x.at === 'number') out[f] = { at: x.at, was: typeof x.was === 'string' ? x.was : null };
+          if (x && typeof x.at === 'number') out[f] = { at: x.at, was: typeof x.was === 'string' ? x.was : null, ...(x.stays === true ? { stays: true } : {}) };
         }
       } catch { /* none */ }
       return out;
     },
-    any: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
-    /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. */
-    add: (npub: string, field: SyncedSettingsField, was: string | null, at = Math.floor(Date.now() / 1000)): void => {
+    /** Is there a change to send? One that `stays` waits for the next of these. */
+    any: (npub: string): boolean => Object.values(storage.settingsWaiting.get(npub)).some((w) => !w.stays),
+    /** Is a change on no relay yet, whether it goes by itself or not? */
+    unsent: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
+    /** A person asks for a send: what `stays` waits like any other change. */
+    free: (npub: string): void => {
+      const all = Object.entries(storage.settingsWaiting.get(npub)).map(([f, { at, was }]) => [f, { at, was }]);
+      if (all.length) storage.settingsWaiting.set(npub, Object.fromEntries(all) as WaitingSettings);
+    },
+    /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. One
+     *  that waits to be sent still does after a write that `stays`. */
+    add: (npub: string, field: SyncedSettingsField, was: string | null, stays = false): void => {
       const all = storage.settingsWaiting.get(npub);
-      all[field] = { at: Math.max(at, all[field]?.at ?? 0), was: all[field] ? all[field].was : was };
+      const before = all[field];
+      all[field] = {
+        at: Math.max(Math.floor(Date.now() / 1000), before?.at ?? 0), was: before ? before.was : was,
+        ...(stays && (!before || before.stays) ? { stays: true } : {}),
+      };
       storage.settingsWaiting.set(npub, all);
     },
     set: (npub: string, all: WaitingSettings): void => {
@@ -2291,8 +2369,7 @@ export const storage = {
       if (key.startsWith(`${prefix}:`)) return `${name}:${key.slice(prefix.length + 1)}`;
     }
     return key === `${KEYS.senderNamePrefix}:${npub}` ? 'from'
-      : key === `${KEYS.nostrSendPrefix}:playlists:${npub}` ? 'sendPlaylists'
-        : key === `${KEYS.nostrSendPrefix}:clips:${npub}` ? 'sendClips' : null;
+      : key === `${KEYS.nostrSendPrefix}:playlists:${npub}` ? 'sendPlaylists' : null;
   },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.
@@ -2351,7 +2428,7 @@ export const storage = {
     },
   },
 
-  /** The top-right menu's "New count on the tab" switch, stored INVERTED:
+  /** The "New count on the tab" switch, stored INVERTED:
    *  `true` means the switch is OFF — the New tab shows no number and the app
    *  does not check for new episodes and albums when it opens (`<NewCheckOnOpen>`).
    *  Absent = on (the default, Chad 2026-12-05); on removes the key. Read
@@ -2382,7 +2459,7 @@ export const storage = {
    *  PAST visit. Used by the "What's new" note only. */
   hasPastUse: (): boolean =>
     rawKeys().some((k) => k.startsWith('bmb:') && k !== KEYS.whatsNew && !isEvictableKey(k)),
-  /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
+  /** The "Hide likely spam" switch, stored INVERTED: `true`
    *  means the switch is OFF and a reply the spam rule marks is folded behind
    *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
    *  with no fold (the default, Chad 2026-11-29); on removes the key. Read
@@ -2670,11 +2747,13 @@ export const storage = {
      * global control reading OFF while a show streams in the background is
      * telling the user something false about their own money. This is what
      * lets it say so instead. Counts only explicit `'1'`; a show following the
-     * global rate is already covered by the switch itself.
+     * global rate is already covered by the switch itself. One with both amounts
+     * off is not counted: it streams nothing.
      */
     showsExplicitlyOn: (): number => {
       const prefix = `${KEYS.streamOn}:`;
-      return safeKeys().filter((k) => k.startsWith(prefix) && safeGet(k) === '1').length;
+      return safeKeys().filter((k) => k.startsWith(prefix) && safeGet(k) === '1'
+        && storage.streaming.getEffectiveMode(k.slice(prefix.length)) !== 'none').length;
     },
     /**
      * Flip the global switch. Turning it on with nothing remembered seeds the
@@ -2752,33 +2831,34 @@ export const storage = {
       streamRateObservable.notify();
     },
     /**
-     * True when this scope's switch is only held in memory, so a reload loses
-     * it. Same soft-hint role as `nwcUri.isEphemeral`, and it matters more
+     * True when a switch or an amount of this scope is only held in memory, so a
+     * reload loses it. Same soft-hint role as `nwcUri.isEphemeral`, and it matters more
      * here: the switch reads straight back out of storage with no local state,
      * so before the memory mirror existed a failed write left the control
      * visibly inert — the user tapped ON and it stayed OFF, with no error.
      */
     isEphemeral: (showKey?: string | null): boolean =>
-      isMemoryOnly(showKey ? `${KEYS.streamOn}:${showKey}` : KEYS.streamOn),
+      [KEYS.streamOn, KEYS.streamMode, KEYS.streamRate, KEYS.streamAmount].some((k) => isMemoryOnly(showKey ? `${k}:${showKey}` : k)),
 
-    // --- Unit: per minute, or a fixed amount per track ---------------------
+    // --- The two amounts: per minute, and a fixed one per track -------------
     //
     // The rate path pays `rate × time`, so a six-minute song earns three times
     // what a two-minute one does. Per-track pays both the same, which is how a
-    // listener thinks about what a song is worth.
+    // listener thinks about what a song is worth. The mode says which of the
+    // two are ON: either, both or neither (`streamTick` has the rule for both).
     //
     // Mode and amount are their own keys, and the amount is deliberately NOT
-    // stored in `streamRate`: the two numbers mean different things and both
-    // have to survive switching the unit back and forth, exactly as the rate
-    // survives the on/off switch. Precedence mirrors the rate's — a per-show
-    // value overrides the global one, absent means "follow the default".
+    // stored in `streamRate`: the two numbers mean different things and each
+    // has to survive its own switch, exactly as the rate survives the main one.
+    // Precedence mirrors the rate's — a per-show value overrides the global
+    // one, absent means "follow the default".
 
-    /** The global unit. Absent reads as 'rate', the behaviour before this key. */
+    /** The global mode. Absent reads as 'rate', the behaviour before this key. */
     getMode: (): StreamMode => readMode(KEYS.streamMode) ?? 'rate',
-    /** null = this show has no opinion, follow the global unit. */
+    /** null = this show has no opinion, follow the global mode. */
     getShowMode: (showKey: string): StreamMode | null =>
       showKey ? readMode(`${KEYS.streamMode}:${showKey}`) : null,
-    /** The unit actually in force for a scope. */
+    /** The mode actually in force for a scope. */
     getEffectiveMode: (showKey?: string | null): StreamMode =>
       (showKey ? readMode(`${KEYS.streamMode}:${showKey}`) : null)
       ?? readMode(KEYS.streamMode)
@@ -2795,7 +2875,7 @@ export const storage = {
       streamRateObservable.notify();
     },
 
-    /** The remembered per-track amount the input shows, regardless of unit. */
+    /** The remembered per-track amount the input shows, on or off. */
     getAmountRemembered: (): number =>
       saneAmount(safeGet(KEYS.streamAmount)) ?? DEFAULT_STREAM_AMOUNT_PER_TRACK,
     /** null = nothing remembered for this show. */
@@ -2824,7 +2904,8 @@ export const storage = {
   },
 
   /**
-   * Do streamed payments carry the listener's name and Nostr key, or neither? One choice for
+   * Do streamed payments carry the listener's name and Nostr key, the site's name, or nobody's
+   * (`none`: also `nostr: false`; on the screen on alpha only, `StreamName`)? One choice for
    * the device, as the streaming default is, and for every show. It is about the PAYMENT; the
    * boost share choice (`shareNostr`, `shareNostrAs`) is about boosts and decided this too
    * until 2026-12-24 (`readStreamName` has what each device kept).
@@ -3076,6 +3157,21 @@ export const storage = {
      */
     clear: (npub: string | null | undefined) =>
       safeRemove(identityKey(KEYS.listenQueuePrefix, npub)),
+  },
+
+  /**
+   * Bookmarks for a clip (docs/ui.md, "Bookmarks for a clip"). **DEVICE-wide**, for
+   * `bmb:resume`'s reason: they are made signed out too, and a sign-out leaves them.
+   * lib/clip-bookmarks.ts is the only caller.
+   */
+  clipBookmarks: {
+    /** `npub`: the list of an account that syncs it (`owner` in lib/clip-bookmarks.ts). */
+    get: (npub: string | null): BookmarkStore => {
+      try { return readBookmarks(JSON.parse(safeGet(clipBookmarksKey(npub)) ?? 'null')); } catch { return noBookmarks(); }
+    },
+    /** Returns whether the value reached DISK: the line on the screen says when it did not. */
+    set: (v: BookmarkStore | null, npub: string | null): boolean => (
+      v ? safeSet(clipBookmarksKey(npub), JSON.stringify(v)) : (safeRemove(clipBookmarksKey(npub)), true)),
   },
 
   /**
