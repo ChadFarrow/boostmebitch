@@ -731,6 +731,8 @@ their whole lists. It narrows what is on the device and asks nobody anything.
 - On a phone the first letter scrolls the box to the top, and the page keeps a screen's height, so the
   results stand between the box and the keyboard.
 
+The same box over one long list (a show, an album, a playlist, EARLIER) is in docs/ui.md, "The search box in a list".
+
 `npm run e2e:libsearch` drives all of this and the Library pages; `SHOTS=<dir>` saves the screenshots.
 
 ### A show with two or more downloads is ONE entry that opens

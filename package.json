@@ -288,6 +288,7 @@
     "e2e:downloadsread": "node scripts/e2e-downloads-read-error.mjs",
     "e2e:dlsections": "node scripts/e2e-download-sections.mjs",
     "e2e:libsearch": "node scripts/e2e-library-search.mjs",
+    "e2e:listsearch": "node scripts/e2e-list-search.mjs",
     "e2e:playlistpicache": "node scripts/e2e-playlist-pi-cache.mjs",
     "e2e:history": "node scripts/e2e-history.mjs",
     "e2e:playlistretry": "node scripts/e2e-playlist-page-retry.mjs",
