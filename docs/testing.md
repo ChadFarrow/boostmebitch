@@ -61,7 +61,9 @@ lock counted: `money` (16 tests) 18 minutes, `signin` (11 tests) 15 minutes.
 `npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
 
 `npm run e2e -- clean` deletes its copies and builds (`.e2e/` in the worktree, about 30 MB a build). Do
-that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
+that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`. **A log stays there until its test runs
+again, also after a checkout of another branch**: before you quote one as the result of a branch, compare
+its time with the start of that run (on 2026-12-30 an old log of a PR stood in as proof for its base).
 
 **Another disk for the builds.** With `VIBE_TEMP_DIR` set to a folder that is there and can be written, all
 that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e/<worktree>-<mark of its path>.noindex/`, and
