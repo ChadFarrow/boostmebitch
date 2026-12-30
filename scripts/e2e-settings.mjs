@@ -98,7 +98,7 @@ const sections = {
     t.equal('"Sync my bookmarks" is in the group of what is the same on all devices, and off', await js(`(() => { const r = ${row('sync-bookmarks')};
       return [r?.closest('section')?.querySelector('h3').textContent, r?.getAttribute('aria-checked')]; })()`), ['The same on all my devices', 'false']);
     t.ok('no REMOVE button before its row is open', !(await js(`/remove from nostr/i.test([...document.querySelectorAll('button')].map((b) => b.textContent).join(' '))`)));
-    t.ok('the reset says what a press turns on, and where boosts go', await js(`/Boosts go to My feed\\. My mutes.*go\\s+on\\./.test(document.querySelector('[data-nostr-reset]').parentElement.textContent)`));
+    t.ok('the reset says what a press turns on, and where boosts go', await js(`/Boosts go to My feed, and streamed sats to None\\. My mutes.*go\\s+on\\./.test(document.querySelector('[data-nostr-reset]').parentElement.textContent)`));
     await press(row('sync-settings')); await press(row('copies'));
     t.ok('"Copies on Nostr": what is on says to turn it off first, what is off has its button', await until(`!!document.querySelector('[data-settings-remove] button')`, 3000) && await js(`${row('copies')}.getAttribute('aria-expanded') === 'true'`));
     await press(`document.querySelector('[data-nostr-more] summary')`);

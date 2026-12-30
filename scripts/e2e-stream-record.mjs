@@ -750,6 +750,9 @@ const SECTIONS = {
     await shotRow('row-anon-phone');
     await choose('None');
     t.equal('...and None, which is written down as an answer', [await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], ['None', 'none']);
+    await choose('My feed');
+    await tap(`document.querySelector('[data-nostr-reset]')`); await wait(300);
+    t.equal('RESET TO DEFAULTS: on None, and as if nothing was ever chosen', [await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], ['None', null]);
     // The other states of the row, as pictures and at the same width.
     const looks = async (name, seed, says) => {
       await fresh(seed);
