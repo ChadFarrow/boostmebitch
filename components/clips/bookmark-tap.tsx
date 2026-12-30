@@ -138,9 +138,10 @@ export function BookmarkLine({ tap, className = '' }: { tap: BookmarkTap; classN
 }
 
 /** The list stands under New clips, which come from the network and push it down: hold it at the
- *  top of the screen until they are here, or until the person does something. */
-function landOnBookmarks(): void {
-  const until = Date.now() + 3000;
+ *  top of the screen until they are here, or until the person does something. The account menu
+ *  calls it at the press, so the page itself has some time to come first. */
+export function landOnBookmarks(): void {
+  let until = Date.now() + 20_000;
   const acts = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
   let focused = false;
   const stop = () => { clearInterval(timer); acts.forEach((a) => window.removeEventListener(a, stop)); };
@@ -150,7 +151,7 @@ function landOnBookmarks(): void {
     if (!el) return;
     const off = el.getBoundingClientRect().top - (parseFloat(getComputedStyle(el).scrollMarginTop) || 0);
     if (Math.abs(off) > 2) el.scrollIntoView({ block: 'start', behavior: 'instant' });
-    if (!focused) { focused = true; el.querySelector<HTMLElement>('h3')?.focus({ preventScroll: true }); }
+    if (!focused) { focused = true; until = Date.now() + 3000; el.querySelector<HTMLElement>('h3')?.focus({ preventScroll: true }); }
   }, 100);
   acts.forEach((a) => window.addEventListener(a, stop, { passive: true }));
 }

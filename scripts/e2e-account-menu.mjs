@@ -18,6 +18,8 @@
 //   5. Signed out, with and without a wallet: the ways in, the theme, Settings, the bug report.
 //   7. PLAYLISTS=1, a build with community playlists: "My playlists" stands after All favorites and
 //      opens the visitor's own section of /playlists, its heading just under the pinned switch.
+//   8. PLAYLISTS=1 is a build with clips too: "My bookmarks" stands under "My clips" with the number
+//      of the list that this person sees, and lands on its heading, with the focus there.
 //   6. 320 x 568 and 390: no horizontal overflow, and the last row is in reach above the dock.
 //      375 x 667 with something playing: all of it, with no scroll.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -27,15 +29,15 @@ import { openSignedInPage } from './signed-in-page.mjs';
 const P = await openSignedInPage('accountmenu');
 const { js, until, send, MENU, press, row, key } = P;
 const t = checker();
-// "My clips" is only in a build with NEXT_PUBLIC_CLIPS=on, and "google" only with a client id.
-const rows = () => js(`[...(${MENU}?.querySelectorAll('[data-menu-row]') ?? [])].map((b) => b.dataset.menuRow).filter((id) => id !== 'my-clips' && id !== 'google')`);
+// "google" is there only with a client id.
+const rows = () => js(`[...(${MENU}?.querySelectorAll('[data-menu-row]') ?? [])].map((b) => b.dataset.menuRow).filter((id) => id !== 'google')`);
 const colour = (cls) => js(`(() => { const d = document.createElement('span'); d.className = ${JSON.stringify(cls)}; document.body.appendChild(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`);
 
 await P.size(390, 844);
 console.log('\n1. The rows');
 await P.start();
 t.ok('the menu opens', await P.openMenu());
-t.equal('what is used often, and nothing else', await rows(), ['all-favorites', ...(process.env.PLAYLISTS ? ['my-playlists'] : []), 'downloads', 'theme', 'settings', 'bug', 'signout']);
+t.equal('what is used often, and nothing else', await rows(), ['all-favorites', ...(process.env.PLAYLISTS ? ['my-playlists', 'my-clips', 'my-bookmarks'] : []), 'downloads', 'theme', 'settings', 'bug', 'signout']);
 t.ok('the header has the stamp, and no Edit profile or My boosts (Chad, 2026-12-29)', await js(`/NOSTR ACCOUNT/.test(${MENU}.querySelector('[data-menu-stamp]')?.textContent ?? '') && !/edit profile|my boosts/i.test(${MENU}.textContent)`));
 const look = await js(`[...${MENU}.querySelectorAll('[data-menu-row]')].map((b) => { const l = b.querySelector('[data-row-label]'); const g = b.querySelector('[data-row-glyph]');
   return { id: b.dataset.menuRow, role: b.getAttribute('role'), h: Math.round(b.getBoundingClientRect().height), x: l && Math.round(l.getBoundingClientRect().left), glyph: !!(g?.textContent.trim() || b.querySelector('svg')) }; })`);
@@ -169,6 +171,44 @@ if (process.env.PLAYLISTS) {
   await P.start(); await P.openMenu(); await press(row('my-playlists'));
   await until(`location.pathname === '/playlists'`, 15000); await js('history.back()');
   t.ok('Back returns to the page before, in one step', await until(`location.pathname === '/listen'`, 8000));
+}
+
+if (process.env.PLAYLISTS) {
+  console.log('\n8. My bookmarks');
+  const mark = (id) => ({ id, at: Date.now(), t: 200, feedGuid: '00000000-0000-4000-8000-000000000071', itemGuid: `item-${id}`, enclosureUrl: 'http://127.0.0.1:9/a.mp3', episodeTitle: `Episode ${id}`, showTitle: 'A show', image: 'http://127.0.0.1:9/a.png' });
+  const list = (...ids) => JSON.stringify({ marks: ids.map(mark), gone: [] });
+  const HEAD = `document.querySelector('#clip-bookmarks h3')`;
+  // The heading under the pinned header, where a person sees it, with the focus.
+  const LANDED = `location.pathname === '/podcasts/clips' && !${MENU} && document.activeElement === ${HEAD} && ${HEAD}.textContent === 'Bookmarks' && (() => { const y = ${HEAD}.getBoundingClientRect().top; return y >= document.querySelector('header').getBoundingClientRect().bottom - 1 && y < innerHeight / 2; })()`;
+  const where = () => js(`JSON.stringify([location.pathname + location.hash, Math.round(${HEAD}?.getBoundingClientRect().top), document.activeElement?.outerHTML.slice(0, 90)])`);
+  for (const [w, h] of [[390, 844], [320, 568], [1280, 900]]) {
+    await P.size(w, h, w < 1000);
+    await P.start({ extra: { 'bmb:clip_bookmarks': list('a', 'b', 'c') } }); await P.openMenu();
+    t.equal(`${w}: the number of this device's list`, await P.value('my-bookmarks'), '3');
+    await press(row('my-bookmarks'));
+    t.ok(`${w}: it lands on the heading, with the focus, the menu closed`, await until(LANDED, 20000), await where());
+    t.equal(`${w}: ...and the list has that many`, await js(`document.querySelectorAll('[data-clip-bookmark]').length`), 3);
+    await wait(1500);
+    t.ok(`${w}: ...and it stays there`, await js(LANDED), await where());
+    await js('window.scrollTo(0, 0)'); await wait(200);
+    await P.openMenu(); await press(row('my-bookmarks'));
+    t.ok(`${w}: a press on the page itself goes there again`, await until(LANDED, 5000), await where());
+    t.ok(`${w}: no sideways scroll`, await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
+  }
+  await P.size(390, 844);
+  await P.start(); await P.openMenu();
+  t.equal('no bookmarks: no number', await P.value('my-bookmarks'), null);
+  await js(`${row('my-bookmarks')}.focus()`); await key('Enter', 'Enter', 13);
+  t.ok('...and Enter lands on the heading of the empty list', await until(`${LANDED} && !!document.querySelector('[data-clip-bookmarks-empty]')`, 20000), await where());
+  // An account with "Sync my bookmarks" has its own list. "stopped" keeps that list, and asks nothing.
+  await P.start({ extra: { 'bmb:clip_bookmarks': list('a', 'b', 'c'), [`bmb:bookmark_sync:${P.npub}`]: 'stopped', [`bmb:clip_bookmarks:${P.npub}`]: list('d', 'e') } });
+  await P.openMenu();
+  t.equal('a synced list: its number, not the one of the device', await P.value('my-bookmarks'), '2');
+  await press(row('my-bookmarks')); await until(LANDED, 20000);
+  t.equal('...the number that the list shows', await js(`document.querySelectorAll('[data-clip-bookmark]').length`), 2);
+  await js(`localStorage.setItem('bmb:clip_bookmarks:${P.npub}', ${JSON.stringify(list('d', 'e', 'f'))})`);
+  await P.openMenu();
+  t.ok('another tab added one: the menu reads it when it opens', await until(`${row('my-bookmarks')}?.querySelector('[data-row-value]')?.textContent === '3'`, 3000), await P.value('my-bookmarks'));
 }
 
 if (process.env.SHOTS) {
