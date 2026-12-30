@@ -65,8 +65,9 @@
 // invent: the double redirect, the `.wav`, the query string that is part of the
 // signature.
 
-import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, groupDownloads, newEpisodesBatchPlan, playlistPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
+import { DOWNLOAD_GATE_TICK_MS, MAX_DOWNLOAD_BYTES, MAX_RESTARTS, ORPHAN_RUN_MS, PARTIAL_KEEP_MS, PART_BYTES, PART_MAX_AGE_MS, blobMediaType, canContinue, dueOnOpen, heldPrefix, openVerdict, orphanRuns, partialEndVerdict, partsVerdict, restBytes, savedWords, MAX_EMPTY_PIECES, MAX_PIECES, PROXY_PIECE_MS, PROXY_START_HEADER, PROXY_TIME_LIMIT_MS, PROXY_TOTAL_HEADER, PROXY_VALIDATOR_HEADER, brokeOffMessage, brokenReadMessage, endPieceAt, endedLong, isQuotaError, noSpaceMessage, storeFailedMessage, parseResumeFrom, pieceMatches, pieceVerdict, resumeVerdict, sourceValidator, stoppedShortMessage, DownloadSlots, MAX_DOWNLOADS_AT_ONCE, SLOW_DOWNLOAD_BYTES_PER_SEC, SLOW_DOWNLOAD_WINDOW_MS, albumPlan, batchStep, findDownloads, foundCount, groupDownloads, newEpisodesBatchPlan, playlistPlan, chaptersRequestUrl, downloadFailureMessage, downloadKey, isDownloadable, proxiedAudioUrl, roomVerdict, transcriptRequestUrl } from '../lib/downloads/download-rules.ts';
 import { boostFeedId, deletesAfterPlay, downloadEpisodeId, downloadFeedId, downloadParentFeed, downloadSection, favoriteIdsFor, isHlsUrl, ownFeedId, playlistRowId } from '../lib/util.ts';
+import { feedFinds, filterFinds, filterWords, itemFinds } from '../lib/text-filter.ts';
 import { readFileSync } from 'node:fs';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -131,6 +132,15 @@ const shape = (items) => items.map((it) => (it.kind === 'one' ? it.record.key : 
 function checkGroups(label, records, expected, { alsoNaive = false } = {}) {
   compare(label, shape(groupDownloads(records)), expected);
   vectors.push({ label, kind: 'groups', args: [records], alsoNaive });
+}
+
+/** A findDownloads vector: what is typed, the records (each with its `artist`), and per entry why it
+ *  was found, the downloads it shows (what its DELETE takes) and how many the show has. */
+const findShape = (found) => found.map((f) => [f.by, f.item.kind === 'one' ? [f.item.record.key] : f.item.records.map((r) => r.key), f.all.length]);
+const runFind = (typed, records) => { const w = filterWords(typed); return findDownloads(records, (...x) => filterFinds(w, ...x), (r) => r.artist); };
+function checkFind(label, typed, records, expected, { alsoNaive = false } = {}) {
+  compare(label, findShape(runFind(typed, records)), expected);
+  vectors.push({ label, kind: 'find', args: [typed, records], alsoNaive });
 }
 
 /** A newEpisodesBatchPlan vector (#793): the rows, and the queue's room when
@@ -865,6 +875,37 @@ section('/downloads groups a show\'s downloads into ONE entry, and nothing else'
     [], [],
     // Exempt: the one input every version of this gets right.
     { alsoNaive: true });
+}
+
+// ---------------------------------------------------------------------------
+section('the search box of /downloads: what it finds, and what a DELETE beside it may take');
+// ---------------------------------------------------------------------------
+{
+  const song = (key, title, createdAt) => ({ key, title, feedTitle: 'Tinderbox', feedGuid: 'tb', artist: 'Mellow Cassette', createdAt });
+  const LIB = [
+    song('creatives', 'Creatives', 40), song('density', 'Density', 30), song('time', 'Time', 20),
+    { key: 'ep', title: 'Episode 9', feedTitle: 'Homegrown Hits', feedGuid: 'hh', createdAt: 10 },
+    { key: 'lone', title: 'Copenhagen', feedTitle: 'Copenhagen', feedGuid: 'cph', artist: 'Matt Finlay', createdAt: 5 },
+  ];
+  checkFind('no words: every entry, whole', '  ', LIB, [['name', ['time', 'density', 'creatives'], 3], ['name', ['ep'], 1], ['name', ['lone'], 1]], { alsoNaive: true });
+  // The danger: the entry shows one song, so a DELETE that took the album would remove two unseen.
+  checkFind('found by a song: the entry holds that song only, and knows the album has 3', 'densi', LIB, [['song', ['density'], 3]]);
+  checkFind('found by the album name: whole, as without words', 'TINDER', LIB, [['name', ['time', 'density', 'creatives'], 3]], { alsoNaive: true });
+  checkFind('found by the artist: whole, and it says why', 'mellow', LIB, [['artist', ['time', 'density', 'creatives'], 3]]);
+  checkFind('one download on its own, by its artist', 'finlay', LIB, [['artist', ['lone'], 1]]);
+  checkFind('an episode by its show', 'homegrown', LIB, [['name', ['ep'], 1]], { alsoNaive: true });
+  checkFind('a song and its album in one go', 'time tinder', LIB, [['song', ['time'], 3]]);
+  checkFind('nothing found is an empty list', 'zebra', LIB, [], { alsoNaive: true });
+  compare('foundCount counts downloads, not entries', foundCount(runFind('e', LIB)), 5);
+
+  // The Library pages and /favorites. An item guid is often an address.
+  const single = { title: 'Up To You', podcastTitle: 'Vertical EP', itemGuid: 'https://music.example/up-to-you' };
+  compare('a single by its album', itemFinds('vertical', single), true);
+  compare('a single by its artist, when this device knows it', itemFinds('delta', single, 'Delta OG'), true);
+  compare('a word in the hidden guid finds nothing', itemFinds('music', single), false);
+  compare('the whole guid does', itemFinds(filterWords(single.itemGuid), single), true);
+  compare('a favorite with no title is found by a part of its guid', feedFinds('9f3a', { podcastGuid: 'AA-9F3A-1' }), true);
+  compare('one with a title is not', feedFinds('9f3a', { title: 'Time', podcastGuid: 'AA-9F3A-1' }), false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1694,6 +1735,13 @@ section('Every vector above is replayed against the obvious wrong version');
     for (const r of records) m.set(r.feedGuid, [...(m.get(r.feedGuid) ?? []), r]);
     return [...m.entries()].map(([g, rs]) => ({ kind: 'show', id: `guid:${g}`, records: rs }));
   };
+  // Narrow first, group after: the found song of an album arrives as a plain row, and the
+  // artist is not looked at.
+  const naiveFind = (typed, records) => {
+    const w = typed.trim().toLowerCase();
+    const left = records.filter((r) => `${r.title} ${r.feedTitle}`.toLowerCase().includes(w));
+    return groupDownloads(left).map((item) => ({ item, by: 'name', all: item.kind === 'one' ? [item.record] : item.records }));
+  };
   const naiveAlbum = (tracks) => ({
     fetch: tracks.map((_, i) => i),
     knownBytes: tracks.reduce((n, t) => n + (t.bytes || 0), 0),
@@ -1800,6 +1848,7 @@ section('Every vector above is replayed against the obvious wrong version');
         case 'piece': return JSON.stringify(real ? PIECE_FNS[v.fn](...v.args) : NAIVE_PIECE[v.fn](...v.args));
         case 'gate': return JSON.stringify(simulateGate(real ? DownloadSlots : NAIVE_GATES[v.naive], gateRuns[v.args[0]]));
         case 'groups': return JSON.stringify(shape(real ? groupDownloads(...v.args) : naiveGroups(...v.args)));
+        case 'find': return JSON.stringify(findShape(real ? runFind(...v.args) : naiveFind(...v.args)));
         case 'idem': {
           // The property, not the value: does re-deriving change the answer?
           const f = real ? downloadKey : naiveKey;

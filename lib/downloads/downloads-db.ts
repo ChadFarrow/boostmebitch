@@ -69,6 +69,12 @@ export interface DownloadRecord {
   episodeId?: number;
   title: string;
   feedTitle?: string;
+  /**
+   * The parent feed's `author`, the ARTIST: only for the search box of /downloads and the Library
+   * pages. Nothing may key off it or pay it. Absent when the parent feed was not at hand, and
+   * on records from before 2026-12-30.
+   */
+  feedAuthor?: string;
   image?: string;
   feedImage?: string;
   /**

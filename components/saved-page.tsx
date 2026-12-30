@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { clearShowSelection, useApp } from '@/lib/store';
@@ -22,11 +22,17 @@ import { PodcastCover } from '@/components/podcast-cover';
 import { FavoritesSyncNotice } from '@/components/favorites-sync-notice';
 import {
   DeleteAfterPlaySwitch,
+  downloadArtist,
+  DownloadEntries,
   DownloadRow,
   DownloadSectionBlock,
   DownloadsReadError,
   useDownloadCovers,
+  useFoundDownloads,
 } from '@/components/downloads-page';
+import { keepSearch, LibrarySearchBox, NothingFound, SEARCH_ROOM, useLibrarySearch } from '@/components/filter-box';
+import { feedFinds, filterFinds, itemFinds } from '@/lib/text-filter';
+import { foundCount } from '@/lib/downloads/download-rules';
 import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '@/lib/types';
 
 /**
@@ -58,6 +64,10 @@ import type { DeviceFavorite, FavoriteEpisode, FavoritePodcast, Podcast } from '
  * - **DOWNLOADED never waits for the favorites read**, and offline it comes
  *   first (Chad: "Offline: Music and Podcasts open Saved with Downloaded first").
  *   It draws `/downloads`' own row, section, cover and play path, never a copy.
+ * - **"Search your library"** (Chad, 2026-12-30: "Maybe search here too") narrows what is on the
+ *   page, and asks nobody anything. With words in it each section shows ALL its matches, and a
+ *   section with none is not drawn. A whole list has the same box for that list. The
+ *   words wait for the reader's way back from a show or a list (`keepSearch`).
  */
 export type SavedSide = 'music' | 'podcasts';
 
@@ -191,16 +201,32 @@ function useSavedLibrary(side: SavedSide) {
   return { npub, checking, hydrated, feedRows, itemRows, parents, parentsSettled, sections };
 }
 
+/** The rows of a section that the words find; the section itself with no words. */
+function searchSection(s: Section, words: string, favorites: Record<string, FavoritePodcast>): Section {
+  if (!words) return s;
+  return {
+    ...s,
+    feeds: s.feeds?.filter((r) => {
+      if (!isDevice(r)) return feedFinds(words, r);
+      const p = deviceFavoritePodcast(r);
+      return filterFinds(words, p.title, p.author);
+    }),
+    items: s.items?.filter((r) => itemFinds(words, r, downloadArtist(favorites, r))),
+  };
+}
+const sizeOf = (s: Section) => (s.feeds ?? s.items ?? []).length;
+
+type SavedArtist = { guid: string; title: string; url?: string };
+
 function SavedOverview({ side }: { side: SavedSide }) {
   const { npub, checking, hydrated, feedRows, itemRows, parents, sections } = useSavedLibrary(side);
   const online = useOnline();
-  const { openFeed, openItem } = useListHandoff(ORIGIN[side]);
   const follows = useArtistFollows(npub);
 
   const artists = useMemo(() => {
     if (side !== 'music') return [];
     const seen = new Set<string>();
-    const out: { guid: string; title: string; url?: string }[] = [];
+    const out: SavedArtist[] = [];
     for (const f of feedRows) {
       if (savedSide(f.medium) !== 'music' || f.medium?.trim().toLowerCase() !== 'publisher') continue;
       const g = f.podcastGuid.toLowerCase();
@@ -224,7 +250,20 @@ function SavedOverview({ side }: { side: SavedSide }) {
     [feedRows, itemRows, parents],
   );
 
-  const downloads = <SavedDownloads side={side} />;
+  const stored = useSideDownloads(side);
+  const total = sections.reduce((n, s) => n + sizeOf(s), 0) + artists.length + stored.rows.length;
+  const search = useLibrarySearch(ORIGIN[side].path, hydrated ? total : 0);
+  const { words } = search;
+  const favorites = useApp((s) => s.favorites);
+  const sectionsFound = useMemo(
+    () => (words ? sections.map((s) => searchSection(s, words, favorites)).filter((s) => sizeOf(s) > 0) : sections),
+    [sections, words, favorites],
+  );
+  const artistsFound = useMemo(() => artists.filter((a) => filterFinds(words, a.title)), [artists, words]);
+  const downloadsFound = useFoundDownloads(stored.rows, words);
+  const found = sectionsFound.reduce((n, s) => n + sizeOf(s), 0) + artistsFound.length + foundCount(downloadsFound);
+
+  const downloads = <SavedDownloads side={side} stored={stored} found={downloadsFound} words={words} />;
   const anything = sections.length > 0 || artists.length > 0;
 
   return (
@@ -238,10 +277,16 @@ function SavedOverview({ side }: { side: SavedSide }) {
         </PhoneShort>
       </p>
       <FavoritesSyncNotice />
-      <div className="mt-6 space-y-8">
+      {search.offered && <div className="mt-4"><LibrarySearchBox search={search} what="library" found={found} /></div>}
+      <div className={`mt-6 space-y-8 ${search.searching ? SEARCH_ROOM : ''}`}>
+        {words && found === 0 && (checking
+          ? <p className="text-muted text-sm">loading your favorites…</p>
+          : <NothingFound search={search} all={`${total} things in your library`} />)}
         {!online && downloads}
         {!hydrated ? (
           <p className="text-muted text-sm">loading your favorites…</p>
+        ) : words ? (
+          <SavedSections side={side} sections={sectionsFound} all={sections} artists={artistsFound} parents={parents} words={words} />
         ) : !anything ? (
           checking ? <p className="text-muted text-sm">loading your favorites…</p> : (
             <div className="card p-6">
@@ -254,20 +299,7 @@ function SavedOverview({ side }: { side: SavedSide }) {
             </div>
           )
         ) : (
-          <>
-            {sections.map((s) => (
-              <SavedSection
-                key={s.key}
-                id={s.key}
-                heading={s.heading}
-                count={(s.feeds ?? s.items ?? []).length}
-                allHref={savedListHref(side, { kind: s.kind, medium: s.medium })}
-              >
-                <SectionBody section={s} parents={parents} onOpenFeed={openFeed} onOpenItem={openItem} />
-              </SavedSection>
-            ))}
-            {artists.length > 0 && <ArtistChips artists={artists} />}
-          </>
+          <SavedSections side={side} sections={sections} all={sections} artists={artists} parents={parents} words="" />
         )}
         {online && downloads}
         {hydrated && unknown > 0 && (
@@ -285,6 +317,49 @@ function SavedOverview({ side }: { side: SavedSide }) {
     </div>
   );
 }
+
+/**
+ * The favorites' sections and the artist chips. `memo`: it is drawn again when its rows or the
+ * words change, not on every letter while the phone is still busy with the last one.
+ */
+const SavedSections = memo(function SavedSections({ side, sections, all, artists, parents, words }: {
+  side: SavedSide;
+  /** What to draw: with words, what they found. */
+  sections: Section[];
+  /** Every section, for the true number beside the found one. */
+  all: Section[];
+  artists: SavedArtist[];
+  parents: ReadonlyMap<string, { medium?: string; image?: string }>;
+  words: string;
+}) {
+  const { openFeed, openItem } = useListHandoff(ORIGIN[side]);
+  const keep = () => keepSearch(ORIGIN[side].path, words);
+  return (
+    <>
+      {sections.map((s) => (
+        <SavedSection
+          key={s.key}
+          id={s.key}
+          heading={s.heading}
+          count={sizeOf(s)}
+          of={sizeOf(all.find((x) => x.key === s.key) ?? s)}
+          words={words}
+          onAll={keep}
+          allHref={savedListHref(side, { kind: s.kind, medium: s.medium })}
+        >
+          <SectionBody
+            section={s}
+            parents={parents}
+            onOpenFeed={(p) => { keep(); openFeed(p); }}
+            onOpenItem={(ep) => { keep(); return openItem(ep); }}
+            all={!!words}
+          />
+        </SavedSection>
+      ))}
+      {artists.length > 0 && <ArtistChips artists={artists} everyone={!!words} onLeave={keep} />}
+    </>
+  );
+});
 
 /** A section's tiles or rows: the first few on the page, every one on its list. */
 function SectionBody({ section, parents, onOpenFeed, onOpenItem, all = false }: {
@@ -331,10 +406,33 @@ function knownHeading(list: { kind: 'feeds' | 'items'; medium: string }): string
   return null;
 }
 
+/** A whole list's tiles or rows. `memo` as `SavedSections` is, and a list can be hundreds long. */
+const ListRows = memo(function ListRows({ section, parents, origin, words }: {
+  section: Section;
+  parents: ReadonlyMap<string, { medium?: string; image?: string }>;
+  origin: ShowOrigin;
+  words: string;
+}) {
+  const { openFeed, openItem } = useListHandoff(origin);
+  const leave = () => {
+    listScroll = { path: origin.path, y: window.scrollY };
+    keepSearch(origin.path, words);
+  };
+  return (
+    <SectionBody
+      section={section}
+      parents={parents}
+      onOpenFeed={(p) => { leave(); openFeed(p); }}
+      onOpenItem={(ep) => { leave(); return openItem(ep); }}
+      all
+    />
+  );
+});
+
 /**
  * One section's whole list: every album (or single, playlist, show, episode),
- * newest first, as the section draws them, with no filter, sort or tabs (Chad,
- * 2026-12-08: "a page that just has the albums"). "Nothing here" is a claim, so
+ * newest first, as the section draws them, with no sort or tabs (Chad,
+ * 2026-12-08: "a page that just has the albums") and, since 2026-12-30, a search box. "Nothing here" is a claim, so
  * it waits for the favorites read and for the parent feeds that place a single.
  */
 function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' | 'items'; medium: string } }) {
@@ -347,16 +445,12 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
   // One object per list (`useListHandoff` wants it stable): the show's back
   // control returns HERE, with this query, and names the list.
   const origin = useMemo<ShowOrigin>(() => ({ path, label: heading ?? ORIGIN[side].label }), [path, heading, side]);
-  const handoff = useListHandoff(origin);
-  const openFeed = (p: Podcast) => {
-    listScroll = { path, y: window.scrollY };
-    handoff.openFeed(p);
-  };
-  const openItem = (ep: FavoriteEpisode) => {
-    listScroll = { path, y: window.scrollY };
-    return handoff.openItem(ep);
-  };
-  const count = section ? (section.feeds ?? section.items ?? []).length : 0;
+  const count = section ? sizeOf(section) : 0;
+  const search = useLibrarySearch(path, count);
+  const { words } = search;
+  const favorites = useApp((s) => s.favorites);
+  const shown = useMemo(() => section && searchSection(section, words, favorites), [section, words, favorites]);
+  const found = shown ? sizeOf(shown) : 0;
   const settled = hydrated && !checking && parentsSettled;
   const drawn = !!section;
 
@@ -384,9 +478,12 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
       <FavoritesSyncNotice />
       {drawn ? (
         <>
-          <p className="text-muted text-sm mt-2">{count === 1 ? '1 saved.' : `${count} saved, newest first.`}</p>
-          <div className="mt-6">
-            <SectionBody section={section} parents={parents} onOpenFeed={openFeed} onOpenItem={openItem} all />
+          <p className="text-muted text-sm mt-2">{words ? `${found} of ${count} saved.` : count === 1 ? '1 saved.' : `${count} saved, newest first.`}</p>
+          {search.offered && <div className="mt-4"><LibrarySearchBox search={search} what={section.heading} found={found} /></div>}
+          <div className={`mt-6 ${search.searching ? SEARCH_ROOM : ''}`}>
+            {words && found === 0
+              ? <NothingFound search={search} all={`${count} ${section.heading}`} />
+              : shown && <ListRows section={shown} parents={parents} origin={origin} words={words} />}
           </div>
         </>
       ) : !settled ? (
@@ -408,10 +505,15 @@ function toPodcast(f: FavoritePodcast): Podcast {
   return { id: f.id, podcastGuid: f.podcastGuid, title: f.title ?? '', author: f.author, image: f.image, artwork: f.artwork, url: f.url };
 }
 
-function SavedSection({ id, heading, count, allHref, allLabel, children }: {
+function SavedSection({ id, heading, count, of = count, words, onAll, allHref, allLabel, children }: {
   id: string;
   heading: string;
+  /** How many the section holds; with `words`, how many of `of` they found. */
   count: number;
+  of?: number;
+  words: string;
+  /** Before the ALL link leaves the page. */
+  onAll?: () => void;
   allHref: string;
   /** The link's words; default `ALL N`. */
   allLabel?: string;
@@ -422,17 +524,18 @@ function SavedSection({ id, heading, count, allHref, allLabel, children }: {
     <section aria-labelledby={headingId} data-saved-section={id} data-saved-count={count}>
       <div className="flex items-baseline justify-between gap-3 mb-3">
         <h2 id={headingId} className="font-mono text-xs uppercase tracking-widest text-muted">
-          {heading} · {count}
+          {heading} · {words ? `${count} of ${of}` : count}
         </h2>
         <Link
           href={allHref}
-          onClick={() => { listScroll = null; }}
+          // The list opens at its top with an empty box, whatever was left there before.
+          onClick={() => { listScroll = null; keepSearch(allHref, ''); onAll?.(); }}
           data-saved-all
           // Every section's link reads "ALL N →"; the name says which list.
-          aria-label={allLabel ? undefined : `All ${count} ${heading}`}
+          aria-label={allLabel ? undefined : `All ${of} ${heading}`}
           className="inline-flex min-h-6 items-center font-mono text-xs uppercase tracking-widest text-bolt hover:underline"
         >
-          {allLabel ?? `all ${count}`} →
+          {allLabel ?? `all ${of}`} →
         </Link>
       </div>
       {children}
@@ -573,10 +676,16 @@ function ItemRows({ rows, parents, onOpen, all }: {
   );
 }
 
-function ArtistChips({ artists }: { artists: { guid: string; title: string; url?: string }[] }) {
+function ArtistChips({ artists, everyone, onLeave }: {
+  artists: SavedArtist[];
+  /** Every chip, no `+N`: a search shows all it found. */
+  everyone: boolean;
+  /** Before a chip leaves the page. */
+  onLeave: () => void;
+}) {
   const step = usePageStep(ORIGIN.music, ARTIST_PATH);
   const [all, setAll] = useState(false);
-  const shown = all ? artists : artists.slice(0, CHIPS);
+  const shown = all || everyone ? artists : artists.slice(0, CHIPS);
   const more = artists.length - shown.length;
   const chip = 'inline-flex max-w-full min-h-8 items-center gap-1.5 rounded border border-line px-2.5 text-xs [@media(hover:hover)]:hover:border-bone/40';
   return (
@@ -588,7 +697,7 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
         {shown.map((a) => (
           <li key={a.guid} className="min-w-0 max-w-full">
             {a.url ? (
-              <a href={artistHref(a.url)} onClick={(e) => step(e, artistHref(a.url!))} className={chip}>
+              <a href={artistHref(a.url)} onClick={(e) => { onLeave(); step(e, artistHref(a.url!)); }} className={chip}>
                 <span aria-hidden className="text-nostr">♡</span><span className="min-w-0 truncate">{a.title}</span>
               </a>
             ) : (
@@ -596,7 +705,7 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
               // guid link looks it up (clearing the selection first, or the
               // page restores the last show instead), under the Music tab,
               // where artists are (`DETAIL_PATHS`, lib/tabs.ts).
-              <Link href={`${DETAIL_PATHS.music}?podcast=${encodeURIComponent(a.guid)}`} onClick={clearShowSelection} className={chip}>
+              <Link href={`${DETAIL_PATHS.music}?podcast=${encodeURIComponent(a.guid)}`} onClick={() => { onLeave(); clearShowSelection(); }} className={chip}>
                 <span aria-hidden className="text-nostr">♡</span><span className="min-w-0 truncate">{a.title}</span>
               </Link>
             )}
@@ -631,21 +740,38 @@ function useSideDownloads(side: SavedSide) {
  * from the stored bytes, its play path). Rendered whatever the favorites read is
  * doing: the downloads are on this device. Podcasts keeps its link at 0,
  * because its list holds "Delete after playing".
+ *
+ * With words in the search box: all that they found, grouped as `/downloads` groups them, under
+ * its rule that no DELETE takes a download the search hides.
  */
-function SavedDownloads({ side }: { side: SavedSide }) {
+function SavedDownloads({ side, stored, found, words }: {
+  side: SavedSide;
+  stored: ReturnType<typeof useSideDownloads>;
+  found: ReturnType<typeof useFoundDownloads>;
+  words: string;
+}) {
   const play = useApp((s) => s.play);
   const currentEpisode = useApp((s) => s.current?.episode);
   const { openFeed } = useListHandoff(ORIGIN[side]);
-  const { ready, readError, rows } = useSideDownloads(side);
+  const { ready, readError, rows } = stored;
   const shown = rows.slice(0, ROWS);
-  const covers = useDownloadCovers(shown);
+  const covers = useDownloadCovers(words ? rows : shown);
+  const show = (d: DownloadRecord) => {
+    keepSearch(ORIGIN[side].path, words);
+    openFeed(dbRowToPodcast(d));
+  };
   const currentKey = downloadManager.storedKeyFor(currentEpisode);
   if (ready && !readError && rows.length === 0 && side === 'music') return null;
+  // A read that failed keeps its line: what it could not read may hold the words.
+  if (words && found.length === 0 && !(readError && rows.length === 0)) return null;
   return (
     <SavedSection
       id={`${side}-downloaded`}
       heading="downloaded"
-      count={rows.length}
+      count={words ? foundCount(found) : rows.length}
+      of={rows.length}
+      words={words}
+      onAll={() => keepSearch(ORIGIN[side].path, words)}
       allHref={savedListHref(side, { kind: 'downloaded' })}
       allLabel={rows.length ? undefined : 'downloads'}
     >
@@ -655,6 +781,8 @@ function SavedDownloads({ side }: { side: SavedSide }) {
         <p className="text-muted text-sm">Couldn&apos;t read your downloads.</p>
       ) : rows.length === 0 ? (
         <p className="text-muted text-sm">Nothing downloaded yet. Downloads also has the switch that deletes an episode after it plays.</p>
+      ) : words ? (
+        <DownloadEntries found={found} words={words} covers={covers} currentKey={currentKey} onPlay={play} onShow={show} />
       ) : (
         <ul className="space-y-2">
           {shown.map((r: DownloadRecord) => (
@@ -664,7 +792,7 @@ function SavedDownloads({ side }: { side: SavedSide }) {
               cover={covers[r.key]}
               isCurrent={r.key === currentKey}
               onPlay={play}
-              onShow={(d) => openFeed(dbRowToPodcast(d))}
+              onShow={show}
             />
           ))}
         </ul>
@@ -692,6 +820,9 @@ function SavedDownloadedList({ side }: { side: SavedSide }) {
   const covers = useDownloadCovers(rows);
   const currentKey = downloadManager.storedKeyFor(currentEpisode);
   const readOk = ready && !readError;
+  const search = useLibrarySearch(DOWNLOADED_ORIGIN[side].path, rows.length);
+  const { words } = search;
+  const found = useFoundDownloads(rows, words);
   return (
     <div data-saved-page={side} data-saved-list="downloaded" data-saved-count={readOk ? rows.length : undefined}>
       <BackToSaved side={side} />
@@ -699,7 +830,9 @@ function SavedDownloadedList({ side }: { side: SavedSide }) {
       <p className="text-muted text-sm mt-2">
         {side === 'music' ? 'The music on this device. It plays with no connection.' : 'The episodes on this device. They play with no connection.'}
       </p>
-      <div className="mt-6 space-y-6">
+      {search.offered && <div className="mt-4"><LibrarySearchBox search={search} what="downloads" found={foundCount(found)} /></div>}
+      <div className={`mt-6 space-y-6 ${search.searching ? SEARCH_ROOM : ''}`}>
+        {words && found.length === 0 && <NothingFound search={search} all={`${rows.length} downloads`} />}
         {!ready && <p className="text-muted text-sm">Reading your downloads…</p>}
         {readError && <DownloadsReadError />}
         {ready && (
@@ -708,11 +841,16 @@ function SavedDownloadedList({ side }: { side: SavedSide }) {
             title={side === 'music' ? 'Music' : 'Podcasts'}
             noun={side === 'music' ? 'music' : 'podcast'}
             rows={rows}
+            found={found}
+            words={words}
             empty={readOk && rows.length === 0 ? 'Nothing downloaded yet.' : null}
             covers={covers}
             currentKey={currentKey}
             onPlay={play}
-            onShow={(d) => openFeed(dbRowToPodcast(d))}
+            onShow={(d) => {
+              keepSearch(DOWNLOADED_ORIGIN[side].path, words);
+              openFeed(dbRowToPodcast(d));
+            }}
             canDelete={readOk}
           >
             {side === 'podcasts' && <DeleteAfterPlaySwitch />}

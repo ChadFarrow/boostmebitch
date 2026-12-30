@@ -8,12 +8,15 @@ import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { dbRowToEpisode, dbRowToPodcast, type DownloadRecord } from '@/lib/downloads/downloads-db';
 import { estimateUsage } from '@/lib/downloads/downloads-cache';
-import { canContinue, groupDownloads, savedWords } from '@/lib/downloads/download-rules';
+import { canContinue, downloadGroupName, findDownloads, foundCount, savedWords, type FoundDownload } from '@/lib/downloads/download-rules';
 import type { PartialRow } from '@/lib/downloads/downloads-parts';
 import { PodcastCover } from '@/components/podcast-cover';
 import { storage } from '@/lib/storage';
 import { downloadSection } from '@/lib/util';
-import { resolvePodcastByGuid } from '@/lib/podcast-meta';
+import { cachedPodcastByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
+import { filterFinds } from '@/lib/text-filter';
+import { keepSearch, LibrarySearchBox, NothingFound, SEARCH_ROOM, useLibrarySearch } from '@/components/filter-box';
+import type { FavoritePodcast } from '@/lib/types';
 
 /**
  * The download library at `/downloads`.
@@ -49,9 +52,33 @@ import { resolvePodcastByGuid } from '@/lib/podcast-meta';
  * (lib/util.ts, pinned by check:downloads) is that switch's own rule, so a row
  * under Podcasts is one the switch may remove and a row under Music one it
  * never does — a record with no medium is listed under Music.
+ *
+ * THE SEARCH BOX (Chad, 2026-12-30) narrows both sections and the unfinished list
+ * (`findDownloads`). WHILE IT HOLDS WORDS, NO DELETE TAKES WHAT IT HIDES: DELETE ALL and a
+ * section's DELETE are gone, a show found by some of its songs offers those songs only, and a
+ * question that was open goes away when the words change.
  */
 
 const DOWNLOADS_ORIGIN = { path: '/downloads', label: 'downloads' };
+
+/**
+ * The artist of a download, from what is on this device: its own record, the reader's
+ * favorites, or the kept Podcast Index record of its feed. Never a request: this page works
+ * offline. `undefined` for an older download whose feed none of them holds.
+ */
+export function downloadArtist(
+  favorites: Record<string, FavoritePodcast>,
+  r: Pick<DownloadRecord, 'feedAuthor' | 'feedGuid'>,
+): string | undefined {
+  if (r.feedAuthor || !r.feedGuid) return r.feedAuthor;
+  return favorites[r.feedGuid]?.author ?? cachedPodcastByGuid(r.feedGuid)?.author;
+}
+
+/** `rows` as the entries that `words` find; every entry with no words. */
+export function useFoundDownloads(rows: DownloadRecord[], words: string): FoundDownload<DownloadRecord>[] {
+  const favorites = useApp((s) => s.favorites);
+  return findDownloads(rows, (...texts) => filterFinds(words, ...texts), (r) => (words ? downloadArtist(favorites, r) : undefined));
+}
 
 export function DownloadsPage() {
   useDownloadsVersion();
@@ -70,6 +97,15 @@ export function DownloadsPage() {
   const currentKey = downloadManager.storedKeyFor(currentEpisode);
   const podcastRows = rows.filter((r) => downloadSection(r.feedMedium) === 'podcasts');
   const musicRows = rows.filter((r) => downloadSection(r.feedMedium) === 'music');
+  const favorites = useApp((s) => s.favorites);
+  const search = useLibrarySearch(DOWNLOADS_ORIGIN.path, rows.length + unfinished.length);
+  const { words, searching } = search;
+  const podcastsFound = useFoundDownloads(podcastRows, words);
+  const musicFound = useFoundDownloads(musicRows, words);
+  const unfinishedFound = words
+    ? unfinished.filter((p) => filterFinds(words, p.record.title, p.record.feedTitle, downloadArtist(favorites, p.record)))
+    : unfinished;
+  const found = foundCount(podcastsFound) + foundCount(musicFound) + unfinishedFound.length;
   // A section may say it is empty only once the read answered.
   const readOk = ready && !readError;
 
@@ -80,6 +116,8 @@ export function DownloadsPage() {
   useEffect(refreshQuota, [refreshQuota, rows.length, unfinished.length]);
 
   const [confirmClear, setConfirmClear] = useState(false);
+  // An open "REALLY DELETE ALL?" does not wait behind a search.
+  if (searching && confirmClear) setConfirmClear(false);
 
   const covers = useDownloadCovers(rows);
 
@@ -94,6 +132,7 @@ export function DownloadsPage() {
       ? own
       : (await resolvePodcastByGuid(r.feedGuid).catch(() => null)) ?? own;
     selectPodcast(podcast);
+    keepSearch(DOWNLOADS_ORIGIN.path, search.typed);
     // AFTER selectPodcast — that action clears `showOrigin`, so setting it first
     // would be undone without the caller knowing the field exists.
     setShowOrigin(DOWNLOADS_ORIGIN);
@@ -134,7 +173,8 @@ export function DownloadsPage() {
             ← HOME
           </Link>
           {/* Not while the read failed: ALL would include downloads nobody can see. */}
-          {ready && !readError && (rows.length > 0 || unfinished.length > 0) && (
+          {/* Nor while a search hides some of them. */}
+          {ready && !readError && !searching && (rows.length > 0 || unfinished.length > 0) && (
             <button
               type="button"
               className="btn-ghost text-xs"
@@ -149,11 +189,16 @@ export function DownloadsPage() {
         </div>
       </header>
 
+      <LibrarySearchBox search={search} what="downloads" found={found} />
+
+      <div className={`space-y-6 ${searching ? SEARCH_ROOM : ''}`}>
+      {words && found === 0 && <NothingFound search={search} all={`${rows.length + unfinished.length} downloads`} />}
+
       {/* The quota is the BROWSER'S LIMIT for this site, not free space (Chad,
           2026-12-05: "699 MB of 123 GB used" read as 122 GB free). No web API
           reports free disk space, and the disk can fill long before the limit,
           so the line names the number for what it is. */}
-      {quota && (
+      {quota && !searching && (
         <p data-storage-line className="font-mono text-[11px] text-muted">
           {fmtBytes(quota.usage) ?? '0 B'} stored by this site. This browser lets it keep up to {fmtBytes(quota.quota) ?? '—'}; the device can fill up first.
         </p>
@@ -169,13 +214,13 @@ export function DownloadsPage() {
         </p>
       )}
 
-      {unfinished.length > 0 && (
+      {unfinishedFound.length > 0 && (
         <section aria-labelledby="dl-unfinished" className="space-y-2">
           <h2 id="dl-unfinished" className="font-mono text-xs uppercase tracking-wider text-muted">
             Not finished
           </h2>
           <ul className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-3 lg:items-start">
-            {unfinished.map((p) => <UnfinishedRow key={p.key} row={p} />)}
+            {unfinishedFound.map((p) => <UnfinishedRow key={p.key} row={p} />)}
           </ul>
         </section>
       )}
@@ -189,6 +234,8 @@ export function DownloadsPage() {
         title="Podcasts"
         noun="podcast"
         rows={podcastRows}
+        found={podcastsFound}
+        words={words}
         empty={readOk && podcastRows.length === 0 && musicRows.length > 0 ? 'No podcast episodes downloaded.' : null}
         covers={covers}
         currentKey={currentKey}
@@ -205,6 +252,8 @@ export function DownloadsPage() {
           title="Music"
           noun="music"
           rows={musicRows}
+          found={musicFound}
+          words={words}
           empty={null}
           covers={covers}
           currentKey={currentKey}
@@ -214,7 +263,7 @@ export function DownloadsPage() {
         />
       )}
 
-      {ready && rows.length > 0 && (
+      {ready && rows.length > 0 && !searching && (
         // Eviction is expected rather than exceptional, and saying so here is
         // cheaper than a support conversation. iOS drops an origin's storage
         // under pressure without telling anyone; `requestPersistence()` asks not
@@ -224,6 +273,7 @@ export function DownloadsPage() {
           the episode simply streams again the next time you play it.
         </p>
       )}
+      </div>
     </div>
   );
 }
@@ -300,6 +350,9 @@ type Play = ReturnType<typeof useApp.getState>['play'];
  * takes everything. Hidden while the read failed (`canDelete`), as DELETE ALL
  * is: it would take downloads nobody can see.
  *
+ * **With words in the search box it lists what they found, all of it, and has no DELETE**: a
+ * press there would take the downloads that the search hides. With nothing found it is not drawn.
+ *
  * A Saved page's DOWNLOADED list draws its side's section with this too
  * (components/saved-page.tsx), so the two pages group and delete alike.
  */
@@ -308,6 +361,8 @@ export function DownloadSectionBlock({
   title,
   noun,
   rows,
+  found,
+  words,
   empty,
   covers,
   currentKey,
@@ -321,6 +376,9 @@ export function DownloadSectionBlock({
   /** The word in "Delete 9 <noun> downloads". */
   noun: string;
   rows: DownloadRecord[];
+  /** `useFoundDownloads(rows, words)`: the entries to draw. */
+  found: FoundDownload<DownloadRecord>[];
+  words: string;
   /** The line shown when the section has no rows, or null for none. */
   empty: string | null;
   covers: Record<string, string>;
@@ -332,10 +390,13 @@ export function DownloadSectionBlock({
 }) {
   const [asking, setAsking] = useState(false);
   const headingId = useId();
-  const size = fmtBytes(rows.reduce((n, r) => n + (r.sizeBytes || 0), 0));
-  const showDelete = canDelete && rows.length > 0;
+  const shown = found.flatMap((f) => (f.item.kind === 'one' ? [f.item.record] : f.item.records));
+  const size = fmtBytes(shown.reduce((n, r) => n + (r.sizeBytes || 0), 0));
+  const showDelete = canDelete && rows.length > 0 && !words;
+  if (words && asking) setAsking(false);
+  if (words && shown.length === 0) return null;
   return (
-    <section aria-labelledby={headingId} data-dl-section={id} data-dl-count={rows.length} className="space-y-3">
+    <section aria-labelledby={headingId} data-dl-section={id} data-dl-count={shown.length} className="space-y-3">
       <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
           <h2 id={headingId} className="font-display text-xl">{title}</h2>
@@ -343,7 +404,7 @@ export function DownloadSectionBlock({
             // The size is the number read before pressing DELETE: it wraps
             // under the title on a narrow screen rather than being cut.
             <span className="whitespace-nowrap font-mono text-xs text-muted">
-              {[`${rows.length} download${rows.length === 1 ? '' : 's'}`, size].filter(Boolean).join(' · ')}
+              {[`${words ? `${shown.length} of ` : ''}${rows.length} download${rows.length === 1 ? '' : 's'}`, size].filter(Boolean).join(' · ')}
             </span>
           )}
         </div>
@@ -381,36 +442,58 @@ export function DownloadSectionBlock({
           </button>
         </div>
       )}
-      {children}
+      {!words && children}
       {rows.length === 0 && empty && <p className="font-mono text-[11px] text-muted">{empty}</p>}
-      {/* Two columns from lg:, `items-start` so an opened <ShowGroup> grows
-          alone instead of stretching the card beside it. */}
-      {rows.length > 0 && (
-        <ul className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-3 lg:items-start">
-          {groupDownloads(rows).map((item) =>
-            item.kind === 'one' ? (
-              <DownloadRow
-                key={item.record.key}
-                r={item.record}
-                cover={covers[item.record.key]}
-                isCurrent={currentKey === item.record.key}
-                onPlay={onPlay}
-                onShow={onShow}
-              />
-            ) : (
-              <ShowGroup
-                key={item.id}
-                records={item.records}
-                covers={covers}
-                currentKey={currentKey}
-                onPlay={onPlay}
-                onShow={onShow}
-              />
-            ),
-          )}
-        </ul>
+      {found.length > 0 && (
+        <DownloadEntries found={found} words={words} covers={covers} currentKey={currentKey} onPlay={onPlay} onShow={onShow} />
       )}
     </section>
+  );
+}
+
+/** The entries of a section: a row for a download on its own, one that opens for a show. */
+export function DownloadEntries({ found, words, covers, currentKey, onPlay, onShow }: {
+  found: FoundDownload<DownloadRecord>[];
+  words: string;
+  covers: Record<string, string>;
+  currentKey: string | null;
+  onPlay: Play;
+  onShow: (r: DownloadRecord) => void;
+}) {
+  const favorites = useApp((s) => s.favorites);
+  return (
+    // Two columns from lg:, `items-start` so an opened <ShowGroup> grows
+    // alone instead of stretching the card beside it.
+    <ul className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-3 lg:items-start">
+      {found.map(({ item, all, by }) => {
+        // Found by the artist, whom the entry does not name: say it, or it reads as a mistake.
+        const artist = by === 'artist' ? all.map((r) => downloadArtist(favorites, r)).find(Boolean) : undefined;
+        return item.kind === 'one' ? (
+          <DownloadRow
+            key={item.record.key}
+            r={item.record}
+            cover={covers[item.record.key]}
+            isCurrent={currentKey === item.record.key}
+            onPlay={onPlay}
+            onShow={onShow}
+            artist={artist}
+          />
+        ) : (
+          <ShowGroup
+            key={item.id}
+            records={item.records}
+            all={all}
+            foundBySong={by === 'song' ? words : null}
+            words={words}
+            artist={artist}
+            covers={covers}
+            currentKey={currentKey}
+            onPlay={onPlay}
+            onShow={onShow}
+          />
+        );
+      })}
+    </ul>
   );
 }
 
@@ -508,6 +591,7 @@ export function DownloadRow({
   onPlay,
   onShow,
   nested = false,
+  artist,
 }: {
   r: DownloadRecord;
   cover: string | undefined;
@@ -515,6 +599,8 @@ export function DownloadRow({
   onPlay: Play;
   onShow: (r: DownloadRecord) => void;
   nested?: boolean;
+  /** Said on a row that a search found by its artist. */
+  artist?: string;
 }) {
   return (
     <li
@@ -550,6 +636,7 @@ export function DownloadRow({
               .filter(Boolean)
               .join(' · ')}
           </span>
+          {artist && <FoundArtist name={artist} />}
           {/* A line of its own: on a phone it pushed the length and the age off the one above. */}
           {r.mainFile && <span className="block font-mono text-[11px] sm:text-xs text-muted">audio only</span>}
         </span>
@@ -592,40 +679,63 @@ export function DownloadRow({
  * with one press, so it takes the same two-step shape as DOWNLOAD ALBUM on the
  * way in, and CANCEL means the same thing it means there: nothing has happened.
  *
+ * **Found by one of its songs, it opens by itself and holds the found songs only** (`foundBySong`),
+ * and so does its DELETE, which then says "1 of 14". The reader can close it; other words
+ * open it again, and with the box empty it is as it was before.
+ *
  * **The border marks the group holding what is playing**, so a closed group
  * still says where the current track is. Inside, the row carries it.
  */
 function ShowGroup({
   records,
+  all,
+  foundBySong,
+  words,
+  artist,
   covers,
   currentKey,
   onPlay,
   onShow,
 }: {
+  /** The downloads this entry shows, and the only ones its DELETE takes. */
   records: DownloadRecord[];
+  /** Every download of the show. */
+  all: DownloadRecord[];
+  /** The words that found some of its songs and not the show itself, else null. */
+  foundBySong: string | null;
+  words: string;
+  artist?: string;
   covers: Record<string, string>;
   currentKey: string | null;
   onPlay: Play;
   onShow: (r: DownloadRecord) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openByHand, setOpenByHand] = useState(false);
+  /** The words at which the reader closed what a search had opened. */
+  const [closedAt, setClosedAt] = useState<string | null>(null);
+  const open = foundBySong === null ? openByHand : closedAt !== foundBySong;
   const [asking, setAsking] = useState(false);
+  // Other words, other songs: an open question was about the old ones.
+  const [askedAt, setAskedAt] = useState(words);
+  if (askedAt !== words) { setAskedAt(words); setAsking(false); }
   const listId = useId();
-  const first = records[0];
-  const name = records.find((r) => r.feedTitle)?.feedTitle ?? first.title;
+  const first = all[0];
+  const name = downloadGroupName(all);
   const size = fmtBytes(records.reduce((n, r) => n + (r.sizeBytes || 0), 0));
-  const count = `${records.length} downloaded`;
-  const holdsCurrent = records.some((r) => r.key === currentKey);
+  const some = records.length < all.length;
+  const ofAll = some ? `${records.length} of ${all.length}` : `${records.length}`;
+  const count = `${ofAll} downloaded`;
+  const holdsCurrent = all.some((r) => r.key === currentKey);
   // The stored cover of any member: an album's tracks share their art, and a
   // group must paint offline exactly as its rows do.
-  const cover = records.map((r) => covers[r.key]).find(Boolean);
+  const cover = all.map((r) => covers[r.key]).find(Boolean);
 
   return (
     <li className={`card p-3 lg:p-4 ${holdsCurrent ? 'border-bolt/60' : ''}`}>
       <div className="flex items-center gap-3">
         <button
           type="button"
-          onClick={() => setOpen((o) => !o)}
+          onClick={() => (foundBySong === null ? setOpenByHand(!open) : setClosedAt(open ? foundBySong : null))}
           aria-expanded={open}
           aria-controls={listId}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
@@ -653,6 +763,7 @@ function ShowGroup({
               <span className="whitespace-nowrap">{count}</span>
               {size && <span className="whitespace-nowrap">{size}</span>}
             </span>
+            {artist && <FoundArtist name={artist} />}
           </span>
         </button>
         <div className="flex flex-shrink-0 items-center gap-2">
@@ -665,7 +776,7 @@ function ShowGroup({
             type="button"
             onClick={() => setAsking(true)}
             className="btn-ghost text-[11px] sm:text-xs"
-            aria-label={`Delete all ${records.length} downloads of ${name}`}
+            aria-label={some ? `Delete the ${records.length} found of ${all.length} downloads of ${name}` : `Delete all ${records.length} downloads of ${name}`}
           >
             DELETE
           </button>
@@ -674,7 +785,7 @@ function ShowGroup({
       {asking && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="basis-full text-xs text-bone">
-            Delete {records.length} downloads{size ? ` (${size})` : ''}? They stream again when you play them.
+            Delete {ofAll} downloads{size ? ` (${size})` : ''}? {records.length === 1 ? 'It streams again when you play it.' : 'They stream again when you play them.'}
           </span>
           <button
             type="button"
@@ -713,6 +824,10 @@ function ShowGroup({
       )}
     </li>
   );
+}
+
+function FoundArtist({ name }: { name: string }) {
+  return <span data-found-artist className="block truncate font-mono text-[11px] sm:text-xs text-muted">by {name}</span>;
 }
 
 /**
