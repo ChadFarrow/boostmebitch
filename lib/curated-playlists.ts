@@ -58,7 +58,7 @@ export const MUSICL_PUBLISHER_MAKER = 'ChadF';
  * APP a playlist was made on (`COMMUNITY_PLAYLIST_APPS`, below), never by the
  * host of its feed: three entries live on cdn.kolomona.com and one on
  * ericpp.github.io, and every one of them is a v4vmusic.com playlist — its
- * public list names all 18 (measured 2026-12-04, Silvie's on 2026-12-14). The two podtunes.app charts
+ * public list named each one (measured 2026-12-04). The two podtunes.app charts
  * (added 2026-12-08) are the second app's.
  *
  * **The page reads the whole list in ONE request** (`/api/curated-playlists`),
@@ -110,8 +110,11 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   // Chad's pick from v4vmusic.com's public playlists (2026-12-04, "v4v ticked"),
   // newest first. Each owner published the feed. Track counts are the feed's
   // own remote items on that day.
-  // "In The Flow" — Two For Tunestr, 17 tracks.
-  'https://v4vmusic.com/playlist/b8362522-18ef-4fb4-8221-0e3d470c76d8.xml',
+  // Taken off on 2026-12-27 by Chad's decision; do not add them again while the
+  // feed answers 404. v4vmusic.com answered 404 for both feeds since 2026-12-25 at
+  // the latest, and its public list no longer names them:
+  //   "In The Flow" — Two For Tunestr, playlist/b8362522-18ef-4fb4-8221-0e3d470c76d8.xml
+  //   "Silvie's Playlist" — Silvie AKA Dame of the Absurd, playlist/39a09b5a-837f-4868-b0da-561cd35929b9.xml
   // "Nostr Gang" — Nostr Gang, 10 tracks. The one somebody asked BMB to add.
   'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml',
   // "For Sallyforth" — boo-bury, 34 tracks.
@@ -124,12 +127,10 @@ export const COMMUNITY_PLAYLIST_URLS: readonly string[] = [
   'https://v4vmusic.com/playlist/20b23a40-7adc-48c8-9281-9fcbb87814c0.xml',
   // "BTCPhoto favorites" — BTCPhoto, 36 tracks.
   'https://v4vmusic.com/playlist/c78c7559-8f06-4964-9d01-9fd17a0bac23.xml',
-  // "Silvie's Playlist" — Silvie AKA Dame of the Absurd, 94 tracks (2026-12-14).
-  // It had no feed on 2026-12-04; its owner published one since. Chad, 2026-12-14:
-  // "Add all that aren't spam or that I said to hide" — the four he left unticked
-  // on 2026-12-04 (OpenDAW, Urban Disturbance, My music, Songs for Drum Practice)
-  // and the one-track "A" stay out, by his answer that day.
-  'https://v4vmusic.com/playlist/39a09b5a-837f-4868-b0da-561cd35929b9.xml',
+  // Of v4vmusic.com's other public playlists, the four Chad left unticked on
+  // 2026-12-04 (OpenDAW, Urban Disturbance, My music, Songs for Drum Practice) and
+  // the one-track "A" stay out: "Add all that aren't spam or that I said to hide"
+  // (Chad, 2026-12-14).
   // "The College Years Playlist" — Herbivore Fan, 10 tracks. Its owner keeps the
   // feed on ericpp.github.io, not on v4vmusic.
   'https://ericpp.github.io/rss/herbivore_college_years.xml',
@@ -174,14 +175,12 @@ const PODTUNES_PLAYLIST_URLS: readonly string[] = [
  * reads that array as plain quoted strings, by position.
  */
 export const COMMUNITY_PLAYLIST_SOURCES: Readonly<Record<string, string>> = {
-  'https://v4vmusic.com/playlist/b8362522-18ef-4fb4-8221-0e3d470c76d8.xml': 'https://v4vmusic.com/?playlist=cmwphrdls0p1iod01pl6nqa87',
   'https://v4vmusic.com/playlist/aa66cc11-ea7e-40c9-acfb-e78ef2b3ad14.xml': 'https://v4vmusic.com/?playlist=cmq3tm4g2021eod0inlrfp476',
   'https://v4vmusic.com/playlist/ef7bcfb7-68fc-400f-b953-6c547604c357.xml': 'https://v4vmusic.com/?playlist=cmpayn088057uod0iv8vaasbv',
   'https://v4vmusic.com/playlist/2b93eb4b-99b1-4ef5-bee7-4c3483e89604.xml': 'https://v4vmusic.com/?playlist=cmofsioxo3kkrod0jp2m3sujn',
   'https://v4vmusic.com/playlist/a1e0d00d-67fd-4d4b-b1d8-1025f303d63e.xml': 'https://v4vmusic.com/?playlist=cmknl4ld80045od0ivguql60f',
   'https://v4vmusic.com/playlist/20b23a40-7adc-48c8-9281-9fcbb87814c0.xml': 'https://v4vmusic.com/?playlist=cmk2scunq06zwod0i3y3hlp6b',
   'https://v4vmusic.com/playlist/c78c7559-8f06-4964-9d01-9fd17a0bac23.xml': 'https://v4vmusic.com/?playlist=cmja7hml407mhod0igtnv06no',
-  'https://v4vmusic.com/playlist/39a09b5a-837f-4868-b0da-561cd35929b9.xml': 'https://v4vmusic.com/?playlist=cmj39ca83001xod0i7o3edfnk',
   'https://ericpp.github.io/rss/herbivore_college_years.xml': 'https://v4vmusic.com/?playlist=cmffv869200v3od1ydva7dsf2',
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/best-of-lightning-thrashes-playlist-rss.xml': 'https://v4vmusic.com/?playlist=cme7uk1gb0056p91y8rkhctp1',
   'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-025-boostagram-ball-playlist.xml': 'https://v4vmusic.com/?playlist=cme2su0cv0hzcli1xm4kre8lo',

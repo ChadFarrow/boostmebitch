@@ -21,8 +21,11 @@ import { sparkIsFromKey } from './nostr-auth/provision-spark';
 import { useSparkUnbacked } from './spark-backup-switch';
 import { SparkWallet } from './spark-wallet';
 import { WeblnWallet } from './webln-wallet';
-import { StreamRate, StreamedLog, useStreamedLog, useStreamingSummary } from './streaming-settings';
-import { DefaultAmounts, useDefaultAmountsSummary } from './boost-modal/default-amounts';
+import { useStreamingSummary } from './streaming-settings';
+import { usePathname, useRouter } from 'next/navigation';
+import { rememberListPlace } from '@/lib/list-place';
+import { putStep } from '@/lib/page-step';
+import { originOf, settingsHref } from '@/lib/settings-groups';
 
 type Rail = 'nwc' | 'spark' | 'webln';
 
@@ -100,26 +103,23 @@ function getActiveRail(): Rail | null {
   return null;
 }
 
-// The connected view's screens (2026-12-05, from the design Chad picked): one
-// first screen with the balance, the card's warnings, Top up, Switch wallet and
-// four rows, and each row its own screen. `view` is the WalletView the screen
-// was opened in: a new view object (any setView) is a new start, so a Disconnect
-// from Wallet settings and a new connection open on the first screen.
-type Screen = 'main' | 'streaming' | 'amounts' | 'streamed' | 'settings';
+// The connected view's screens: the first one, with the balance, the card's warnings, Top up,
+// Switch wallet and two rows, and "Backup and disconnect". What is spent (streaming, the start
+// amounts, the record) is on Settings › Wallet and payments since 2026-12-27; the second row
+// goes there. `view` is the WalletView the screen was opened in: a new view object (any
+// setView) is a new start, so a Disconnect and a new connection open on the first screen.
+type Screen = 'main' | 'settings';
 type ScreenState = { screen: Exclude<Screen, 'main'>; rail: Rail | null; view: WalletView } | null;
 
-const SCREEN_LABEL: Record<Exclude<Screen, 'main'>, string> = {
-  streaming: 'Streaming',
-  amounts: 'Default amounts',
-  streamed: 'Streamed',
-  settings: 'Wallet settings',
-};
+const SETTINGS_LABEL = 'Backup and disconnect';
 
 interface Props {
   onClose: () => void;
+  /** Open on "Backup and disconnect": Settings › Nostr sends a person there. */
+  openOn?: 'backup' | null;
 }
 
-export function WalletModal({ onClose }: Props) {
+export function WalletModal({ onClose, openOn = null }: Props) {
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
   // A Spark wallet the page-load restore could not open: the picker is the
@@ -129,8 +129,9 @@ export function WalletModal({ onClose }: Props) {
   // A press meant to mark the Spark backup on Nostr and it did not land (#736).
   const sparkTagNote = useApp((s) => (identity && s.sparkTagNote?.npub === identity.npub ? s.sparkTagNote.kind : null));
   const [view, setView] = useState<WalletView>(firstView);
-  const [opened, setOpened] = useState<ScreenState>(null);
-  // The Wallet settings row's value, sent up by the NWC card (its backup on
+  const [opened, setOpened] = useState<ScreenState>(() =>
+    openOn === 'backup' && view.kind === 'connected' && getActiveRail() === 'nwc' ? { screen: 'settings', rail: 'nwc', view } : null);
+  // The Backup and disconnect row's value, sent up by the NWC card (its backup on
   // Nostr) or the Spark card (a wallet with no backup), for the rail that sent it.
   const [settingsValue, setSettingsValue] = useState<{ rail: Rail; value: { text: string; warn: boolean } | null } | null>(null);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -167,7 +168,7 @@ export function WalletModal({ onClose }: Props) {
       body: (
         <p>
           This device knows of no backup of your Spark wallet on Nostr. When another wallet connects
-          here, only its {count} words open it again. Wallet settings shows them.
+          here, only its {count} words open it again. {SETTINGS_LABEL} shows them.
         </p>
       ),
       confirmLabel: 'Switch wallet',
@@ -291,7 +292,6 @@ export function WalletModal({ onClose }: Props) {
 
   function renderBody() {
     if (view.kind === 'connected') {
-      const part = screen === 'main' ? 'main' : screen === 'settings' ? 'settings' : 'none';
       const railValue = settingsValue && settingsValue.rail === activeRail ? settingsValue.value : null;
       return (
         <div className="p-5 space-y-4">
@@ -300,21 +300,18 @@ export function WalletModal({ onClose }: Props) {
               <button ref={backRef} onClick={() => openScreen('main')} className="btn-mini" data-wallet-back>
                 ← Wallet
               </button>
-              {/* Streaming and Default amounts carry their own heading. */}
-              {(screen === 'settings' || screen === 'streamed') && (
-                <h4 className="font-display text-lg leading-tight">{SCREEN_LABEL[screen]}</h4>
-              )}
+              <h4 className="font-display text-lg leading-tight">{SETTINGS_LABEL}</h4>
             </div>
           )}
           {/* The rail card, mounted ONCE for as long as this view lasts, on
               every screen: it holds the top-up invoice, the one-time "restored"
               notice and the backup read, and a remount would lose or repeat
               them. Each card hides the half a screen does not show. */}
-          <div hidden={part === 'none'}>
+          <div>
             {activeRail === 'nwc' && (
               <NwcWallet
                 mode="card"
-                part={part}
+                part={screen}
                 onDisconnected={handleDisconnected}
                 onSettingsValue={(value) => setSettingsValue({ rail: 'nwc', value })}
               />
@@ -322,13 +319,13 @@ export function WalletModal({ onClose }: Props) {
             {activeRail === 'spark' && (
               <SparkWallet
                 mode="card"
-                part={part}
+                part={screen}
                 onDisconnected={handleDisconnected}
                 onSettingsValue={(value) => setSettingsValue({ rail: 'spark', value })}
               />
             )}
             {activeRail === 'webln' && (
-              <WeblnWallet mode="card" part={part} onDisconnected={handleDisconnected} />
+              <WeblnWallet mode="card" part={screen} onDisconnected={handleDisconnected} />
             )}
             {!activeRail && (
               <div className="text-[11px] text-muted">No wallet active.</div>
@@ -348,25 +345,13 @@ export function WalletModal({ onClose }: Props) {
                 </div>
               )}
               <WalletRows
-                npub={identity?.npub}
+                onLeft={onClose}
                 settingsValue={railValue}
                 onOpen={openScreen}
                 rowRef={(key, el) => { rowRefs.current[key] = el; }}
               />
             </>
           )}
-          {/* The amount each boost surface opens with, all three together. It
-              opens ON TOP of an open boost modal, so it and that modal's SET AS
-              DEFAULT re-read on subscribeAmountDefaults (docs/money-boosts.md,
-              "Default amounts"). */}
-          {screen === 'amounts' && <DefaultAmounts />}
-          {/* Streaming lives with the wallet, not in a settings page: it's a
-              standing instruction to spend from THIS wallet without asking
-              again, so the place it's turned on should be the place the user
-              is looking at their balance — and the same place the record of
-              what it has cost them lives. */}
-          {screen === 'streaming' && <StreamRate />}
-          {screen === 'streamed' && <StreamedScreen npub={identity?.npub} />}
         </div>
       );
     }
@@ -525,61 +510,88 @@ export function WalletModal({ onClose }: Props) {
 }
 
 /**
- * The first screen's four rows. Each value is a claim about money or about a
- * backup, so each comes from the same source as the screen it opens: the
- * streaming keys `<StreamRate>` reads, the defaults the boost modals open with,
- * the `bmb:streamed` log `<StreamedLog>` lists, and the NWC card's own reading
- * of the backup on Nostr (`onSettingsValue`). A value that is not known yet is
- * left out, never guessed.
+ * The first screen's two rows. Each value is a claim about money or about a backup, so each
+ * comes from the source of the screen it opens: the streaming keys, and the card's own reading
+ * of the backup (`onSettingsValue`). A value that is not known yet is left out, never guessed.
  */
-function WalletRows({ npub, settingsValue, onOpen, rowRef }: {
-  npub?: string | null;
+function WalletRows({ onLeft, settingsValue, onOpen, rowRef }: {
+  onLeft: () => void;
   settingsValue: { text: string; warn: boolean } | null;
   onOpen: (screen: Screen) => void;
   rowRef: (key: Exclude<Screen, 'main'>, el: HTMLButtonElement | null) => void;
 }) {
-  const streaming = useStreamingSummary();
-  const amounts = useDefaultAmountsSummary();
-  const { entries, total } = useStreamedLog(npub);
-  const streamed = entries.length === 0 ? 'none yet' : `${entries.length} · ${total.toLocaleString()} sats`;
   return (
     <div className="border-t border-bone/15">
-      <WalletRow screen="streaming" glyph="≋" value={streaming} onOpen={onOpen} rowRef={rowRef} />
-      <WalletRow screen="amounts" glyph="⚡" value={amounts} onOpen={onOpen} rowRef={rowRef} />
-      <WalletRow screen="streamed" glyph="◷" value={streamed} onOpen={onOpen} rowRef={rowRef} />
       <WalletRow
-        screen="settings"
+        id="settings"
         glyph="⚙"
+        label={SETTINGS_LABEL}
         value={settingsValue?.text ?? null}
         warn={settingsValue?.warn}
-        onOpen={onOpen}
-        rowRef={rowRef}
+        onClick={() => onOpen('settings')}
+        rowRef={(el) => rowRef('settings', el)}
       />
+      <PaymentSettingsRow onLeft={onLeft} />
     </div>
   );
 }
 
-function WalletRow({ screen, glyph, value, warn = false, onOpen, rowRef }: {
-  screen: Exclude<Screen, 'main'>;
+/**
+ * To Settings › Wallet and payments. This window is an entry of the browser's history
+ * (`use-modal-history.ts`), so it does not close first: the page REPLACES that entry, and the
+ * window goes when the address has changed. Not over another dialog or the open player: a boost
+ * window under this one holds what a person typed, and a new page would lose it.
+ */
+function PaymentSettingsRow({ onLeft }: { onLeft: () => void }) {
+  const streaming = useStreamingSummary();
+  const router = useRouter();
+  const pathname = usePathname();
+  const playerOpen = useApp((s) => s.playerExpanded);
+  const to = settingsHref('wallet');
+  const [covers, setCovers] = useState(true);
+  useEffect(() => setCovers(document.querySelectorAll('[role="dialog"]').length > 1), []);
+  const going = useRef(false);
+  useEffect(() => { if (going.current && pathname === to) onLeft(); }, [pathname, to, onLeft]);
+  if (covers || playerOpen) return null;
+  return (
+    <WalletRow
+      id="payments"
+      glyph="≋"
+      label="Payment settings"
+      value={`Streaming: ${streaming}`}
+      onClick={() => {
+        if (pathname === to) { onLeft(); return; }
+        going.current = true;
+        putStep(to, originOf(pathname, window.location.search));
+        rememberListPlace();
+        router.replace(to);
+      }}
+    />
+  );
+}
+
+function WalletRow({ id, glyph, label, value, warn = false, onClick, rowRef }: {
+  id: string;
   glyph: ReactNode;
+  label: string;
   value: string | null;
   warn?: boolean;
-  onOpen: (screen: Screen) => void;
-  rowRef: (key: Exclude<Screen, 'main'>, el: HTMLButtonElement | null) => void;
+  onClick: () => void;
+  rowRef?: (el: HTMLButtonElement | null) => void;
 }) {
   return (
     <button
       type="button"
-      ref={(el) => rowRef(screen, el)}
-      onClick={() => onOpen(screen)}
-      data-wallet-row={screen}
+      ref={rowRef}
+      onClick={onClick}
+      data-wallet-row={id}
       className="w-full min-h-[52px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm hover:text-bolt"
     >
       <span aria-hidden className="w-4 text-center text-bolt shrink-0">{glyph}</span>
       {/* The value sits UNDER the label, not beside it: beside a label it had
           a third of a 320px row and broke into three lines. */}
       <span className="min-w-0 flex-1">
-        <span className="block">{SCREEN_LABEL[screen]}</span>
+        <span className="block">{label}</span>
         {value && (
           <span data-row-value className={`block text-[11px] ${warn ? 'text-bolt' : 'text-muted'}`}>{value}</span>
         )}
@@ -587,13 +599,4 @@ function WalletRow({ screen, glyph, value, warn = false, onOpen, rowRef }: {
       <span aria-hidden className="text-muted shrink-0">›</span>
     </button>
   );
-}
-
-/** The Streamed screen: the log, open, or a line saying there is none yet. */
-function StreamedScreen({ npub }: { npub?: string | null }) {
-  const { entries } = useStreamedLog(npub);
-  if (entries.length === 0) {
-    return <p className="text-xs text-muted">Nothing streamed yet on this device.</p>;
-  }
-  return <StreamedLog npub={npub} defaultExpanded />;
 }

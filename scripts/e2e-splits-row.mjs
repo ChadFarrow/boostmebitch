@@ -189,8 +189,9 @@ async function setOpen(open) {
   await until(`${ROW}?.querySelector('button').getAttribute('aria-expanded') === '${open}'`, 3000);
 }
 /** Open the player's BOOST and type 100 sats, the minimum: the preview cards
- *  render only for an amount. Nothing is sent. */
-async function openBoost() {
+ *  render only for an amount. Nothing is sent. `rows: false` = the window alone:
+ *  while the payee is checked it lists nobody on purpose (#1017). */
+async function openBoost({ rows = true } = {}) {
   const boost = `[...document.querySelectorAll('button')].find((b) => b.offsetParent !== null && b.title === 'Send a boost' && /BOOST/.test(b.innerText))`;
   await js(`(${boost})?.click()`);
   const field = `(${BOOST_DIALOG})?.querySelector('input[inputmode="numeric"]')`;
@@ -200,6 +201,7 @@ async function openBoost() {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '100');
     el.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
+  if (!rows) return until(`${field}?.value === '100'`, 5000);
   return until(`(${BOOST_DIALOG}).querySelectorAll('.card ul[aria-live] li').length > 0`, 15000);
 }
 async function closeBoost() {
@@ -350,17 +352,23 @@ try {
   t.equal('held: no rows listed as the answer', await js(`${ROW}.querySelectorAll('li').length`), 0);
   // The sheet opened now cannot know whom it pays yet: it says so at its top,
   // and Send waits (the money gate of `useActiveSplit`).
-  t.ok('held: BOOST opens', await openBoost());
+  t.ok('held: BOOST opens', await openBoost({ rows: false }));
   let head = await modalHeader();
   t.ok('held: the header says it is checking who the boost pays',
     /checking who this boost pays/i.test(head?.text ?? '') && head?.target === null, JSON.stringify(head));
   t.equal('held: Send waits', head?.sendDisabled, true);
+  // Not the show either: its rows would read as the answer. With the amount typed, they are
+  // all that the window leaves out.
+  await wait(500);
+  t.equal('held: with an amount typed, nobody is listed as paid', await js(`(${BOOST_DIALOG}).querySelectorAll('ul[aria-live] li').length`), 0);
   splitsMode = 'pass';
   for (const id of held.splice(0)) await send('Fetch.continueRequest', { requestId: id }).catch(() => {});
   t.ok('released: the row turns into the song', await until(`${ROW}?.dataset.splitsRow === 'track'`, 20000));
   t.ok('released: the header turns into the song',
     await until(`(${BOOST_DIALOG})?.querySelector('[data-boost-target="song"] h3')?.innerText.trim() === 'Under the Ice'`, 20000),
     JSON.stringify(await modalHeader()));
+  t.ok('released: the window lists the song, then the show', await until(`[...(${BOOST_DIALOG}).querySelectorAll('.card')].filter((c) => c.querySelector('ul[aria-live] li')).length === 2`, 10000));
+  t.equal('released: ...exactly the names of the row at this place', (await modalCards())?.map((c) => c.names), [STOPS[3].names, SHOW_NAMES]);
   t.ok('released: BOOST closed', await closeBoost());
 
   splitsMode = 'fail';

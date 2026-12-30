@@ -16,7 +16,9 @@ import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
 import { useApp } from '@/lib/store';
 import { ModalShell } from './modal-shell';
-import { AmountSyncs, DeviceOnly } from './nostr-auth/site-settings';
+import { MenuRowFrame, OnOffBox, RowChevron } from './menu-row';
+import { ChoiceRow, UnderRow } from './settings/parts';
+import { AmountSyncs, DEVICE_ONLY, DeviceOnly } from './nostr-auth/site-settings';
 
 /**
  * On/off switch.
@@ -24,7 +26,7 @@ import { AmountSyncs, DeviceOnly } from './nostr-auth/site-settings';
  * Local to this file rather than exported: there is exactly one consumer, and
  * the repo's rule (see the <FavHeart> note in CLAUDE.md) is to extract at two
  * surfaces, not one. Nothing reusable exists to lean on — <VideoToggle> is a
- * bespoke segmented control, <ThemeToggle> is an icon button, and the pickers
+ * bespoke segmented control, the menu's switch is a whole row, and the pickers
  * are pill rows — so a small bespoke switch is both necessary and consistent.
  * Tokens only, no new colors, no new globals.css class for a single use.
  *
@@ -151,7 +153,7 @@ function RateField({
   // number until blur, so the field said 25 over "Streams 10 sats/min" (Chad's
   // beta screenshot, 2026-12-16).
   return (
-    <span className={`inline-flex items-center gap-1.5 ${dimmed ? 'opacity-60' : ''}`}>
+    <span className={`inline-flex flex-wrap items-center gap-1.5 ${dimmed ? 'opacity-60' : ''}`}>
       <input
         type="text"
         inputMode="numeric"
@@ -269,7 +271,7 @@ export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous'
  * two in step: a state this misses is a switch that reads ON while nothing is
  * published, which is the failure this repo keeps re-learning. One test for
  * every surface that says whether receipts publish — `<StreamReceipts>`' notice
- * and the account menu's "Nostr settings" row value — so a row cannot say
+ * and any row value that names them — so a row cannot say
  * "receipts on" over a screen that says nothing is published.
  */
 export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
@@ -303,14 +305,13 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * nothing is ever published is the failure this repo keeps re-learning: a
  * silent correct decision is indistinguishable from a broken one.
  *
- * **One control, two places** (the menu cleanup, Chad's design canvas,
- * 2026-12-05): the wallet's Streaming screen, as before, and the account
- * menu's "Nostr settings", beside the boost share choice it depends on
- * ("Don't post" and "Anonymous" there both withhold every receipt). Both read
- * and write the same two keys, and the two are never on screen at once (the
- * wallet is a <ModalShell> over the header). The account menu passes
- * `recheck`, its share choice: the choice changes on the SAME screen there, so
- * the notices re-read on each change, not only on a new identity. The streaming
+ * **One control, two groups of the settings page**: Wallet and payments, which
+ * a signed-out person has too, and Nostr, beside the boost share choice it
+ * depends on ("Don't post" and "Anonymous" there both withhold every receipt).
+ * Both read and write the same two keys, and the two are never on screen at
+ * once. The Nostr group passes `recheck`, its share choice: the choice changes
+ * on the SAME screen there, so the notices re-read on each change, not only on
+ * a new identity. The streaming
  * choice (`<StreamNameChoice>`) tells them itself (`subscribeStreamName`).
  *
  * **The words** were rewritten on 2026-12-06 after Chad, who added the
@@ -322,7 +323,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * lookup also lists everyone who streamed to that show"): it is why totals
  * are their own switch (`storage.streamSummaries`), and the security review
  * of #827 caught a first draft that dropped it. `tone` follows the screen:
- * yellow in the wallet, magenta on "Nostr settings".
+ * yellow on Wallet and payments, magenta on Nostr.
  */
 export const RECEIPTS_TITLE = 'Public record of my streaming payments';
 export const TOTALS_TITLE = 'Also publish a total per show or album';
@@ -332,8 +333,8 @@ type StreamReceiptsProps = { recheck?: string; tone?: SwitchTone };
 /**
  * The receipts switches, or nothing while they are PARKED
  * (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, Chad 2026-12-06). The gate is
- * here, not in each host, so "Nostr settings" and the wallet's Streaming
- * screen cannot disagree, and it is a wrapper because the switches hold state:
+ * here, not in each host, so the two groups of the settings page
+ * cannot disagree, and it is a wrapper because the switches hold state:
  * a return before their hooks would break the rules of hooks.
  */
 export function StreamReceipts(props: StreamReceiptsProps) {
@@ -431,7 +432,7 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
         <p className="text-[11px] text-nostr mt-2">
           Nothing is published while streamed payments are set to Anonymous. The
           receipt is signed by your key, so there is no anonymous version of it
-          to send. To change it, open your wallet’s Streaming screen: “Name on
+          to send. To change it, open Settings, Wallet and payments: “Name on
           streamed payments”.
         </p>
       )}
@@ -455,7 +456,7 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
  *
  * One choice for every show, so the per-show dialog shows the same one and says so.
  */
-function StreamNameChoice() {
+function StreamNameChoice({ page = false }: { page?: boolean }) {
   const [name, setName] = useState(() => storage.streamName.get());
   const [ephemeral, setEphemeral] = useState(() => storage.streamName.isEphemeral());
   const signedIn = useApp((st) => !!st.identity);
@@ -476,6 +477,29 @@ function StreamNameChoice() {
       : typed
         ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on Anonymous, it shows no name.`
         : `You are signed out and typed no name in a boost, so each payment says “${BRAND.senderName}” and shows no Nostr key.`;
+  const visitOnly = ephemeral && (
+    <p className="text-[11px] text-bolt/80 mt-2">
+      Storage is restricted or full — this setting works now but won&apos;t
+      survive a reload.
+    </p>
+  );
+  if (page) {
+    return (
+      <div data-stream-name={name}>
+        <ChoiceRow
+          id="stream-name"
+          label="Name on streamed payments"
+          options={options}
+          value={name}
+          onChange={(v) => storage.streamName.set(v)}
+          tone="bolt"
+          help={<>{says} For every show. Boosts have their own choice, in {signedIn ? 'Nostr' : 'the boost window'}.</>}
+        >
+          {visitOnly}
+        </ChoiceRow>
+      </div>
+    );
+  }
   return (
     <div className="mt-4" data-stream-name={name}>
       <p id="stream-name-label" className="text-[11px] uppercase tracking-widest text-muted mb-2">Name on streamed payments</p>
@@ -497,12 +521,7 @@ function StreamNameChoice() {
       <p className="text-[11px] text-muted mt-2 break-words">
         {says} For every show. Boosts have their own choice.
       </p>
-      {ephemeral && (
-        <p className="text-[11px] text-bolt/80 mt-2">
-          Storage is restricted or full — this setting works now but won&apos;t
-          survive a reload.
-        </p>
-      )}
+      {visitOnly}
     </div>
   );
 }
@@ -510,8 +529,8 @@ function StreamNameChoice() {
 /**
  * "Streaming sats — [on/off] [N] sats/min."
  *
- * Two scopes from one component. `podcast` omitted = the global default (the
- * wallet modal); `podcast` given = that show's override, which carries a third
+ * Two scopes from one component. `podcast` omitted = the global default
+ * (Settings › Wallet and payments, as rows of that page); `podcast` given = that show's override, which carries a third
  * state — **explicitly off, which must outrank a global rate raised later** —
  * plus a "use default" escape back to following the global.
  *
@@ -524,9 +543,12 @@ function StreamNameChoice() {
 export function StreamRate({
   podcast,
   onDone,
+  hasWallet = true,
 }: {
   podcast?: Podcast;
   onDone?: () => void;
+  /** Global scope: with no wallet, streaming that is off offers no switch, because nothing could pay. */
+  hasWallet?: boolean;
 }) {
   const showKey = podcast ? streamShowKey(podcast) : null;
 
@@ -648,42 +670,82 @@ export function StreamRate({
   // hatch, since [Use default] is the only way out and nothing said so.
   const pinnedOff = !!showKey && !following && !on;
 
+  const field = (
+    <RateField
+      draft={draft}
+      mode={s.mode}
+      onDraft={setDraft}
+      onCommit={commit}
+      onModeChange={setMode}
+      dimmed={following}
+      // Following, the number and the unit are the DEFAULT's, shown so
+      // the user sees what this show does. Editable, a typed number had
+      // nowhere honest to go: a bare per-show rate hid behind "Follows
+      // your default", and an override pinned the show ON past a later
+      // global OFF from one keystroke. The switch is the way to give a
+      // show its own setting.
+      disabled={following}
+    />
+  );
+
+  if (!showKey) {
+    // Not "no wallet, no switch" alone: streaming that is ON must always offer its OFF.
+    if (!hasWallet && !on) {
+      return <MenuRowFrame id="streaming" glyph="≋" glyphClass="text-bolt" label="Streaming sats" value="Pays a show while you listen. Connect a wallet to use it." />;
+    }
+    return (
+      <div data-stream-settings>
+        <MenuRowFrame
+          id="streaming"
+          role="switch"
+          checked={on}
+          onClick={() => setOn(!on)}
+          glyph="≋"
+          glyphClass="text-bolt"
+          label="Streaming sats"
+          value={description}
+          note={DEVICE_ONLY ? <span data-device-only>This switch: this device only</span> : undefined}
+          trailing={<OnOffBox on={on} tone="bolt" />}
+        />
+        <div className="py-2 pl-8 min-h-14 border-b border-bone/15">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <span className="text-base">Amount</span>
+            {field}
+          </div>
+          {usd && <p className="text-[11px] text-muted tabular-nums" data-stream-usd>{usd}</p>}
+          <AmountSyncs ownAmount={false} />
+        </div>
+        {s.ephemeral && (
+          <UnderRow>
+            <p className="text-[11px] text-bolt">
+              Storage is restricted or full — this setting works now but won&apos;t survive a reload.
+            </p>
+          </UnderRow>
+        )}
+        <StreamNameChoice page />
+        <StreamReceipts />
+      </div>
+    );
+  }
+
   return (
     <div>
-      <p className="text-[11px] uppercase tracking-widest text-muted mb-2">
-        {podcast ? 'Stream this show' : 'Streaming sats'}
-      </p>
+      <p className="text-[11px] uppercase tracking-widest text-muted mb-2">Stream this show</p>
       <div className="flex flex-wrap items-center gap-3">
-        {showKey && (
-          <button
-            type="button"
-            onClick={() => storage.streaming.setShowOn(showKey, null)}
-            aria-pressed={following}
-            className={`btn-ghost !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px] ${
-              following ? '!border-bolt text-bolt' : ''
-            }`}
-          >
-            Use default
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => storage.streaming.setShowOn(showKey, null)}
+          aria-pressed={following}
+          className={`btn-ghost !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px] ${
+            following ? '!border-bolt text-bolt' : ''
+          }`}
+        >
+          Use default
+        </button>
         <StreamSwitch on={on} onChange={setOn} dimmed={following} />
         {/* The number and the unit sync, on or off never does; for one show nothing does. */}
         <DeviceOnly />
-        <RateField
-          draft={draft}
-          mode={s.mode}
-          onDraft={setDraft}
-          onCommit={commit}
-          onModeChange={setMode}
-          dimmed={following}
-          // Following, the number and the unit are the DEFAULT's, shown so
-          // the user sees what this show does. Editable, a typed number had
-          // nowhere honest to go: a bare per-show rate hid behind "Follows
-          // your default", and an override pinned the show ON past a later
-          // global OFF from one keystroke. The switch is the way to give a
-          // show its own setting.
-          disabled={following}
-        />
+        {field}
         {usd && (
           <span
             className={`text-[11px] text-muted tabular-nums whitespace-nowrap ${following ? 'opacity-60' : ''}`}
@@ -693,7 +755,7 @@ export function StreamRate({
           </span>
         )}
       </div>
-      <AmountSyncs ownAmount={!!showKey && !following} />
+      <AmountSyncs ownAmount={!following} />
       {s.ephemeral && (
         <p className="text-[11px] text-bolt/80 mt-2">
           Storage is restricted or full — this setting works now but won&apos;t
@@ -707,7 +769,7 @@ export function StreamRate({
             {' '}
             <button
               type="button"
-              onClick={() => storage.streaming.setShowOn(showKey!, null)}
+              onClick={() => storage.streaming.setShowOn(showKey, null)}
               className="btn-inline hover:text-bone"
             >
               Follow my default instead
@@ -716,7 +778,6 @@ export function StreamRate({
         )}
       </p>
       <StreamNameChoice />
-      {!showKey && <StreamReceipts />}
       {onDone && (
         <button
           onClick={onDone}
@@ -1008,7 +1069,7 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
 }
 
 /**
- * The wallet modal's Streaming row: what the GLOBAL control says, in a few
+ * The one line about streaming in the wallet window and in the settings list: what the GLOBAL control says, in a few
  * words, read from the same keys `<StreamRate>` reads and re-read on the same
  * `subscribeStreamRate`. A row value is a claim about money. "off" while shows
  * the listener turned on one by one still stream would be the confident wrong
@@ -1031,15 +1092,13 @@ export function useStreamingSummary(): string {
 }
 
 /**
- * The `bmb:streamed:<npub>` log and its total, read the way `<StreamedLog>` reads
- * it. Shared with the wallet modal's Streamed row, so the row's count and sum
- * are the log's own and cannot drift from the screen it opens.
+ * The `bmb:streamed:<npub>` log and its total, for the row
+ * "Streamed so far" and the list it opens.
  */
-export function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]; total: number } {
-  // Read at mount, not only in the effect: the wallet modal remounts its rows on
-  // every return to the first screen, and a first render of `[]` said "none yet"
-  // for a frame over a log that has entries. The modal never renders on the
-  // server (it mounts on a press), so this reads no storage during SSR.
+function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]; total: number } {
+  // Read at mount, not only in the effect: a first render of `[]` says "none yet" for a frame
+  // over a log that has entries. The settings page draws its groups after the mount, so this
+  // reads no storage on the server.
   const [entries, setEntries] = useState<StreamedEntry[]>(() => storage.streamed.get(npub));
   const sentRef = useRef(streamingStatus().sessionSentSats);
 
@@ -1068,52 +1127,48 @@ export function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]
  * is the question a listener actually has. It also records the failure that
  * stopped streaming for an item, so "why is nothing being sent?" is answerable.
  */
-export function StreamedLog({ npub, defaultExpanded = false }: {
-  npub?: string | null;
-  /** Open on mount: the wallet modal's Streamed screen holds nothing else. */
-  defaultExpanded?: boolean;
-}) {
+export function StreamedRow({ npub }: { npub?: string | null }) {
   const { entries, total } = useStreamedLog(npub);
-  const [expanded, setExpanded] = useState(defaultExpanded);
-
-  if (entries.length === 0) return null;
-
+  const [open, setOpen] = useState(false);
+  const none = entries.length === 0;
   return (
-    <div>
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="w-full text-[11px] uppercase tracking-widest text-bone/60 mb-2 flex items-center justify-between gap-2 hover:text-bone"
-      >
-        <span>
-          Streamed ({entries.length}) · {total.toLocaleString()} sats
-        </span>
-        <span aria-hidden className="text-bone/60">{expanded ? '▾' : '▸'}</span>
-      </button>
-      {expanded && (
-        <ul className="space-y-1.5 max-h-48 overflow-y-auto">
-          {entries.map((e, i) => (
-            <li
-              key={`${e.ts}-${i}`}
-              className={`flex items-center gap-2 text-xs ${e.ok ? '' : 'text-nostr'}`}
-              title={e.ok ? undefined : e.error}
-            >
-              <span className="truncate flex-1 min-w-0">
-                {e.podcastTitle}
-                {e.episodeTitle && <span className="text-muted"> · {e.episodeTitle}</span>}
-              </span>
-              <span className={`shrink-0 tabular-nums ${e.ok ? 'text-bolt' : ''}`}>
-                {e.ok ? `${e.sats.toLocaleString()} sats` : 'failed'}
-              </span>
-              {/* timeAgo takes unix SECONDS; StreamedEntry.ts is unix MS.
-                  Getting this wrong doesn't throw — every row would just
-                  silently render a 1970 date. */}
-              <span className="shrink-0 text-muted">{timeAgo(Math.floor(e.ts / 1000))}</span>
-            </li>
-          ))}
-        </ul>
+    <>
+      <MenuRowFrame
+        id="streamed"
+        glyph="◷"
+        glyphClass="text-bolt"
+        label="Streamed so far"
+        value={none ? 'None yet on this device' : `${entries.length} · ${total.toLocaleString()} sats`}
+        onClick={none ? undefined : () => setOpen(!open)}
+        expanded={open}
+        controls="streamed-log"
+        trailing={none ? undefined : <RowChevron open={open} />}
+      />
+      {open && !none && (
+        <UnderRow>
+          <ul id="streamed-log" data-streamed-log className="space-y-1.5">
+            {entries.map((e, i) => (
+              <li
+                key={`${e.ts}-${i}`}
+                className={`flex items-center gap-2 text-xs ${e.ok ? '' : 'text-nostr'}`}
+                title={e.ok ? undefined : e.error}
+              >
+                <span className="truncate flex-1 min-w-0">
+                  {e.podcastTitle}
+                  {e.episodeTitle && <span className="text-muted"> · {e.episodeTitle}</span>}
+                </span>
+                <span className={`shrink-0 tabular-nums ${e.ok ? 'text-bolt' : ''}`}>
+                  {e.ok ? `${e.sats.toLocaleString()} sats` : 'failed'}
+                </span>
+                {/* timeAgo takes unix SECONDS; StreamedEntry.ts is unix MS.
+                    Getting this wrong doesn't throw — every row would just
+                    silently render a 1970 date. */}
+                <span className="shrink-0 text-muted">{timeAgo(Math.floor(e.ts / 1000))}</span>
+              </li>
+            ))}
+          </ul>
+        </UnderRow>
       )}
-    </div>
+    </>
   );
 }

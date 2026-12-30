@@ -319,8 +319,8 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // clear a notice the other's failure had raised. There is one event now, so
     // a partial failure is not expressible and a single flag cannot lie.
     onSynced: (baseline) => recordFavoritesBaseline(identity, baseline),
-    onMayAdd: (may) => {
-      if (useApp.getState().identity?.npub === identity.npub) useApp.getState().setFavoritesMayAdd(may);
+    onMayAdd: (under) => {
+      if (useApp.getState().identity?.npub === identity.npub) useApp.getState().setFavoritesMayAdd(under);
     },
     onTheirs: markTheirs,
     // The person's own choice wins with every signer, here as on a page load.

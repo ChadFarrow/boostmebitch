@@ -24,6 +24,7 @@ import { WalletModal } from './wallet-modal';
 export function WalletModalHost() {
   const walletOpen = useApp((s) => s.walletOpen);
   const setWalletOpen = useApp((s) => s.setWalletOpen);
+  const screen = useApp((s) => s.walletScreen);
   if (!walletOpen) return null;
-  return <WalletModal onClose={() => setWalletOpen(false)} />;
+  return <WalletModal openOn={screen} onClose={() => setWalletOpen(false)} />;
 }
