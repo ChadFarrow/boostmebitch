@@ -13,12 +13,13 @@ import {
   WAVE, WEBM,
   canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
-import { readCappedBytes } from '@/lib/capped-body';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { httpUrl } from '@/lib/util';
 import { insideEdges, paletteOf, type Palette } from './colors';
-import { readMp3Window, type ReadRange } from './mp3';
+import { readMp3Window } from './mp3';
 import { partReader } from './part-reader';
+import { rangeOf } from './ranges';
+import { readSoundPart } from './sound-read';
 import { COVER_BITRATE, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawBars, drawLook, drawStill, readLimit, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
@@ -170,6 +171,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   const began = performance.now();
   const length = Math.min(o.endSec - o.startSec, MAKE_MAX_SEC);
 
+  const stopped = () => o.signal?.aborted ?? false;
   const now: MakeStep = { part: 0, read: 0, lost: false };
   let told = 0;
   /** A read comes in hundreds of small parts, and the screen needs a few of them in a second. */
@@ -182,25 +184,29 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   };
   const host = partReader(url, readLimit(length, o.about, look.soundOnly ? o.startSec + length : 0), (bytes) => tell({ read: now.read + bytes, lost: false }));
 
-  /** The clip's seconds in the file that is read: the episode's own, or in a part of its MP3. */
+  /** The clip's seconds in the file that is read: the episode's own, or a small one of the clip's sound. */
   let startSec = o.startSec;
   let part: Blob | null = null;
   if (look.soundOnly) {
-    const range: ReadRange = async (from, to) => {
-      const res = await host.fetch(url, { headers: { Range: `bytes=${from}-${to}` }, signal: o.signal });
-      // A 200 is the whole episode: it is not read here.
-      if (res.status !== 206) { void res.body?.cancel().catch(() => {}); return res.status === 416 ? 'end' : null; }
-      // Not every host shows this header to a page. One that does must have sent the right bytes.
-      const sent = /^bytes (\d+)-/.exec(res.headers.get('content-range') ?? '');
-      if (sent && Number(sent[1]) !== from) { void res.body?.cancel().catch(() => {}); return null; }
-      return readCappedBytes(res, to - from + 1);
-    };
+    const range = rangeOf(host, url, o.signal);
     // A failure here is told by the library's own read below, which tries again.
     const found = await readMp3Window(range, o.startSec, o.startSec + length).catch(() => null);
-    if (o.signal?.aborted) throw new MakeError('cancelled');
+    if (stopped()) throw new MakeError('cancelled');
     if (found) {
       part = new Blob([found.bytes as BlobPart], { type: 'audio/mpeg' });
       startSec -= found.atSec;
+    } else {
+      // A video file: its sound alone, which is a small part of what stands in the clip's seconds.
+      const sound = await readSoundPart(range, FORMATS, o.startSec, o.startSec + length, {
+        signal: o.signal,
+        open: () => !host.over && now.read > 0,
+        onLost: (error) => { host.error = error; tell({ lost: true }); },
+      }).catch((e) => { console.warn('[clip-video] the sound cannot be read alone', e); return null; });
+      if (stopped()) throw new MakeError('cancelled');
+      if (sound) {
+        part = sound.blob;
+        startSec -= sound.atSec;
+      }
     }
   }
   const endSec = startSec + length;
@@ -223,7 +229,6 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   const target = new BufferTarget();
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
   let conversion: Conversion | null = null;
-  const stopped = () => o.signal?.aborted ?? false;
   const onAbort = () => { void conversion?.cancel().catch(() => {}); input.dispose(); };
   o.signal?.addEventListener('abort', onAbort, { once: true });
 
