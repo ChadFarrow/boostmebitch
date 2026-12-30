@@ -511,8 +511,9 @@ export function accrue(
     || posMs > STREAM_MAX_TICK_MS;
   const carryIn = seeked || !playing || ledger.carryFor !== carryFor ? 0 : ledger.posCarryMs;
 
-  // Every non-accruing exit clears the carry: it represents playback time, and
-  // a pause or a stall means there wasn't any.
+  // `stamped` holds no carry: it is what a pause, a wait or an unknown position
+  // returns, and none of them played. Every other exit puts what is left back,
+  // a rate of 0 too.
   const stamped: StreamLedger = {
     ...ledger,
     lastTickMs: nowMs,
