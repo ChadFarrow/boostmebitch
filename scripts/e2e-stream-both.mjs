@@ -11,7 +11,9 @@
 // Chad, 2026-12-30: "Shouldn't it be either per track or per minute?", "You shouldn't have both one at
 // once", "Per track should do per valueblock change", and of the talk between the songs: "Talking
 // too". "If I set per track to 100 every track and talking part get 100 sats when it's over." His
-// rule of 2026-12-29 stays: a track that is skipped pays nothing.
+// rule of 2026-12-29 stays: a track that is skipped pays nothing. And in the evening: "This per track
+// setting should only apply to Podcast that play music. And then anything that doesn't... play music
+// should just be a per minute if the user wants."
 // `check:stream` plays shows against the pure rule. This has the wiring: the song windows that
 // load late, a reload, the player's own end of an item, the disk, and the switches on the screen.
 //
@@ -124,6 +126,9 @@ const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: listed(WINDOWS
   item(SHOW, 4, 'Both item 4', { liveStatus: 'live', liveStartTime: Math.floor(Date.now() / 1000) - 600, liveValue: { uri: 'https://channel.example.invalid/event?event_id=e2e', protocol: 'socket.io' } }),
   // …and one with no such channel: its feed is all it says.
   item(SHOW, 16, 'Both item 16', { liveStatus: 'live', liveStartTime: Math.floor(Date.now() / 1000) - 600 })];
+/** A podcast with no songs in it. */
+const TALKS = { id: 900965, podcastGuid: 'bada5500-0000-4000-8000-000000000005', title: 'E2E Talk Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/b5.xml', value: pays('Host', 91) };
+const TALK_ITEMS = [item(TALKS, 17, 'Both talk 17'), item(TALKS, 18, 'Both talk 18')];
 /** An album of six files of three seconds. */
 const BITS = { id: 900964, podcastGuid: 'bada5500-0000-4000-8000-000000000004', title: 'E2E Bit Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/b4.xml', value: pays('Bits', 60) };
 const BIT_SONGS = [10, 11, 12, 13, 14, 15].map((k) => ({ ...item(BITS, k, `Both bit ${k}`), duration: 3, enclosureUrl: `${HOST}/bit.wav?k=${k}` }));
@@ -144,6 +149,8 @@ const legs = [];
 let splitsLate = 0;
 /** The feed says that the live show is over. */
 let liveOver = false;
+/** The song that the feed of the live show names now, if any. */
+let liveSong = null;
 page.on(async (m) => {
   if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') { legs.push(JSON.parse(m.params.payload)); return; }
   if (m.method === 'Runtime.exceptionThrown') { pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
@@ -153,18 +160,19 @@ page.on(async (m) => {
   const json = (o, code = 200) => send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(o)).toString('base64') });
   try {
     const asked = [...u.searchParams.values()];
-    const ep = [...EPISODES, ...SONGS, ...BIT_SONGS, ...TRACKS].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+    const ep = [...EPISODES, ...SONGS, ...BIT_SONGS, ...TRACKS, ...TALK_ITEMS].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
     const album = SONGS.includes(ep) || [ALBUM.podcastGuid, String(ALBUM.id)].some((id) => asked.includes(id));
     const bits = BIT_SONGS.includes(ep) || [BITS.podcastGuid, String(BITS.id)].some((id) => asked.includes(id));
+    const talks = TALK_ITEMS.includes(ep) || [TALKS.podcastGuid, String(TALKS.id)].some((id) => asked.includes(id));
     const list = asked.some((a) => [LIST.podcastGuid, String(LIST.id), LIST.url].includes(a));
-    const feed = album ? { podcast: ALBUM, episodes: SONGS } : bits ? { podcast: BITS, episodes: BIT_SONGS } : list ? { podcast: LIST, episodes: [] } : { podcast: SHOW, episodes: EPISODES };
+    const feed = album ? { podcast: ALBUM, episodes: SONGS } : bits ? { podcast: BITS, episodes: BIT_SONGS } : talks ? { podcast: TALKS, episodes: TALK_ITEMS } : list ? { podcast: LIST, episodes: [] } : { podcast: SHOW, episodes: EPISODES };
     if (u.pathname === '/api/value-splits' && splitsLate) await page.hold(splitsLate);
     const answers = {
       '/api/by-guid': { podcast: feed.podcast }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
       '/api/value-splits': { splits: ep === EPISODES[0] ? WINDOWS : ep === EPISODES[2] ? LAST : ep === EPISODES[3] ? GAP : [] },
       '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: EPISODES.slice(4).map((e) => ({ guid: e.guid, status: 'live' })) },
-      '/api/live-value': { split: null, signal: 'none', value: SHOW.value, liveStatus: liveOver ? 'ended' : 'live' },
+      '/api/live-value': { split: liveSong, signal: liveSong ? 'remote-item' : 'none', value: SHOW.value, liveStatus: liveOver ? 'ended' : 'live' },
       '/api/btc-usd': { usd: 90_000 },
       '/api/playlist': { podcast: LIST, episodes: TRACKS, total: TRACKS.length, offset: 0, nextOffset: null, notFound: 0, couldNotAsk: 0, sourceShow: null },
     };
@@ -245,7 +253,7 @@ const walletWaits = () => js('(window.__hold = true, 1)');
 const walletAnswers = () => js('(window.__hold = false, (window.__held ?? []).splice(0).forEach((r) => r()), 1)');
 /** The line in the fullscreen player: what streams, and when it goes out. */
 async function meter(picture) {
-  const LINE = `[...document.querySelectorAll('[data-fullscreen-player] span')].find((e) => /^≋ streaming/.test(e.textContent))?.parentElement`;
+  const LINE = `[...document.querySelectorAll('[data-fullscreen-player] span')].find((e) => /^≋ (not )?streaming/.test(e.textContent))?.parentElement`;
   await tap(button('/^Open fullscreen player/'));
   await until(`!!${LINE}`, 8000, 50);
   const text = await js(`${LINE}?.textContent ?? ''`);
@@ -280,7 +288,7 @@ async function fresh(seed, feed = SHOW) {
 }
 async function openFeed(feed) {
   await send('Page.navigate', { url: `${APP}/?podcast=${feed.podcastGuid}` });
-  await until(`location.pathname === '/' && document.body.textContent.includes('${feed === ALBUM ? 'Both song 5' : feed === BITS ? 'Both bit 10' : feed === LIST ? 'Both track 7' : 'Both item 0'}')`, 20000);
+  await until(`location.pathname === '/' && document.body.textContent.includes('${feed === ALBUM ? 'Both song 5' : feed === BITS ? 'Both bit 10' : feed === LIST ? 'Both track 7' : feed === TALKS ? 'Both talk 17' : 'Both item 0'}')`, 20000);
   await wait(600);
 }
 /** The app opens again where the item stood, and the listener presses play. */
@@ -389,15 +397,59 @@ const SECTIONS = {
     console.log(`         ${JSON.stringify(by)}`);
     t.ok('per minute: each second heard, songs and talk, and no amount per track', about(by['Artist A'], 162) && about(by['Artist B'], 162) && about(by.Promo, 40) && about(by.Show, 60 + 20 + 36, 4), JSON.stringify(by));
   },
-  /** One block for the whole episode: it ends with the episode. */
-  async podcast(t) {
-    await fresh(PER_TRACK());
-    await tapRow('Both item 1');
-    t.ok('an ordinary podcast plays', await plays());
+  /** Chad, 2026-12-30: per track is only for what plays music, and all else streams per minute "if the user wants". */
+  async nosongs(t) {
+    await fresh(PER_TRACK(), TALKS);
+    await tapRow('Both talk 17');
+    t.ok('a podcast with no songs plays, with "Per track" on', await plays());
     await hearTo(100);
-    t.ok('the player says that the end of the episode sends the amount', / · 300 sats when the episode ends$/.test(await says() ?? ''), await says());
+    t.equal('the mini-player has no streaming mark, as while streaming is off', await says(), null);
+    const line = await meter('meter-nosongs');
+    t.equal('the player says that nothing streams, and why', line, '≋ not streaming · per track is only for music, and this has no songs');
+    await hearTo(SECONDS - 4);
+    await skip(5000);
+    t.ok('it is heard to its end', await until(`${AU}?.paused === true`, 8000, 50));
+    await skip(3000); await wait(400);
+    t.equal('...and nothing is paid, and nothing waits', [paid(), await waiting()], [{}, 0]);
+
+    await fresh(PER_TRACK(), TALKS);
+    await openDialog();
+    const NONE = 'The app found no songs here, so this pays nothing.';
+    const row = (await looks()).track;
+    t.equal('its window: the row that is picked does not say ON, and says why', [row.box, row.idle, row.heard, row.edge], ['Picked', NONE, NONE, 'dashed']);
+    t.ok('...and the line says that nothing streams', /Follows your default\. Per track is only for music, and the app found no songs here, so nothing streams\./.test(await words()), await words());
+    const PRESS = `[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Stream this show per minute')`;
+    t.ok('the way out is 44 px high, and there is no sideways scroll', await js(`${PRESS}.getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth === document.documentElement.clientWidth`), await js(`${PRESS}.getBoundingClientRect().height`));
+    await shots('dialog-nosongs');
+    await tap(PRESS);
+    await wait(300);
+    const now = await stored();
+    t.equal('one press gives the show its own setting, per minute, and the default stays', [now[`stream_on:${TALKS.podcastGuid}`], now[`stream_mode:${TALKS.podcastGuid}`], now.stream_mode, (await looks()).minute.box], ['1', 'rate', 'track', 'On']);
+    t.equal('...a screen reader hears it, and the focus is on the row that went on', [await said(), await js(`document.activeElement === ${SWITCH('rate')}`)], ['This show now streams per minute.', true]);
+    await shots('dialog-nosongs-minute');
+    await flip('track');
+    t.ok('...its own "Per track" says the same as the default did', (await looks()).track.idle === NONE && /On this show, overriding your default\. Per track is only for music/.test(await words()) && await js(`!!${PRESS}`), await words());
+    await flip('rate');
+    await closeDialog();
+    await tapRow('Both talk 17');
+    await plays();
+    await hearTo(100);
+    t.ok('now the player says 60 sats a minute', /^Streaming 60 sats\/min/.test(await says() ?? ''), await says());
+    await pause();
+    await press();
+    await settled(0);
+    t.ok('...and 100 seconds cost 100 sats', about(paid().Host, 100, 3), JSON.stringify(paid()));
+  },
+  /** The last part of a show ends with the show. */
+  async lastpart(t) {
+    await fresh(PER_TRACK());
+    await tapRow('Both item 3');
+    t.ok('a show with a song plays', await plays());
+    await goTo(310);
+    await hearTo(400);
+    t.ok('in its last talk the player says that the end of this part sends the amount', / · 300 sats when this part ends$/.test(await says() ?? ''), await says());
     await reopen(0);
-    t.ok('the app opens again at its place', await press() && about(await at(), 100, 6), `${await at()}`);
+    t.ok('the app opens again at its place', await press() && about(await at(), 400, 6), `${await at()}`);
     await hearTo(SECONDS - 4);
     t.equal('4 seconds before its end nothing is paid', paid(), {});
     await skip(5000);
@@ -405,9 +457,10 @@ const SECTIONS = {
     await settled(0);
     t.equal('its end pays the amount once, to the show', [legs.length, paid(), await waiting()], [1, { Show: 300 }, 0]);
     await fresh(PER_TRACK());
-    await tapRow('Both item 1');
+    await tapRow('Both item 3');
     await plays();
-    await hearTo(100);
+    await goTo(310);
+    await hearTo(400);
     await goTo(SECONDS - 5);
     await skip(6000);
     await until(`${AU}?.paused === true`, 8000, 50);
@@ -488,12 +541,29 @@ const SECTIONS = {
     await tapRow('Both item 16');
     t.ok('a live show with no such channel plays', await plays());
     await skip(40_000); await wait(300);
-    t.ok('it is one block: the player says that the end of the show sends the amount', / · 300 sats when the show ends$/.test(await says() ?? ''), await says());
-    t.equal('...and before that nothing is paid', paid(), {});
+    const LATER = / · per track is only for music, so this part pays only if a song comes next$/;
+    const talk = [await says() ?? '', await meter('meter-nosong-yet')];
+    t.ok('it has played no song: the player says that this part pays only if one comes next', talk.every((x) => LATER.test(x)), JSON.stringify(talk));
     liveOver = true;
+    for (let i = 0; i < 12 && await says(); i += 1) { await skip(10_000); await wait(200); }
+    await skip(3000); await wait(300);
+    t.equal('the feed says that the show is over while it plays: a show without a song pays nothing', [await says(), paid(), await waiting()], [null, {}, 0]);
+    liveOver = false;
+    await fresh(PER_TRACK());
+    await tapRow('Both item 16');
+    await plays();
+    await skip(40_000); await wait(300);
+    liveSong = WINDOWS[0];
     for (let i = 0; i < 12 && !legs.length; i += 1) { await skip(10_000); await wait(200); }
     await skip(3000); await wait(300);
-    t.equal('the feed says that the show is over while it plays: the amount, once', [paid(), await waiting()], [{ Show: 300 }, 0]);
+    t.equal('the feed names a song: the talk before it was a part of a music show, and pays once', paid(), { Show: 300 });
+    await skip(40_000); await wait(300);
+    t.ok('...the player says what the song sends at its end', / · 300 sats when the block changes · to Artist A title$/.test(await says() ?? ''), await says());
+    liveOver = true;
+    for (let i = 0; i < 12 && legs.length < 3; i += 1) { await skip(10_000); await wait(200); }
+    await skip(3000); await wait(300);
+    t.equal('...and the end of the show is the end of that song: its amount, once', [paid(), await waiting()], [{ 'Artist A': 270, Show: 330 }, 0]);
+    liveSong = null;
     liveOver = false;
   },
   /** A feed says how long its songs are, so it must not say how often the listener pays. */
@@ -756,7 +826,7 @@ const SECTIONS = {
     await flip('track');
     t.equal('per track goes on, and per minute goes off', [(await rows()).minute.on, (await rows()).track.on, (await stored()).stream_mode], [false, true, 'track']);
     t.equal('...and a screen reader hears of the row that nobody pressed', await said(), 'Per minute is now off.');
-    t.ok('the line says what pays, and what pays nothing', /Sends 100 sats at the end of each song, and of each part of the show between songs that runs 30 seconds or more\. An episode with no songs pays once, at its end\. What you skip pays nothing\./.test(await words()), await words());
+    t.ok('the line says what pays, and what pays nothing', /Sends 100 sats at the end of each song, and of each part of the show between songs that runs 30 seconds or more\. What you skip pays nothing\. A show with no songs streams nothing\. To stream one per minute, use ≋ STREAM on that show\./.test(await words()), await words());
     await shots('settings-track');
     await js(`${ROW('track')}.querySelector('input').focus()`);
     await js(`${ROW('track')}.querySelector('input').select()`);

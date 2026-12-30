@@ -42,9 +42,9 @@ export function readStreamMode(raw: string | null): StreamMode | null {
 export const ITEM_SONG = 'item';
 
 /**
- * The show's own part, in the same three: what the host says between two songs, a whole ordinary
- * episode, or a live show's own block. In a recorded show each part is a block of its own, so the
- * key says where it begins (`show:534`): a jump from one into another leaves the first.
+ * The show's own part, in the same three: what the host says between two songs, a whole episode
+ * without one, or a live show's own block. In a recorded show each part is a block of its own, so
+ * the key says where it begins (`show:534`): a jump from one into another leaves the first.
  */
 const SHOW_PART = 'show';
 
@@ -129,6 +129,11 @@ export interface StreamLedger {
    * with the name.
    */
   run?: TrackRun;
+  /**
+   * The item plays music (`playsMusic`, lib/util.ts): without it no block earns a fixed amount.
+   * On a live show it stays once a song was named: the talk after the last song is its talk too.
+   */
+  music?: true;
   /** When the fixed amount of each target was last counted, across runs: `TrackRun.again`. */
   creditedAt?: Record<string, number>;
   /**
@@ -752,14 +757,15 @@ function renamed(ledger: StreamLedger, target: string, sincePartStartMs: number)
 
 /**
  * The block that plays ENDED, and the listener heard it end: the fixed amount is due, once. Without
- * a fixed amount for it here, it is left like any other.
+ * a fixed amount for it here, it is left like any other. So is all that plays in an item without
+ * music (Chad, 2026-12-30: "This per track setting should only apply to Podcast that play music").
  */
 export function endSong(ledger: StreamLedger, nowMs: number): StreamLedger {
   const { run } = ledger;
   if (!run) return ledger;
   if (!run.shares || (run.jumped && run.sinceJumpMs < STREAM_END_HEARD_MS)) return leaveSong(ledger);
   const bank = ledger.playBankMs ?? STREAM_PLAY_BANK_MS;
-  if (run.again || !(run.dueMsat > 0) || !(run.song || run.playedMs >= STREAM_TRACK_MIN_PLAY_MS) || bank < STREAM_TRACK_MIN_PLAY_MS) {
+  if (run.again || !ledger.music || !(run.dueMsat > 0) || !(run.song || run.playedMs >= STREAM_TRACK_MIN_PLAY_MS) || bank < STREAM_TRACK_MIN_PLAY_MS) {
     // This play of it is over, so its minutes are no part of the next one.
     return withoutTimed(leaveSong(ledger), run.target);
   }
@@ -847,10 +853,10 @@ export function tickSteps(ledger: StreamLedger, nowMs: number, positionSec: numb
  * - **Per minute:** every second counts by the clock, songs and talk.
  * - **Per track:** every value block earns the fixed amount once, WHEN IT ENDS (Chad, 2026-12-30:
  *   "If I set per track to 100 every track and talking part get 100 sats when it's over"). A block
- *   is a song, an album's item, a block of a live show, or the show's own part between two songs;
- *   an ordinary episode is one such part. One that is left before its end earns nothing. One that
- *   the code cannot PROVE is a song (`isProvenSong`, lib/util.ts) must have played for
- *   `STREAM_TRACK_MIN_PLAY_MS`.
+ *   is a song, an album's item, a block of a live show, or the show's own part between two songs.
+ *   One that is left before its end earns nothing. One that the code cannot PROVE is a song
+ *   (`isProvenSong`, lib/util.ts) must have played for `STREAM_TRACK_MIN_PLAY_MS`. **In an item
+ *   that plays no music nothing earns it** (`music`): that one streams per minute, or not at all.
  *
  * **An END is a target that changes while the player plays on.** A seek across the edge, a
  * change while it is paused, another item and a page that is gone are all "left". The end of
@@ -865,6 +871,10 @@ export function tickSteps(ledger: StreamLedger, nowMs: number, positionSec: numb
  *
  * `startSec` = where in the item the target begins; `null` on a live show, where the position
  * says nothing (a stream that starts again is at another one).
+ *
+ * `music` = the item plays music, as far as anybody knows now. A recorded show can be corrected, so
+ * there the last word counts. A live show says what it is with its first song, and that song pays
+ * the block before it; a block that ended earlier has earned nothing.
  *
  * `payee` = who a live block pays that is no song. "Per track should do per valueblock change"
  * (Chad): a photo, a promo and the show's own block that pay the same people are one block.
@@ -888,10 +898,12 @@ export function streamTick(
     known: boolean;
     startSec: number | null;
     payee?: string;
+    music: boolean;
   },
 ): { ledger: StreamLedger; save: boolean } {
   const { nowMs, positionSec, playing, mode, allocation, anonymous, none, song, known, startSec, payee } = args;
   const live = startSec === null;
+  ledger = { ...ledger, music: args.music || (live && ledger.music) || undefined };
   const showPart = args.own ? (live ? SHOW_PART : `${SHOW_PART}:${startSec}`) : null;
   const target = allocationTrackBucket(allocation) ?? (known ? (song ? ITEM_SONG : showPart) : null);
   const leap = live ? nowMs - ledger.lastTickMs > STREAM_MAX_TICK_MS : leaps(ledger, nowMs, positionSec);
@@ -1444,6 +1456,7 @@ export function mergeBalances(list: StreamBalance[]): StreamBalance {
       ...m, creditedAt, ...addSats(m, b),
       run: m.run && b.run ? mergeRuns(m.run, b.run) : m.run ?? b.run,
       timed: sum(m.timed ?? {}, b.timed ?? {}),
+      music: m.music ?? b.music,
       ...(heard ? { heard } : {}),
       billedMs: Math.max(m.billedMs, b.billedMs),
       item: m.item ?? b.item,
@@ -1588,7 +1601,7 @@ export function parseStreamBalance(raw: string | null): StreamBalance | null {
       key: v.key, ...addSats(sats, minutes), lastTickMs,
       lastPositionSec: requireNumber(v.lastPositionSec), lastSettleMs: requireNumber(v.lastSettleMs),
       posCarryMs: orZero(v.posCarryMs), billedMs: orZero(v.billedMs),
-      ...(run ? { run } : {}), creditedAt, ...readHeard(v.heard),
+      ...(run ? { run } : {}), ...(v.music === true ? { music: true as const } : {}), creditedAt, ...readHeard(v.heard),
       ...(Object.keys(timed).length ? { timed } : {}),
       ...(v.open === true ? { open: true } : {}),
       ...(v.itemOnly === true ? { itemOnly: true } : {}),

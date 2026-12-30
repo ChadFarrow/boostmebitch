@@ -51,7 +51,7 @@ import { createBoundedCache } from '@/lib/bounded-cache';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, isProvenSong, needsKeysend, payableValue, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, valueNotRead, windowsKey } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, isProvenSong, needsKeysend, payableValue, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, playsMusic, valueNotRead, windowsKey } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -483,6 +483,18 @@ function playsSong(c: StreamContext, redirect: string | null): boolean {
 }
 
 /**
+ * Does the item play music, as far as anybody knows now (`playsMusic`)? On a live show, whose songs
+ * are named one by one, `streamTick` keeps the yes.
+ */
+function playsMusicNow(c: StreamContext): boolean {
+  const live = c.episode.liveStatus === 'live';
+  return playsMusic(c.podcast, live, live
+    ? [...c.splits].map(([bucket, split]) => ({ blockType: c.liveBlockTypes?.get(bucket), split }))
+    // A resolved window says the medium of its feed, and the raw one does not.
+    : (windowsOf(c) ?? []).map((w) => ({ split: c.splits.get(trackBucket(w)) ?? w })));
+}
+
+/**
  * Who a live block pays that is no song: the show's own block, a photo, a promo. For what is a song,
  * or may be one, nothing: two songs of one artist are two songs.
  */
@@ -664,9 +676,11 @@ export type StreamStoppedReason = 'failures' | 'rail-cannot-pay' | null;
 /**
  * Per track, with nothing owed: why no amount is named for what plays. `'channel'` = the live show
  * has not said what plays, `'payee'` = nobody knows yet whom this part pays, `'paid'` = it had its
- * amount, `'nothing'` = it pays none (the seconds between two songs, a block that names nobody).
+ * amount, `'nothing'` = it pays none (the seconds between two songs, a block that names nobody),
+ * `'music'` = the item plays no music, so nothing in it does, `'nosong'` = a live show that has
+ * played no song yet: its talk pays if a song comes next.
  */
-export type StreamIdle = 'channel' | 'payee' | 'paid' | 'nothing';
+export type StreamIdle = 'channel' | 'payee' | 'paid' | 'nothing' | 'music' | 'nosong';
 
 export interface StreamingStatus {
   /** Streaming is on and accruing for whatever is playing right now. */
@@ -690,7 +704,7 @@ export interface StreamingStatus {
    *  no fixed amount. With one, no countdown is shown. */
   endSats: number;
   /** What ends then. A part = no song that the app can prove: the show's own part, or a live segment. */
-  ends: 'track' | 'part' | 'episode' | 'show';
+  ends: 'track' | 'part' | 'show';
   /** Set while there is no amount and no countdown to name. */
   idle: StreamIdle | null;
   accruedSats: number;
@@ -753,6 +767,8 @@ function idleNow(c: StreamContext, l: StreamLedger): StreamIdle | null {
   // No run: whether the block before is over says nothing of the payee of this one.
   if (!targetKnown(c, liveTargetSnapshot(), l.lastPositionSec, undefined)) return c.episode.liveStatus === 'live' ? 'channel' : 'payee';
   if (l.run?.again) return 'paid';
+  // An item whose feed is not read yet has no windows, and that says nothing.
+  if (l.run && !l.music && !valueNotRead(c.episode)) return c.episode.liveStatus === 'live' ? 'nosong' : 'music';
   // Null before the first second of an item, and of an amount that was changed in a pause.
   return (l.run ? inGap(c, l) : l.billedMs > 0) ? 'nothing' : null;
 }
@@ -760,9 +776,8 @@ function idleNow(c: StreamContext, l: StreamLedger): StreamIdle | null {
 /** What ends when the block that plays ends. */
 function endsNow(c: StreamContext, l: StreamLedger): StreamingStatus['ends'] {
   if (!l.run || l.run.song) return 'track';
-  // No channel, and its feed has named no song: one block.
-  if (c.episode.liveStatus === 'live') return c.episode.liveValue || c.splits.size ? 'part' : 'show';
-  return windowsOf(c)?.length ? 'part' : 'episode';
+  // Live on a music feed with no channel, and it has named no song: one block.
+  return c.episode.liveStatus === 'live' && !c.episode.liveValue && !c.splits.size ? 'show' : 'part';
 }
 
 export function streamingStatus(): StreamingStatus {
@@ -1760,9 +1775,11 @@ function releaseContext(settle: boolean) {
  * Records end here, as they always did: one over a day old (`isStaleLedger`; not this item's
  * own, heard in this page), and what this page left of another item that no press can send,
  * because no bucket is over the floor or because it is for that item only.
+ *
+ * `now` is the tick's own. Read again here it could be a millisecond later: the first second counts
+ * from the tick, so it was "heard before the opening", and its record lost the session (`noteRecord`).
  */
-function openContext(c: StreamContext) {
-  const now = Date.now();
+function openContext(c: StreamContext, now: number) {
   // Fire-and-forget: the first ticks accrue to the host while this resolves,
   // which is the right default and costs at most a second or two of a long
   // episode. Guarded on identity so a resolve landing after the user has
@@ -1810,6 +1827,7 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
   const windows = windowsOf(c) ?? [];
   // Per minute, a long tick goes to the target at its end, as it always has.
   const edges = !live && c.mode === 'track' ? windows.flatMap((w) => [w.startTime, w.startTime + w.duration]) : [];
+  const music = playsMusicNow(c);
   let save = false;
   const before = ledger?.billedMs ?? 0;
   for (const at of ledger ? tickSteps(ledger, now, positionSec, edges) : []) {
@@ -1831,6 +1849,7 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
       known: targetKnown(c, target, at.positionSec, ledger!.run),
       startSec: live ? null : splitAt(c.splits, at.positionSec)?.startTime ?? part ?? 0,
       payee: live ? segmentPayees(c, redirect) : undefined,
+      music,
     });
     const elapsedMs = counted.ledger.billedMs - ledger!.billedMs;
     ledger = heardBy ? markHeard(ledger!, counted.ledger, { allocation, fromMs: at.nowMs - elapsedMs, toMs: at.nowMs, openMs: openAtMs, by: heardBy }) : counted.ledger;
@@ -1954,7 +1973,7 @@ function tick() {
     ctx.ratePerMin = next.ratePerMin;
     ctx.mode = next.mode;
     ctx.amountPerTrack = next.amountPerTrack;
-  } else if (next) openContext(next);
+  } else if (next) openContext(next, now);
 
   // First of all: a page that slept can have lost its record to another page, which sent it.
   if (owned && ledger) ledger = stillOurs(ledger);

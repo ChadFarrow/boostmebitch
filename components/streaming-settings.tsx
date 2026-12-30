@@ -164,7 +164,7 @@ function AmountRow({ unit, field, on, idle, onToggle, usd, readOnly }: {
   unit: 'rate' | 'track';
   field: ReturnType<typeof useAmountField>;
   on: boolean;
-  /** Why the picked row pays nothing now: streaming itself is off. */
+  /** Why the picked row pays nothing now: streaming itself is off, or per track finds no song. */
   idle: string | null;
   onToggle: () => void;
   usd: string | null;
@@ -228,6 +228,8 @@ interface StreamRateView {
   globalRate: number;
   /** Shows with an explicit per-show ON override. Global scope only. */
   showsOn: number;
+  /** Show scope: what the window was opened for plays no music (`noMusicIn`). */
+  noSongs: boolean;
 }
 
 /**
@@ -245,7 +247,12 @@ interface StreamRateView {
 function streamRateDescription(v: StreamRateView): string {
   // What pays nothing is named here: a settings screen must never let a user believe money
   // is moving when it isn't. And what pays is named too: the talk of the show pays like a song.
-  const perTrack = `Sends ${v.amount.toLocaleString()} sats at the end of each song, and of each part of the show between songs that runs 30 seconds or more. An episode with no songs pays once, at its end. What you skip pays nothing.`;
+  // Per track is only for what plays music (Chad, 2026-12-30), so what plays none is named as well.
+  const perTrack = v.noSongs
+    ? 'Per track is only for music, and the app found no songs here, so nothing streams.'
+    : `Sends ${v.amount.toLocaleString()} sats at the end of each song, and of each part of the show between songs that runs 30 seconds or more. What you skip pays nothing. ${v.perShow
+      ? 'An episode with no songs streams nothing.'
+      : 'A show with no songs streams nothing. To stream one per minute, use ≋ STREAM on that show.'}`;
 
   if (v.following) {
     if (!v.globalOn) return 'Follows your default: streaming off.';
@@ -578,10 +585,13 @@ function StreamNameChoice({ page = false }: { page?: boolean }) {
  */
 export function StreamRate({
   podcast,
+  noSongs = false,
   onDone,
   hasWallet = true,
 }: {
   podcast?: Podcast;
+  /** Show scope: see `StreamRateView`. */
+  noSongs?: boolean;
   onDone?: () => void;
   /** Global scope: with no wallet, streaming that is off offers no switch, because nothing could pay. */
   hasWallet?: boolean;
@@ -663,6 +673,7 @@ export function StreamRate({
     globalOn: s.globalOn,
     globalRate: s.globalRate,
     showsOn: s.showsOn,
+    noSongs,
   });
 
   // The dollar figure of each amount: for the number in its field, whatever the
@@ -686,10 +697,21 @@ export function StreamRate({
     : showKey ? 'Streaming is off for this show, so this pays nothing.'
     : s.showsOn > 0 ? 'Streaming is off by default, but a show that you turned on can still use this.'
     : 'Streaming is off, so this pays nothing.';
+  // Not while it is off: then that is the reason.
+  const songless = on && noSongs && s.mode === 'track';
+  const rows = useRef<HTMLDivElement>(null);
+  /** The way out of "nothing streams" for a show that plays no music, also while it follows the default. */
+  function streamPerMinute() {
+    storage.streaming.setShowMode(showKey!, 'rate');
+    storage.streaming.setShowOn(showKey!, true);
+    setSaid('This show now streams per minute.');
+    // The button goes away with this press, so the focus goes to the row that it turned on.
+    setTimeout(() => rows.current?.querySelector<HTMLElement>('[data-stream-amount="rate"] [role="switch"]')?.focus(), 0);
+  }
   const amounts = (
     <>
       <AmountRow unit="rate" field={minute} on={s.mode === 'rate'} idle={idle} onToggle={() => flip('rate')} usd={streamUsdLabel('rate', minute.shown, usdPerBtc)} readOnly={following} />
-      <AmountRow unit="track" field={track} on={s.mode === 'track'} idle={idle} onToggle={() => flip('track')} usd={streamUsdLabel('track', track.shown, usdPerBtc)} readOnly={following} />
+      <AmountRow unit="track" field={track} on={s.mode === 'track'} idle={idle ?? (songless ? 'The app found no songs here, so this pays nothing.' : null)} onToggle={() => flip('track')} usd={streamUsdLabel('track', track.shown, usdPerBtc)} readOnly={following} />
       <p role="status" className="sr-only" data-stream-said>{said}</p>
     </>
   );
@@ -743,7 +765,7 @@ export function StreamRate({
         >
           Use default
         </button>
-        <StreamSwitch on={on} onChange={setOn} dimmed={following || (on && s.mode === 'none')} />
+        <StreamSwitch on={on} onChange={setOn} dimmed={following || songless || (on && s.mode === 'none')} />
         {/* The amounts sync, this switch never does; for one show nothing does. */}
         <DeviceOnly />
       </div>
@@ -762,7 +784,12 @@ export function StreamRate({
           </>
         )}
       </p>
-      <div className="mt-2 border-t border-bone/15">{amounts}</div>
+      {songless && (
+        <button type="button" onClick={streamPerMinute} className="btn-ghost mt-2 !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px]">
+          Stream this show per minute
+        </button>
+      )}
+      <div ref={rows} className="mt-2 border-t border-bone/15">{amounts}</div>
       <AmountSyncs ownAmount={!following} />
       {s.ephemeral && (
         <p className="text-[11px] text-bolt/80 mt-2">
@@ -814,8 +841,10 @@ export function StreamRate({
  * The dialog names the SHOW. It can be opened from the player while a
  * different show is on screen, and the switch inside changes spending for
  * whatever this names.
+ *
+ * `noSongs` = `noMusicIn` of what the surface shows: the item, or all items of the show.
  */
-export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boolean) {
+export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boolean, noSongs: boolean) {
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   const button = enabled && podcast ? (
@@ -839,7 +868,7 @@ export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boo
         {/* Keyed by the show: a dialog that stays open while the show
             changes remounts, so a typed number is stored to the show it was
             typed for (the close-flush in <StreamRate> runs on unmount). */}
-        <StreamRate key={streamShowKey(podcast)} podcast={podcast} onDone={close} />
+        <StreamRate key={streamShowKey(podcast)} podcast={podcast} noSongs={noSongs} onDone={close} />
       </div>
     </ModalShell>
   ) : null;
@@ -894,13 +923,15 @@ function amountNow(s: StreamingStatus): { unit: 'rate' | 'track'; sats: number; 
     : { unit: 'rate', sats: s.ratePerMin, label: `${s.ratePerMin.toLocaleString()} sats/min` };
 }
 
-const ENDS = { track: 'the track ends', part: 'this part ends', episode: 'the episode ends', show: 'the show ends' };
+const ENDS = { track: 'the track ends', part: 'this part ends', show: 'the show ends' };
 /** Per track, why no amount is named: "0 sats accrued · next in 10m" promised a payment that never came. */
 const IDLE: Record<StreamIdle, string> = {
   channel: "waiting for the show's live channel, nothing is counted yet",
   payee: 'nobody to pay for this part yet',
   paid: 'this part is paid already',
   nothing: 'nothing to pay for this part',
+  music: 'per track is only for music, and this has no songs',
+  nosong: 'per track is only for music, so this part pays only if a song comes next',
 };
 
 /**
@@ -931,7 +962,9 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   const live = status.active && status.ratePerMin > 0;
   const usdPerBtc = useBtcUsd(live);
   const now = amountNow(status);
-  const usd = live ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
+  // Per track in an item without music. "Streaming" beside a sum would say that money goes out.
+  const songless = status.idle === 'music';
+  const usd = live && !songless ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
   if (!status.active && !status.lastError) return null;
 
@@ -946,9 +979,11 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   const off = status.ratePerMin === 0;
   return (
     <div className={`text-[11px] ${className}`}>
-      <span className="text-bolt">
+      <span className={songless ? 'text-muted' : 'text-bolt'}>
         {off
           ? '≋ streaming off for this show'
+          : songless
+          ? '≋ not streaming'
           : status.active
             ? `≋ streaming ${now.label}`
             : `≋ streaming paused · ${now.label}`}
@@ -1039,8 +1074,9 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
   const now = amountNow(s);
   const usd = live ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
-  // Costs a streaming-off user nothing at all.
-  if (!s.active && !s.stopped && !s.lastError) return null;
+  // Costs a streaming-off user nothing at all. Per track in an item without music is off too: this
+  // mark says that money goes out, and the fullscreen player's line says why none does.
+  if ((!s.active || s.idle === 'music') && !s.stopped && !s.lastError) return null;
 
   // The failure state is never hidden at any width — it's the one thing a user
   // has to be able to see.

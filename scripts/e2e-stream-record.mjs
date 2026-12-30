@@ -199,6 +199,12 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   ${SEEN_WHATS_NEW}
   ${PICK_WEBLN}
   ${SOUND}
+  // Each look at the clock is a millisecond later than the one before, as on a busy phone. The
+  // engine looked twice when it opened an item, and the first record then had no session (Chad's
+  // own record of 2026-12-30). On a fast machine the two looks are mostly the same millisecond.
+  const Clock = window.Date; let last = 0;
+  const next = () => (last = Math.max(Clock.now(), last + 1));
+  window.Date = new Proxy(Clock, { get: (t, k) => (k === 'now' ? next : Reflect.get(t, k)), construct: (t, a) => (a.length ? Reflect.construct(t, a) : new t(next())), apply: () => new Clock(next()).toString() });
   const hidden = () => sessionStorage.getItem('e2e:hidden') === '1';
   Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get() { return hidden() ? 'hidden' : 'visible'; } });
   const waiting = new Map(); let n = 0;

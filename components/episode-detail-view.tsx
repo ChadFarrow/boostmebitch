@@ -9,7 +9,7 @@ import { backOr } from '@/lib/view-history';
 import { fmt, fmtDate, fmtDuration, fmtSats } from '@/lib/format';
 import { useSavedPosition } from '@/lib/resume-position';
 import { askVideoSound, muteNote } from './player/video-sound';
-import { episodeContentsLabel, episodeVideo, hasValueRecipients, httpUrl, soundBeside, payableValue, showShareUrl, stripHtml, targetWord, transcriptWord } from '@/lib/util';
+import { episodeContentsLabel, episodeVideo, hasValueRecipients, httpUrl, noMusicIn, soundBeside, payableValue, showShareUrl, stripHtml, targetWord, transcriptWord } from '@/lib/util';
 import { ValueSplitRows } from './value-split-rows';
 import { useItemValue } from '@/lib/use-item-value';
 import { useChapters } from '@/lib/chapters';
@@ -135,6 +135,7 @@ export function EpisodeDetailView() {
   const { button: streamButton, dialog: streamDialog } = useStreamPanel(
     podcast,
     hasValueRecipients(payableValue(episode, podcast)),
+    noMusicIn(podcast, episode ? [episode] : []),
   );
   const [infoTab, setInfoTab] = useState<InfoTab>('notes');
   // Set by COMMENT, cleared by the comment box once it has scrolled into view
