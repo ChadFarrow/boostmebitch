@@ -305,7 +305,7 @@ export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous'
 /**
  * Why a receipt would NOT publish now, or `'none'`. Mirrors
  * `streamingMayPublish()` + the identity and signer gates in
- * `maybePublishReceipt`, in the order those refusals actually run. Keep the
+ * `recordBy` (lib/nostr/quiet-record-run.ts), in the order those refusals actually run. Keep the
  * two in step: a state this misses is a switch that reads ON while nothing is
  * published, which is the failure this repo keeps re-learning. One test for
  * every surface that says whether receipts publish — `<StreamReceipts>`' notice

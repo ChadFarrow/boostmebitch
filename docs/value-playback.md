@@ -11,60 +11,160 @@ ticker, ephemeral) and **33369** (running totals, addressable). All three
 reference content with NIP-73 `i`/`k` tags, so one `#i` filter finds every event
 for a feed, an episode or a track regardless of which kind produced it.
 
-**PARKED since 2026-12-06** (Chad: *"I don't think that's something we need to
-work on now"*; *"just remove it from the UI and stuff, but definitely keep the
-code"*; and 2026-12-11, after a desktop signer asked him to sign a kind:3369
-from a background tab of www: *"stop the 3369/33369 events for now"*). **The one
-switch is `STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`**
-(`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set on no deploy). A build
-without it shows no switch and signs and publishes neither kind. It KEEPS a
-stored opt-in (`bmb:stream_receipts`, `bmb:stream_summaries`) and does not read
-it (Chad, 2026-12-12: *"keep the stored choices, remove the clean-up"*; #829 had
-removed them once per page load). The payments do not read these accessors: a
-settle pays, debits and writes its boostagram and `action` exactly as before.
-The park reached `main` only on 2026-12-11 (#888: the same gate, the switch still
-drawn). The code below is unchanged and comes back with that variable;
-`RECEIPTS=1 npm run e2e:accountmenu` and `e2e:walletscreens` test it against such
-a dev server, and `npm run e2e:receiptspaused` drives a streaming settle in both
-builds. **To fix before it comes back:** `start` is the start of the whole batch
-(`windowStartMs`, one value for all its buckets), so the receipt of a song paid
-with the name can have a `start` in time that was heard as Anonymous.
+**`3369` is on ALPHA only since 2026-12-30, and "None" until the person chooses. `33369` stays
+parked. `23369` is specified and not built.** No screen of this app reads or shows any of them.
 
-**This app emits `3369` and `33369`** (when not parked). The ephemeral ticker `23369` is
-specified and not implemented; nothing here publishes or reads it.
-`npm run probe:kinds` covers all three, so the relay answer is on hand if it is
-added later.
+## The quiet record: one 3369 for each streamed payment
 
-## What this app publishes, and what it deliberately doesn't
+Chad, 2026-12-30: *"I want to post auto posts to Nostr but not seem spammy"*, *"I like the 3369
+idea"*, *"I want 3369 per auto boost"*, *"make [sure] it covers all the same info as the nip 73
+post but just quiet"*, and *"I don't want these pinging the artist and these are so apps like BMB
+and only boosts can share this data"*. Then, about the choice: *"these should have the same setting
+as boosts do with my feed, anon or none for auto boosts"*, and "That's perfect" to the table below.
 
-`3369` is emitted for **streaming settles only** — the unattended payments in
-`lib/v4v/streaming.ts`, whose `action` is `'auto'` for a leg paying a song and
-`'stream'` for one paying the show (`streamAction`, `lib/util.ts`). The receipt
-carries whichever word the boostagram carried: both read it from `actionFor`, so
-the Lightning payment and the Nostr record of it cannot disagree about what
-earned the sats. A boost the user pressed keeps its
-kind:1 note (`lib/nostr/boost-notes.ts`), and gets no 3369.
+| "When I stream sats" | What each streamed payment that SETTLED makes |
+|---|---|
+| None (the start) | nothing |
+| My feed | one event under the listener's key, with the name on their boosts |
+| Anonymous | one event under the SITE's key, with no name and no key of the listener |
 
-That split is the whole reason this feature is allowed to exist. `CLAUDE.md`
-states that streaming publishes nothing to Nostr, because the only vehicle
-available was a kind:1 and a note per ten-minute settle would bury the user's
-own feed under machine output. A 3369 is queryable by any client and rendered by
-none, so the prohibition on kind:1 is unchanged and this sits beside it rather
-than replacing it. **Do not "improve" the receipt into a note.**
+No timeline draws the kind; an app that looks for a show, a song or a listener finds it. A boost the
+person pressed keeps its kind:1 note and gets no 3369. **Do not "improve" the record into a
+note**: a note per payment buries the person's own feed, which is why streaming publishes none.
 
-Implemented in `lib/nostr/value-playback.ts` (templates + publish + the summary
-debounce), `lib/nostr/value-playback-summary.ts` (the arithmetic and the publish
-predicate, import-free so `check:vpsummary` pins the real thing) and
-`lib/v4v/streaming.ts` (`maybePublishReceipt`, `maybeQueueSummaries`, and
-`paymentIds`, which is the single source of the identifiers both the boostagram
-and the receipt carry). Opt-ins are `bmb:stream_receipts` and
-`bmb:stream_summaries`, both default **off**; the control is `<StreamReceipts>`
-in `components/streaming-settings.tsx`, shown on the settings page, on Wallet and payments
-and on Nostr.
+| Part | Where |
+|---|---|
+| What was paid and where it was heard, and which feeds are never named | `paidPlaces`, `streamSentence` (`lib/util.ts`) |
+| The event, the disk record, `maySignNow`, `relayRefused` | `lib/nostr/quiet-record.ts` (no imports; `check:quietrecord`) |
+| From one settled payment to its facts | `noteRecord` (`lib/v4v/streaming.ts`) |
+| The time that a record covers | `markHeard`, `withSpan` (`lib/v4v/stream-ledger.ts`; `check:stream`) |
+| Disk, signer, relays | `lib/nostr/quiet-record-run.ts` (`e2e:streamrecord`) |
+| Whose record it is | `recordAs`, `recordBy` (`lib/nostr/quiet-record-run.ts`) |
+| The site's signature | `app/api/nostr/stream-record-sign` (`e2e:recordsigner`), [`security.md`](security.md) |
+| The choice | `<StreamRecordChoice>`, "When I stream sats", Settings › Nostr; `bmb:stream_record_as:<npub>` |
 
-Both publishes name their `owner`: a signature from another account (an extension
-that changed accounts by itself) is not published, and a 33369 under the wrong
-key would replace that account's own.
+**It is a choice of its own, and the name on the payments can only make it less.** "When I boost" is
+about boosts and is not read here. So a payment does not say `nostr: false`, also with boosts on
+"Don't post", when its record says all that it says ([`money-boosts.md`](money-boosts.md)). "Name on streamed payments" is: with Anonymous there, "My feed"
+makes an Anonymous record too, and with None nothing (`stricterRecord`). A record under the
+listener's key beside a payment without a name would say who paid. **"Not chosen yet" is stored as
+no key at all, not as "None"**, so a later choice for all posts can tell the two apart. The old yes to
+`bmb:stream_receipts` does not count.
+
+## An Anonymous record, which the site signs
+
+**It says what was paid, where it was heard (the show and the episode, or the playlist, as an
+Anonymous boost note does), how much and when.** Chad, 2026-12-30: *"anon just means your name isnt
+tied to the nostr post using your keys"*. No `name`, no `position`, no `start` and `end`, no
+`session` of the listen. Those four would tie the records of one listener together: the end of one
+is the start of the next. `session` holds a random number of this ONE record instead, so two people
+who pay the same in the same second make two events, and a record that is asked for twice is one.
+What stays is the pattern: some records for one show, minutes apart, can be one listen, and a playlist
+that one person plays can point to them.
+
+- The browser sends guids, sats, the action and the time (`siteRecordAsk`). The server takes each
+  word from Podcast Index, or from our own playlists, and writes the event (`siteRecordFacts`).
+- A feed that Podcast Index does not hold gets none. An item that it does not hold, as a live show,
+  is left out, and the sats are the show's. With `ask` (below) there is no record.
+- It goes to the app's relays only (`DEFAULT_RELAYS`). Any list of the listener's would point to them.
+- No signer is asked, so it goes out of a hidden tab too, and signed out as well (as a boost).
+- `429` or no answer: it waits. A `408` or a `5xx`: it waits, and the next one is tried. Any other no: dropped.
+  So a show whose `podcast:guid` is no UUID gets no Anonymous record, and a device whose clock is more
+  than 5 minutes fast gets none.
+
+**It has NO PROOF OF PAYMENT, and that has to be asked again before this leaves alpha.** The site
+signs a boost note only with a paid stamp of 1%. A record comes with each streamed payment, and
+those must not change, so it has no stamp: anyone can ask the route for a false one, within its
+limits, and it stands under the account of the main site, because alpha signs with the same key. Chad
+said yes to that for alpha only (2026-12-30); the proof is settled before it goes further. So a reader must take a record under an app's key as a claim, never as a proof. (A record
+under a listener's key is a claim too, but one that a person signed.)
+
+## A record under the listener's key
+
+**The first pair is what was paid; every later one is where it was heard.** A song names its own
+feed and item, then the show and the episode, or the playlist. A reader that adds sats up counts
+the first pair only (`receiptMatchesId`), or a show's total holds the sats of every song in it.
+
+**`name` is the name that the payment itself carried**, the one on the person's boosts. It is public
+for good too, so the row and the privacy page say it before the press (the approver of #1138).
+
+**No record at all, and the payment is the same:** "None" here or for the name on the payments, no
+leg paid, or the wallet never answered (it may have paid or not, and a signed record cannot be
+taken back).
+
+**A feed that can be private is never named.** A feed opened by its own address can hold the
+listener's key in that address, and its guid can be the public show's. So the runner names only a
+feed that Podcast Index knows by its guid. A private feed that is PAID gets no record; a song
+heard IN one gets its record without that place, its title, or a word of it. "Could not ask" is
+no answer: the record waits.
+
+**A copy forgets that its feed was private** (the review of #1138 found it): a download, a
+favorite and a row of the queue keep a feed id of 0, "not known", beside the public show's guid.
+`paidPlaces` marks such a place with `ask`, and the runner names it only when Podcast Index holds
+that ITEM in that feed, with the title from there.
+
+**The time is the time of these sats.** Until 2026-12-30 `start` was the last payment of the whole
+item, one value for all its receivers, so a song's record began before the song and could cover
+time heard as Anonymous. Now each receiver's balance keeps its own stretch, and a stretch begins
+again after Anonymous, after a page load and after a change of the choice: no tick saw what was between. Sats
+that waited on the disk keep their own. No stretch, no record. `amount` is the whole payment, so
+sats of a balance from before a stretch are in it: the page loaded again, or the choice was None or
+Anonymous when they were heard and is My feed when they are paid. Their time is not.
+
+**The signer is asked once for each record, and never out of a page that is not on the screen.**
+On 2026-12-11 a desktop signer asked Chad to sign a 3369 from a background tab, and the first
+version was switched off that day.
+
+- The key that this app keeps signs at once, also in the background.
+- An extension can answer by itself or ask the person, and nothing tells which. So it is asked
+  with the app on the screen, until it once answers faster than a person can (`PERSON_MS`); then
+  it signs in the background too, for this page load. A permission of a few minutes that ends in
+  the background can so open one question there, and its answer ends that.
+- A remote signer (NIP-46) can ask on another device: only with the app on the screen.
+- Amber opens as an app of its own each time: never, and the row says so.
+- What cannot be signed waits on the disk (`bmb:stream_record:<id>`), 100 records and 7 days at
+  most, and goes out when the app is on the screen, or at the next open, under the same account
+  only. It leaves the disk BEFORE the signer sees it, so a page that dies cannot ask twice.
+- One "no" drops all that wait and asks nothing more in this session. Silence asks nothing more
+  either, but keeps what waits behind that one for the next open, and so does an answer with another
+  account's key. The one that was asked is gone in each case. A press on "My feed" clears all three. Each account has its own.
+- A record that each relay ANSWERED no to is dropped. One that some relay answered no to waits for
+  the others, and does not stop the ones behind it. With no answer at all, everything waits. A relay
+  that refuses the KIND is not asked again in this session; `invalid:` is about one event.
+- The row says what holds the records back, and how many wait.
+- A change of the choice drops what waits for that account. A record goes out under the choice it was
+  made with, or not at all: never first as "My feed" and then signed by the site, or the reverse.
+- `created_at` is the moment the payment settled, also when it is signed a day later.
+
+**A relay that says no is no failed payment.** Its answer (`relayRefused`) keeps it out for the
+rest of the session; a fault, a rate limit and no answer do not. When no relay takes a record it
+waits with its signature, and the SAME event goes out later: a second signature would count the
+sats twice. Relays are the person's write relays and the app's default ones (`resolvePublishRelays`),
+never `relay.onlyboosts.social` or `relay.wavlake.com`.
+
+`action` is `'auto'` for a payment to a song and `'stream'` for one to a show (`streamAction`), the
+same word as in the boostagram: both read `actionFor`.
+
+## The parked totals (33369)
+
+Parked since 2026-12-06 (Chad: *"just remove it from the UI and stuff, but definitely keep the
+code"*; 2026-12-11: *"stop the 3369/33369 events for now"*). **The one switch is
+`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`** (`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set
+on no deploy). A build without it shows no switch and publishes no total. It KEEPS a stored opt-in
+(`bmb:stream_receipts`, `bmb:stream_summaries`) and does not read it (Chad, 2026-12-12: *"keep the
+stored choices"*), **so an old yes does not turn the quiet record on**. In a build with the
+variable, `bmb:stream_receipts` does turn records on, as "My feed" does.
+`RECEIPTS=1 npm run e2e:accountmenu` and `e2e:walletscreens` test such a dev server, and `npm run
+e2e:receiptspaused` drives a streaming settle in both builds.
+
+The code is `lib/nostr/value-playback.ts` (publish and the debounce),
+`lib/nostr/value-playback-summary.ts` (the arithmetic, import-free, `check:vpsummary`) and
+`maybeQueueSummaries` in `lib/v4v/streaming.ts`. It reads the records of August to December 2026
+and the new ones alike.
+
+Both publishes name their `owner`: a signature from another account (an extension that changed
+accounts by itself) is not published, and a 33369 under the wrong key would replace that
+account's own.
 
 ## Why a summary is derived and not accumulated
 
@@ -171,16 +271,19 @@ relay as broken in a table someone later trusts.
 
 ### Measured results
 
-> Not measured on the public relays, and the probe no longer writes there: that
-> needs Chad's yes. The table below is empty on purpose rather than guessed at —
-> a plausible invented row is worse than no row.
+**Read on 2026-12-30, not written**: the question was which relays still hold the records that
+the first version published from 27 August to 12 December 2026. The probe does not write to a
+public relay, so "does it take a new one today" is not measured. An empty cell is not known.
 
 | Relay | 3369 | 23369 | 33369 |
 | --- | --- | --- | --- |
-| relay.damus.io | | | |
-| relay.primal.net | | | |
-| nos.lol | | | |
-| relay.fountain.fm | | | |
+| relay.damus.io | holds them: 145 in one answer, which has a limit | | |
+| relay.primal.net | holds them: 64 in one answer, which has a limit | | |
+| relay.ditto.pub | holds them | | |
+| nos.lol | not known: no connection, twice | | |
+| relay.fountain.fm | refuses: "kinds not supported" | | |
+
+Nobody else's 3369, 23369 or 33369 was on the nine relays that were read.
 
 `npm run probe:kinds -- --read <npub>` also cross-checks a published summary
 against the receipts it claims to sum, which is the check worth running after a
@@ -191,12 +294,9 @@ monotonicity has now pinned it there.
 
 ## Volume
 
-Receipts are per settle, not per minute. `STREAM_SETTLE_INTERVAL_MS` is ten
-minutes, so a continuous listen produces about six an hour — but that is the
-floor, not the shape to plan for. A music show accrues into a bucket per
-`<podcast:valueTimeSplit>` track and each settles against its own value block,
-and a **live Split Kit show force-settles at every block change**, which is once
-per song. The per-track case is what will meet a rate limit first, not the
-timer.
+One record for each payment, not for each minute. `STREAM_SETTLE_INTERVAL_MS` is ten minutes, so
+talk makes about six an hour. A music show pays each song by itself, and a live show pays at each
+change of the song, so there it is one for each song. A press on play after a pause pays what
+waits, and that is one more.
 
 Read the linked doc, not this stub, for the tag vocabulary and the rules.

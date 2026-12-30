@@ -25,6 +25,7 @@ import { SparkBackupSwitch } from '../spark-backup-switch';
 import { StreamedSatsNote, shareNostrOptions } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
 import { StreamReceipts } from '../streaming-settings';
+import { StreamRecordChoice } from './stream-record-choice';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 
 /**
@@ -502,10 +503,15 @@ function MoreAboutThis() {
           : 'Your choices on this page are for this account on this device: another device still sends.'}
       </p>
       {IS_ALPHA && (
-        <p className={p}>
-          My place is what you listen to, and where you are in it. Your other devices need the
-          switch on too. An episode that you add to your queue in another app comes in too.
-        </p>
+        <>
+          <p className={p}>
+            My place is what you listen to, and where you are in it. Your other devices need the
+            switch on too. An episode that you add to your queue in another app comes in too.
+          </p>
+          <p className={p}>
+            With My feed or Anonymous under “When I stream sats”, a public record goes out by itself after each streamed payment.
+          </p>
+        </>
       )}
       <p className={p}>
         Likes, replies, reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and
@@ -544,7 +550,7 @@ function PublicPosts({ identity }: { identity: NostrIdentity }) {
       >
         <StreamedSatsNote anonymous={choice === 'site'} />
       </ChoiceRow>
-      {/* One more choice about boosts goes here, beside the one above. */}
+      {IS_ALPHA && <StreamRecordChoice npub={npub} />}
       <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
       {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
           build can send (lib/nostr-send.ts), so none on a site without them. */}
@@ -607,7 +613,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
     ];
     // As a press on that switch: read first, then send what changed here.
     if (SETTINGS_SITE && wasOff) siteSwitched(npub);
-    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); stopBookmarkSyncTest(); switchBookmarkSyncOff(npub); }
+    if (IS_ALPHA) { storage.streamRecordAs.set(npub, null); stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); stopBookmarkSyncTest(); switchBookmarkSyncOff(npub); }
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the "My settings" row says what to do instead.
     const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));
@@ -619,7 +625,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
         RESET TO DEFAULTS
       </button>
       <p className="text-[0.8125rem] leading-normal text-muted mt-2">
-        Boosts go to My feed. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
+        Boosts go to My feed{IS_ALPHA && ', and “When I stream sats” to None'}. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
         on.{RESET_TURNS_OFF && ' Every other switch goes off.'} Your favorites list and the backups on Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
       </p>
       <p role="status" className="text-[0.8125rem] text-bone" data-nostr-reset-said>{said}</p>

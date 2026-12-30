@@ -686,9 +686,19 @@ The Preview environment already holds the rest.
 | `PLAYLIST_DB_URL`, `PLAYLIST_DB_CA` | same; `lib/playlist-db.ts` is read-only |
 | `COMMUNITY_DB_URL`, `NEXT_PUBLIC_COMMUNITY_PLAYLISTS`, `ADMIN_NPUBS` (and `COMMUNITY_DB_CA`) | community playlists on the REAL store, the one production reads; see "Community playlists database" below |
 | `NEXT_PUBLIC_IRC_GATEWAY_URL` | the IRC chat beside an opted-in live show (`docs/irc.md`), set on beta since 2026-11-21 and on Production of both projects since 2026-11-26; the chat leaves beta with #646 (Chad, 2026-11-27). The gateway's `wss://` address on Chad's box (thelounge-candr). Unset or not `wss://`: no chat anywhere. `NEXT_PUBLIC_`, so a change needs a rebuild, and each origin that serves it (both brands' sites and beta) must be in the gateway's `[allowed_origins]` |
+| `VERCEL_FORCE_NO_BUILD_CACHE` | `1` since 2026-12-30: each beta build starts with an empty cache (below) |
 
 The `boostmebuddy` project does not build `beta` (since 2026-12-13): its Ignored
 Build Step skips every branch but `main`.
+
+**A beta build that runs out of memory: the restored build cache.** On 30 December 2026 three
+beta builds ran out of memory on Vercel with the restored build cache; the same commit built
+without the cache. It happened on 23 December too. So `VERCEL_FORCE_NO_BUILD_CACHE=1` is set for
+the Preview branch `beta` of the project `boostmebitch`, and for nothing else: Vercel then skips
+the restore at the start of the build, and still saves a cache at its end
+([Vercel's page](https://vercel.com/docs/deployments/troubleshoot-a-build)). A beta build takes
+longer for it. If one still runs out of memory, the cache is not the cause: do not start it again
+and again.
 
 ## The alpha site
 

@@ -6260,7 +6260,8 @@ const NOTE_TRACK_GUID_MAX = 200;
 function noteTrackText(s: string | undefined): string {
   const flat = (s ?? '').replace(/\s+/g, ' ').trim();
   return flat.length > NOTE_TRACK_TEXT_MAX
-    ? `${flat.slice(0, NOTE_TRACK_TEXT_MAX - 1).trimEnd()}…`
+    // Never half an emoji: a relay makes another id of it and refuses the event.
+    ? `${flat.slice(0, NOTE_TRACK_TEXT_MAX - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`
     : flat;
 }
 
@@ -6408,14 +6409,32 @@ export function boostSentence(a: {
     what = showTitle;
     by = albumArtist;
   }
+  return `${sender ? `${sender} boosted` : 'Boosted'} ${a.sats} sats${sentenceTail(what, by, where, noteTrackText(a.via))}`;
+}
+
+/** `[ to <what>[ by <artist>]][ from <where>][ via <app>]`, of names that `noteTrackText` cleaned. */
+function sentenceTail(what: string, by: string, where: string, via: string): string {
   // No "by" without a "to": "boosted 100 sats by X" names X as the booster.
-  if (!what || by.toLowerCase() === what.toLowerCase()) by = '';
-  const via = noteTrackText(a.via);
-  return `${sender ? `${sender} boosted` : 'Boosted'} ${a.sats} sats`
-    + (what ? ` to ${what}` : '')
-    + (by ? ` by ${by}` : '')
-    + (where ? ` from ${where}` : '')
-    + (via ? ` via ${via}` : '');
+  const artist = what && by.toLowerCase() !== what.toLowerCase() ? by : '';
+  return (what ? ` to ${what}` : '') + (artist ? ` by ${artist}` : '') + (where ? ` from ${where}` : '') + (via ? ` via ${via}` : '');
+}
+
+/** The page of a show, or of an item in it, on this app's site at `origin` (`siteLandingUrl`). Here
+ *  because the server writes it too, into the record that the site signs. */
+export function landingUrl(origin: string, feedGuid: string, itemGuid?: string): string {
+  const url = `${origin}/?podcast=${encodeURIComponent(feedGuid)}`;
+  return itemGuid ? `${url}&episode=${encodeURIComponent(itemGuid)}` : url;
+}
+
+/**
+ * The sentence of a streamed payment's public record (kind 3369, its `alt`): the boost note's,
+ * with another start (PC20-Nostr `nip-value-playback-events.md`, rule 11). It names nobody: the
+ * key that signs the record is the person. `episode` and `show` are where it was heard. Sats are
+ * rounded DOWN: a record never says more than what settled.
+ */
+export function streamSentence(a: { msat: number; what?: string; artist?: string; episode?: string; show?: string; via?: string }): string {
+  const where = [noteTrackText(a.episode), noteTrackText(a.show)].filter(Boolean).join(' of ');
+  return `${Math.floor(a.msat / 1000)} sats streamed${sentenceTail(noteTrackText(a.what), noteTrackText(a.artist), where, noteTrackText(a.via))}`;
 }
 
 /**
@@ -6925,10 +6944,82 @@ export function favoriteIdsFor(
  * the synced queue), or null: a live show, an item with no guids, and a feed opened by its own
  * address (a negative id), which can be private.
  */
-export function syncPairOf({ episode, podcast }: QueueItem): { feedGuid: string; itemGuid: string } | null {
-  const ids = episode.liveStatus ? null : favoriteIdsFor(episode, podcast);
-  const byAddress = episode.feedId < 0 || (!!ids?.containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
-  return ids && !byAddress ? { feedGuid: ids.feedGuid, itemGuid: ids.itemGuid } : null;
+export function syncPairOf(item: QueueItem): { feedGuid: string; itemGuid: string } | null {
+  const ids = item.episode.liveStatus ? null : favoriteIdsFor(item.episode, item.podcast);
+  return ids && !openedByAddress(item) ? { feedGuid: ids.feedGuid, itemGuid: ids.itemGuid } : null;
+}
+
+/** Was the feed that holds this item opened by its own address (a negative id)? It can be private. */
+function openedByAddress({ episode, podcast }: QueueItem): boolean {
+  const { containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  return episode.feedId < 0 || (containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
+}
+
+/** What one streamed payment was for, and where it was heard, by guid and by name. */
+export interface PaidPlace {
+  feed: string;
+  item?: string;
+  title?: string;
+  artist?: string;
+  /** Its feed may say who made it: a song, whose artist nobody here knows. */
+  findArtist?: true;
+  /** Nothing here says that it is in the PUBLIC feed: ask for the item too, and take its words from there. */
+  ask?: true;
+  /** The episode in which a song was heard, in the feed of that episode. */
+  episode?: { feed: string; item?: string; title?: string; ask?: true };
+  /** The show, the album or the playlist it was heard in. `hosted`: a playlist that this app serves. */
+  show?: { feed: string; title?: string; hosted?: true };
+}
+
+/**
+ * The places that the public record of a streamed payment may name, or null: NO record. `paid` is
+ * what the payment itself names (`paymentIds`, lib/v4v/streaming.ts), and `split` the song window
+ * that it paid, if it did.
+ *
+ * **A feed that was opened by its own address can be private** (a members' feed), so it is never
+ * named: paid, there is no record; heard in, that part is left out, its title too. The caller
+ * asks Podcast Index for each feed that is named here, and drops what it does not know.
+ *
+ * **A copy forgets that** (a download, a favorite, a row of the queue): its feed id is 0, "not
+ * known", for a private feed and for some public ones, beside the public show's guid. `ask` says
+ * so: the item itself must be in that feed at Podcast Index.
+ */
+export function paidPlaces(
+  item: QueueItem,
+  paid: { feedGuid?: string; itemGuid?: string },
+  split: ValueTimeSplit | undefined,
+  hostedFeedPrefix: string,
+): PaidPlace | null {
+  const { episode, podcast } = item;
+  const { feedGuid: feed, itemGuid } = paid;
+  const copy = !(episode.feedId > 0);
+  const closed = openedByAddress(item) || (copy && !episode.guid);
+  const own = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  const ask = copy || undefined;
+  if (!feed || (feed === own.feedGuid ? closed : !split)) return null;
+  const named = <T extends object>(x: T): T => Object.fromEntries(Object.entries(x).filter(([, v]) => v)) as T;
+  let show: PaidPlace['show'];
+  if (isPlaylistMedium(podcast)) {
+    const hosted = playlistBoostContext(podcast, episode, hostedFeedPrefix).hosted;
+    if (podcast.podcastGuid && (hosted || !(podcast.id < 0 || podcast.isPreview))) {
+      show = named({ feed: podcast.podcastGuid, title: podcast.title, hosted: hosted || undefined }) as PaidPlace['show'];
+    }
+  } else if (own.feedGuid && !closed) {
+    show = named({ feed: own.feedGuid, title: own.containerIsParent ? podcast.title : episode.feedTitle });
+  }
+  if (split) {
+    return named({
+      feed, item: itemGuid, title: split.title || split.feedTitle, artist: split.artist,
+      findArtist: !split.artist && !!itemGuid || undefined,
+      ask: feed === own.feedGuid ? ask : undefined,
+      episode: own.feedGuid && !closed ? named({ feed: own.feedGuid, item: episode.guid, title: episode.title, ask }) : undefined,
+      show,
+    }) as PaidPlace;
+  }
+  // An episode's author is its host, and a playlist's is its curator: neither made the item.
+  const track = playsAsTracks(podcast);
+  const artist = track && !copy && own.containerIsParent ? podcast.author ?? undefined : undefined;
+  return named({ feed, item: itemGuid, title: episode.title, artist, findArtist: (track && !artist && !!itemGuid) || undefined, ask, show }) as PaidPlace;
 }
 
 /**

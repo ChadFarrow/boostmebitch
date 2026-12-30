@@ -37,6 +37,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
+import { readWaitingRecord, type RecordAs, type WaitingRecord } from './nostr/quiet-record';
 import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
@@ -128,6 +129,10 @@ const playlistDraftChanged = createObservable();
 // write from either one has to reach the other.
 const nostrSendObservable = createObservable();
 export const subscribeNostrSend = nostrSendObservable.subscribe;
+
+/** A press on "When I stream sats" (`storage.streamRecordAs`), also on the choice that is on. */
+const streamRecordAsObservable = createObservable();
+export const subscribeStreamRecordAs = streamRecordAsObservable.subscribe;
 
 // A sync switch (`storage.nostrSync`) or "Open my private lists by themselves"
 // (`storage.listUnlock`) changed. Both have more than one reader on screen.
@@ -268,6 +273,8 @@ const KEYS = {
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
   streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
+  streamRecordAs: 'bmb:stream_record_as', // + ':<npub>' or ':guest' — 'self' | 'site' | 'none': who signs the public record of a streamed payment ("When I stream sats", alpha only). Absent = not chosen yet, which sends nothing. Per account and per device: a user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
+  streamRecord: 'bmb:stream_record',   // + ':<id>' — one public record (kind 3369) of a streamed payment that waits for the signer or for a relay (lib/nostr/quiet-record.ts). Gone when it is sent, when the choice changes, and after 7 days. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamedPrefix: 'bmb:streamed',     // + ':<npub>' — settled-stream log. Deliberately NOT bmb:boosts (see the accessor note).
   // The amount each boost surface OPENS with, saved by its SET AS DEFAULT control. Three keys, never one: boost-all multiplies its number by the track count, so a single-boost default read there is an album spend N times larger. Digits only; absent = the surface's own start (blank for the single boost, 100 for the other two). Device settings, not caches — deliberately absent from EVICTABLE_PREFIXES.
   boostDefault: 'bmb:boost_default',        // the single boost modal
@@ -2955,6 +2962,47 @@ export const storage = {
       safeRemove(key);
       return safeGet(key) === null;
     },
+  },
+
+  /** "When I stream sats": who signs the public record of each streamed payment, per account
+   *  (`recordAs`, lib/nostr/quiet-record-run.ts, is the one reader that decides by it). */
+  streamRecordAs: {
+    /** Null: not chosen yet, which sends nothing, as "None" does. Signed out there is no `self`. */
+    get: (npub: string | null): RecordAs | null => {
+      const v = safeGet(identityKey(KEYS.streamRecordAs, npub));
+      return v === 'site' || v === 'none' || (v === 'self' && npub) ? v as RecordAs : null;
+    },
+    /** What still waits was made under the choice before, so it never goes out. */
+    set: (npub: string | null, v: RecordAs | null): boolean => {
+      const key = identityKey(KEYS.streamRecordAs, npub);
+      if (storage.streamRecordAs.get(npub) !== v) storage.streamRecords.drop(npub);
+      if (v === null) safeRemove(key);
+      const landed = v === null ? safeGet(key) === null : safeSet(key, v);
+      streamRecordAsObservable.notify();
+      return landed;
+    },
+  },
+
+  /** The public records of streamed payments that wait (`lib/nostr/quiet-record-run.ts`), oldest
+   *  first. **Taken away before the signer is asked**: whoever takes it, asks, once. */
+  streamRecords: {
+    /** The oldest first. With no `npub`: of every account. */
+    list: (npub?: string | null): Array<{ id: string; record: WaitingRecord }> => safeKeys()
+      .filter((k) => k.startsWith(`${KEYS.streamRecord}:`))
+      .flatMap((k) => {
+        const record = readWaitingRecord(safeGet(k));
+        return record && (npub === undefined || record.npub === npub) ? [{ id: k.slice(KEYS.streamRecord.length + 1), record }] : [];
+      })
+      .sort((a, b) => a.record.at - b.record.at),
+    set: (id: string, r: WaitingRecord): boolean => safeSet(`${KEYS.streamRecord}:${id}`, JSON.stringify(r)),
+    /** Remove it, and say whether it was there and is gone. On false, ask and send nothing. */
+    take: (id: string): boolean => {
+      const key = `${KEYS.streamRecord}:${id}`;
+      if (safeGet(key) === null) return false;
+      safeRemove(key);
+      return safeGet(key) === null;
+    },
+    drop: (npub: string | null) => { for (const { id } of storage.streamRecords.list(npub)) storage.streamRecords.take(id); },
   },
 
   /**
