@@ -49,11 +49,17 @@ feed that Podcast Index knows by its guid. A private feed that is PAID gets no r
 heard IN one gets its record without that place, its title, or a word of it. "Could not ask" is
 no answer: the record waits.
 
+**A copy forgets that its feed was private** (the review of #1138 found it): a download, a
+favorite and a row of the queue keep a feed id of 0, "not known", beside the public show's guid.
+`paidPlaces` marks such a place with `ask`, and the runner names it only when Podcast Index holds
+that ITEM in that feed, with the title from there.
+
 **The time is the time of these sats.** Until 2026-12-30 `start` was the last payment of the whole
 item, one value for all its receivers, so a song's record began before the song and could cover
 time heard as Anonymous. Now each receiver's balance keeps its own stretch, and a stretch begins
 again after Anonymous, after a page load and after the switch: no tick saw what was between. Sats
-that waited on the disk keep their own. No stretch, no record.
+that waited on the disk keep their own. No stretch, no record. `amount` is the whole payment, so
+sats of a balance from before a stretch (the switch came on, the page loaded again) are in it.
 
 **The signer is asked once for each record, and never out of a page that is not on the screen.**
 On 2026-12-11 a desktop signer asked Chad to sign a 3369 from a background tab, and the first
@@ -62,14 +68,17 @@ version was switched off that day.
 - The key that this app keeps signs at once, also in the background.
 - An extension can answer by itself or ask the person, and nothing tells which. So it is asked
   with the app on the screen, until it once answers faster than a person can (`PERSON_MS`); then
-  it signs in the background too, for this page load.
+  it signs in the background too, for this page load. A permission of a few minutes that ends in
+  the background can so open one question there, and its answer ends that.
 - A remote signer (NIP-46) can ask on another device: only with the app on the screen.
 - Amber opens as an app of its own each time: never, and the row says so.
 - What cannot be signed waits on the disk (`bmb:stream_record:<id>`), 100 records and 7 days at
   most, and goes out when the app is on the screen, or at the next open, under the same account
   only. It leaves the disk BEFORE the signer sees it, so a page that dies cannot ask twice.
 - One "no" drops all that wait and asks nothing more in this session. Silence asks nothing more
-  either, but keeps what waits for the next open. The switch off and on again clears both.
+  either, but keeps what waits for the next open, and so does an answer with another account's
+  key. The switch off and on again clears all three, and so does another account.
+- A record that each relay ANSWERED no to is dropped: it must not stop the ones behind it.
 - The switch off, "Don't post", "Anonymous" or "None" drops what waits for that account: a record goes
   out only under a choice that still holds.
 - `created_at` is the moment the payment settled, also when it is signed a day later.

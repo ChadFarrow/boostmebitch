@@ -100,6 +100,7 @@ console.log('\nThe sentence');
 check('sats are rounded down: a record never says more than what settled', streamSentence({ msat: 20999, what: 'S' }), '20 sats streamed to S');
 check('an artist with the title\'s own name is not said again', streamSentence({ msat: 1000, what: 'Kurtis', artist: 'kurtis' }), '1 sats streamed to Kurtis');
 check('a name with line breaks stays on one line', streamSentence({ msat: 1000, what: 'A\nB', artist: 'C\r\nD', episode: 'E\nF', show: 'G\nH', via: 'I\nJ' }).split('\n').length, 1);
+check('a long title is cut on a whole character', /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test([118, 119, 120].map((n) => streamSentence({ msat: 1000, what: `${'a'.repeat(n)}\u{1F3B8}${'b'.repeat(20)}` })).join()), false);
 check('no artist without a title', streamSentence({ msat: 1000, artist: 'X', show: 'Y' }), '1 sats streamed from Y');
 check('the boost note\'s sentence did not change', boostSentence({ sender: 'Ann', sats: 5, show: { title: 'Show' }, item: { title: 'Ep' }, song: { title: 'S', artist: 'T' }, via: 'App' }), 'Ann boosted 5 sats to S by T from Ep of Show via App');
 
@@ -124,6 +125,17 @@ console.log('\npaidPlaces — a feed that can be private is never named');
   const inSecret = at({ episode: secretEp, podcast: secret }, toSong, split);
   check('a song heard in a private show: the song, and not one word of the show', [inSecret.feed, inSecret.episode, inSecret.show, /Podcast|42|bbbb/.test(JSON.stringify(inSecret))], [A, undefined, undefined, false]);
   check('a song window that points back into the private show: no record', at({ episode: secretEp, podcast: secret }, { feedGuid: B, itemGuid: 'x' }, { ...split, remoteItem: { feedGuid: B, itemGuid: 'x' } }), null);
+
+  // Out of a download, a favorite or the queue: the copy keeps no feed id for a private feed, and
+  // none for some public ones. It cannot say which, so the runner asks for the ITEM too.
+  const copyEp = { ...ep, feedId: 0 };
+  const copy = { ...podcast, id: 0 };
+  check('a copy with no feed id is paid: its item must be asked for', at({ episode: copyEp, podcast: copy }, toEpisode), { feed: B, item: EPISODE, title: 'Episode 42', ask: true, show: { feed: B, title: 'Example Podcast' } });
+  check('…also when the show around it is a public one', at({ episode: copyEp, podcast }, toEpisode).ask, true);
+  check('…a song heard in it: its episode must be asked for, and the song not', [at({ episode: copyEp, podcast: copy }, toSong, split)].map((x) => [x.ask, x.episode.ask])[0], [undefined, true]);
+  check('…a song window that points back into it: the song must be', at({ episode: copyEp, podcast: copy }, { feedGuid: B, itemGuid: 'x' }, { ...split, remoteItem: { feedGuid: B, itemGuid: 'x' } }).ask, true);
+  check('…the artist of a song is asked for too, and not read out of the copy', at({ episode: { ...copyEp, guid: 's' }, podcast: { ...copy, medium: 'music', author: 'Members of the band' } }, { feedGuid: B, itemGuid: 's' }), { feed: B, item: 's', title: 'Episode 42', findArtist: true, ask: true, show: { feed: B, title: 'Example Podcast' } });
+  check('…and with no item guid there is nothing to ask for: no record', at({ episode: { ...copyEp, guid: undefined }, podcast: copy }, { feedGuid: B }), null);
 
   const list = { id: 9, podcastGuid: P, title: 'My list', author: 'The curator', medium: 'musicL', url: 'https://x.example.com/l.xml' };
   const row = { id: 90, guid: 's', feedId: 3, title: 'Row', podcastGuid: A, feedTitle: 'Album' };

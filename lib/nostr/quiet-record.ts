@@ -35,8 +35,9 @@ export interface QuietPayment {
   title?: string;
   artist?: string;
   findArtist?: true;
+  ask?: true;
   /** Where it was heard, when that is a place of its own (`paidPlaces`, lib/util.ts). */
-  episode?: { feed: string; item?: string; title?: string };
+  episode?: { feed: string; item?: string; title?: string; ask?: true };
   show?: { feed: string; title?: string; hosted?: true };
 }
 

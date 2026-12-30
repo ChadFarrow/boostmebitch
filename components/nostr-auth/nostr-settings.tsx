@@ -110,20 +110,21 @@ function StreamRecordRow({ type, npub, boosts }: { type: NostrSendType & { id: '
   const name = useSyncExternalStore(subscribeStreamName, () => storage.streamName.get(), () => 'name');
   const signer = signerKind();
   const frame = { id: 'send-streamed', data: { 'data-nostr-send': 'streamed' }, glyph: type.glyph, label: SEND_LABELS.streamed };
-  const amber = 'Not with Amber: it would open again and again while you listen.';
+  const amber = 'No public record with Amber: it would open for each streamed payment. Your sats still stream.';
   if (signer === 'amber' && !on) return <MenuRowFrame {...frame} value={amber} />;
   const held = !on ? null
     : signer === 'amber' ? amber
       : boosts !== 'self' ? `Nothing goes out now: “When I boost” is on ${boosts === 'off' ? '“Don’t post”' : '“Anonymous”'}.`
         : name !== 'name' ? 'Nothing goes out now: the name on streamed payments is not “My name” (Wallet and payments).'
           : end === 'no' ? 'Stopped: your signer said no. Turn this off and on to try again.'
-            : end === 'silent' ? 'Your signer did not answer. The app asks it again the next time you open the app.' : null;
+            : end === 'other' ? 'Your signer answered with another account. Change the account there. The app asks again the next time you open the app.'
+              : end === 'silent' ? 'Your signer did not answer. The app asks it again the next time you open the app.' : null;
   return (
     <SwitchRow
       {...frame}
       on={on}
       onChange={setOn}
-      text={held ?? `${type.sends}${signer === 'local' ? '' : ' If your signer asks each time, allow kind 3369 for always there.'}`}
+      text={held ?? `${type.sends}${signer === 'local' ? '' : ' If your signer asks each time, choose “always allow” there for kind 3369.'}`}
       warn={!!held}
       visitOnly={visitOnly}
       note={DEVICE_ONLY ? 'This device only' : undefined}
@@ -537,11 +538,15 @@ function MoreAboutThis() {
           : 'Your choices on this page are for this account on this device: another device still sends.'}
       </p>
       {IS_ALPHA && (
-        <p className={p}>
-          My place is what you listen to, and where you are in it. Your other devices need the
-          switch on too. An episode that you add to your queue in another app comes in too.
-          While “When I stream sats” is on, a public record goes out by itself after each payment.
-        </p>
+        <>
+          <p className={p}>
+            My place is what you listen to, and where you are in it. Your other devices need the
+            switch on too. An episode that you add to your queue in another app comes in too.
+          </p>
+          <p className={p}>
+            While “When I stream sats” is on, a public record goes out by itself after each payment.
+          </p>
+        </>
       )}
       <p className={p}>
         Likes, replies, reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and

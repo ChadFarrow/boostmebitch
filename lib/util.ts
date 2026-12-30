@@ -6240,7 +6240,8 @@ const NOTE_TRACK_GUID_MAX = 200;
 function noteTrackText(s: string | undefined): string {
   const flat = (s ?? '').replace(/\s+/g, ' ').trim();
   return flat.length > NOTE_TRACK_TEXT_MAX
-    ? `${flat.slice(0, NOTE_TRACK_TEXT_MAX - 1).trimEnd()}…`
+    // Never half an emoji: a relay makes another id of it and refuses the event.
+    ? `${flat.slice(0, NOTE_TRACK_TEXT_MAX - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`
     : flat;
 }
 
@@ -6935,8 +6936,10 @@ export interface PaidPlace {
   artist?: string;
   /** Its feed may say who made it: a song, whose artist nobody here knows. */
   findArtist?: true;
+  /** Nothing here says that it is in the PUBLIC feed: ask for the item too, and take its words from there. */
+  ask?: true;
   /** The episode in which a song was heard, in the feed of that episode. */
-  episode?: { feed: string; item?: string; title?: string };
+  episode?: { feed: string; item?: string; title?: string; ask?: true };
   /** The show, the album or the playlist it was heard in. `hosted`: a playlist that this app serves. */
   show?: { feed: string; title?: string; hosted?: true };
 }
@@ -6949,6 +6952,10 @@ export interface PaidPlace {
  * **A feed that was opened by its own address can be private** (a members' feed), so it is never
  * named: paid, there is no record; heard in, that part is left out, its title too. The caller
  * asks Podcast Index for each feed that is named here, and drops what it does not know.
+ *
+ * **A copy forgets that** (a download, a favorite, a row of the queue): its feed id is 0, "not
+ * known", for a private feed and for some public ones, beside the public show's guid. `ask` says
+ * so: the item itself must be in that feed at Podcast Index.
  */
 export function paidPlaces(
   item: QueueItem,
@@ -6958,8 +6965,10 @@ export function paidPlaces(
 ): PaidPlace | null {
   const { episode, podcast } = item;
   const { feedGuid: feed, itemGuid } = paid;
-  const closed = openedByAddress(item);
+  const copy = !(episode.feedId > 0);
+  const closed = openedByAddress(item) || (copy && !episode.guid);
   const own = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  const ask = copy || undefined;
   if (!feed || (feed === own.feedGuid ? closed : !split)) return null;
   const named = <T extends object>(x: T): T => Object.fromEntries(Object.entries(x).filter(([, v]) => v)) as T;
   let show: PaidPlace['show'];
@@ -6975,14 +6984,15 @@ export function paidPlaces(
     return named({
       feed, item: itemGuid, title: split.title || split.feedTitle, artist: split.artist,
       findArtist: !split.artist && !!itemGuid || undefined,
-      episode: own.feedGuid && !closed ? named({ feed: own.feedGuid, item: episode.guid, title: episode.title }) : undefined,
+      ask: feed === own.feedGuid ? ask : undefined,
+      episode: own.feedGuid && !closed ? named({ feed: own.feedGuid, item: episode.guid, title: episode.title, ask }) : undefined,
       show,
     }) as PaidPlace;
   }
   // An episode's author is its host, and a playlist's is its curator: neither made the item.
   const track = playsAsTracks(podcast);
-  const artist = track && own.containerIsParent ? podcast.author ?? undefined : undefined;
-  return named({ feed, item: itemGuid, title: episode.title, artist, findArtist: (track && !artist && !!itemGuid) || undefined, show }) as PaidPlace;
+  const artist = track && !copy && own.containerIsParent ? podcast.author ?? undefined : undefined;
+  return named({ feed, item: itemGuid, title: episode.title, artist, findArtist: (track && !artist && !!itemGuid) || undefined, ask, show }) as PaidPlace;
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { IS_ALPHA } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
 
 // Required for Google OAuth app verification: the privacy policy has to be
@@ -156,6 +157,14 @@ export default function PrivacyPage() {
           wallet go to Nostr. Without it, nothing goes out, and this device sends no wallet backup
           until you turn it on.
         </p>
+        {IS_ALPHA && (
+          <p>
+            “When I stream sats”, in Settings, Nostr, is off until you turn it on. While it is on,
+            each streamed payment makes a public record, signed with your key: what you listened to,
+            when, and what you paid. It does not show in a timeline, but anyone can look it up, and
+            it cannot be taken back.
+          </p>
+        )}
       </Section>
 
       <Section title="What is public by design">

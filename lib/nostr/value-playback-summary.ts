@@ -21,7 +21,7 @@
 // Spec: https://github.com/ChadFarrow/PC20-Nostr (nip-value-playback-events.md)
 // Reasoning: docs/value-playback.md
 
-/** Kind for the addressable summary. The receipt kind lives in ./value-playback.ts. */
+/** Kind for the addressable summary. The record of one payment is ./quiet-record.ts. */
 export const VALUE_PLAYBACK_SUMMARY_KIND = 33369;
 
 /** The only two things a summary needs from one receipt. */

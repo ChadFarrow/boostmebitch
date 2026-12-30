@@ -102,6 +102,9 @@ const EPISODES = [item(SHOW, 0, 'Record item 0', { valueTimeSplits: listed(SONGS
 const TRACKS = [item(ALBUM, 5, 'Record song 5')];
 const ROWS = [item({ id: 901011, podcastGuid: uuid(31), value: pays(['Track', 41]) }, 7, 'Record track 7')];
 const MEMBERS = [item(SECRET, 8, 'Members item 8', { valueTimeSplits: listed(SONGS) })];
+/** Rows of the queue as a download leaves them (`dbRowToEpisode`): no feed id, with the public show's guid. */
+const asCopy = (e) => ({ episode: { ...e, feedId: 0, value: undefined }, podcast: { id: 0, podcastGuid: SHOW.podcastGuid, title: 'Record Show, for members' } });
+const COPIES = [item(SHOW, 9, 'Copy item 9', { valueTimeSplits: listed(SONGS) }), { ...item(SHOW, 1, 'Copy item 1, for members'), id: 99799 }].map(asCopy);
 const ALL = [...EPISODES, ...TRACKS, ...ROWS, ...MEMBERS];
 
 const chrome = await launchChrome({
@@ -147,12 +150,15 @@ page.on(async (m) => {
       await json(podcast ? { podcast } : { error: 'not found' }, podcast ? 200 : 404);
       return;
     }
+    if (u.pathname === '/api/episode-by-guid' && !ep) { await json({ error: 'not found' }, 404); return; }
+    // The public feed does not hold it, so it answers with the show's own receivers.
+    const copy = !ep && q.some((a) => [COPIES[0].episode.guid, String(COPIES[0].episode.id)].includes(a));
     const at = [[ALBUM, TRACKS], [LIST, []], [SECRET, MEMBERS]].find(([f, items]) => is(f) || items.includes(ep)) ?? [SHOW, EPISODES];
     const answers = {
       '/api/by-guid': { podcast: SECRET }, '/api/feed': { podcast: at[0], episodes: at[1] }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/audio-probe': { status: 206 },
-      '/api/value-splits': { splits: ep === EPISODES[0] || ep === MEMBERS[0] ? SONGS : ep === EPISODES[2] ? UNKNOWN : [] },
+      '/api/value-splits': { splits: ep === EPISODES[0] || ep === MEMBERS[0] || copy ? SONGS : ep === EPISODES[2] ? UNKNOWN : [] },
       '/api/remote-item': { artist: `Artist of ${[...SONGS, ...UNKNOWN].find((s) => q.includes(s.remoteItem.itemGuid))?.title ?? 'Track'}` },
-      '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
+      '/api/item-value': { read: true, value: (copy ? SHOW : ep)?.value ?? null, valueTimeSplits: copy ? listed(SONGS) : ep?.valueTimeSplits },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [] },
       '/api/playlist': { podcast: LIST, episodes: ROWS, total: 1, offset: 0, nextOffset: null, notFound: 0, couldNotAsk: 0, sourceShow: null },
     };
@@ -360,6 +366,27 @@ const SECTIONS = {
     t.ok('a private feed is paid and gets no record, but a song in it does', payments().length > all.length && all.length > 0, `${payments().length} payments, ${all.length} records`);
     t.equal('...which says nothing of where it was heard', [all.every((e) => ids(e)[0].startsWith(`guid:${uuid(21)}`) || ids(e)[0].startsWith(`guid:${uuid(22)}`)), /Members|key-abc|item 8/.test(JSON.stringify(all)), JSON.stringify(all).includes(SECRET.podcastGuid)], [true, false, false]);
 
+    // The same out of a download: the copy cannot say that its feed was private.
+    const fromQueue = async (n) => {
+      await fresh(signedIn(ME, { [`bmb:listen_queue:${ME.npub}`]: JSON.stringify([COPIES[n]]) }));
+      await send('Page.navigate', { url: `${APP}/listen` });
+      const { title } = COPIES[n].episode;
+      if (!(await until(`document.body?.textContent.includes(${JSON.stringify(title)})`, 20000))) throw new Error(`${title} is not in the queue`);
+      await wait(600);
+      await row(title);
+      if (!(await plays())) throw new Error(`${title} does not play`);
+      await wait(400);
+    };
+    await fromQueue(0);
+    await skip(97_000);
+    await hearAndPay(4);
+    const out = records();
+    t.ok('a private item out of a download is paid and gets no record, but a song in it does', payments().length > out.length && out.length > 0, `${payments().length} payments, ${out.length} records`);
+    t.equal('...which says nothing of where it was heard', [out.every((e) => ids(e)[0].startsWith(`guid:${uuid(21)}`) || ids(e)[0].startsWith(`guid:${uuid(22)}`)), /members|Copy|Record Show/i.test(JSON.stringify(out)), JSON.stringify(out).includes(SHOW.podcastGuid)], [true, false, false]);
+    await fromQueue(1);
+    await hearAndPay();
+    t.equal('...and one that the public feed holds has its record, with the public names', [records().length > 0, records().every((e) => /to Record item 1 from Record Show via/.test(tag(e, 'alt'))), /members/i.test(JSON.stringify(records()))], [true, true, false]);
+
     await begin(signedIn(ME), SHOW, 'Record item 2');
     await skip(95_000);
     await hearAndPay(5);
@@ -475,6 +502,16 @@ const SECTIONS = {
     await skip(3000); await rest();
     t.equal('...until the app is opened again', [records().length > 0, (await waits()).length], [true, 0]);
 
+    // The signer holds another account now.
+    await begin(signedIn(ME), SHOW, 'Record item 1');
+    signerOf = OTHER;
+    await hearAndPay();
+    await hearAndPay();
+    t.equal('a signer that answers with another account: no record, and it is asked once', [asks(), records().length, second.events.size], [1, 0, 0]);
+    await openRow();
+    t.ok('...and the switch says what is wrong', /answered with another account/.test(await rowText()), await rowText());
+    signerOf = ME;
+
     // The switch goes off with records that wait.
     await begin(signedIn(ME), SHOW, 'Record item 1');
     await hide(true);
@@ -507,6 +544,18 @@ const SECTIONS = {
     await hide(false);
     await rest(); await rest();
     t.equal('...and the same event goes out later, with no second question', [records().map((e) => e.id), asks()], [[held?.signed?.id], 1]);
+
+    // One event that no relay will ever take must not stop the ones behind it.
+    await begin(signedIn(ME), SHOW, 'Record item 1');
+    refusal = 'invalid: bad event id';
+    await hearAndPay();
+    t.equal('the only relay says no to a record for good: it does not wait', [asks(), records().length, (await waits()).length], [1, 0, 0]);
+    await hearAndPay();
+    refusal = null;
+    const behind = (await waits()).length;
+    await open(SHOW);
+    await rest(); await rest();
+    t.equal('...and the ones behind it go out at the next open', [behind > 0, records().length, (await waits()).length], [true, behind, 0]);
   },
   /** The switch on the settings page. */
   async row(t) {
@@ -516,7 +565,7 @@ const SECTIONS = {
     t.equal('...off, also with an old yes to the parked receipts', await state(), 'false');
     const text = await rowText();
     t.ok('it says before the press that the record is public, for good, what it shows, and that no timeline has it',
-      ['public', 'for good', 'does not show in your timeline', 'anyone can look up', 'what you listened to', 'what you paid', 'allow kind 3369 for always'].every((w) => text.includes(w)), text);
+      ['public', 'for good', 'does not show in your timeline', 'anyone can look up', 'what you listened to', 'what you paid', '“always allow” there for kind 3369'].every((w) => text.includes(w)), text);
     const fits = () => js(`(() => { const r = ${TOGGLE}.getBoundingClientRect(); const d = document.documentElement; return [d.scrollWidth <= d.clientWidth, r.width >= 24 && r.height >= 24]; })()`);
     t.equal('375 wide: no sideways scroll, and the switch is big enough', await fits(), [true, true]);
     await js(`${ROW}.scrollIntoView({ block: 'center' })`); await wait(200);

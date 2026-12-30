@@ -2964,11 +2964,12 @@ export const storage = {
   /** The public records of streamed payments that wait (`lib/nostr/quiet-record-run.ts`), oldest
    *  first. **Taken away before the signer is asked**: whoever takes it, asks, once. */
   streamRecords: {
-    list: (npub: string): Array<{ id: string; record: WaitingRecord }> => safeKeys()
+    /** The oldest first. With no `npub`: of every account. */
+    list: (npub?: string): Array<{ id: string; record: WaitingRecord }> => safeKeys()
       .filter((k) => k.startsWith(`${KEYS.streamRecord}:`))
       .flatMap((k) => {
         const record = readWaitingRecord(safeGet(k));
-        return record?.npub === npub ? [{ id: k.slice(KEYS.streamRecord.length + 1), record }] : [];
+        return record && (npub === undefined || record.npub === npub) ? [{ id: k.slice(KEYS.streamRecord.length + 1), record }] : [];
       })
       .sort((a, b) => a.record.at - b.record.at),
     set: (id: string, r: WaitingRecord): boolean => safeSet(`${KEYS.streamRecord}:${id}`, JSON.stringify(r)),
