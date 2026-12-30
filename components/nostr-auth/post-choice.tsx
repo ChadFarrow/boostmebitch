@@ -153,8 +153,10 @@ function Row({ id, row, onPick, children }: { id: string; row: NostrPostRow; onP
               checked={row.as === as}
               aria-label={`${label}: ${NAMES[as]}`}
               onChange={() => onPick(as)}
-              // A press on the box that is on counts too: it asks a signer again after its no.
+              // A press on the box that is on counts too: it asks a signer again after its no. The
+              // space bar makes no click there.
               onClick={() => { if (row.as === as) onPick(as); }}
+              onKeyDown={(e) => { if (e.key === ' ' && row.as === as) onPick(as); }}
               className="peer sr-only"
             />
             <span aria-hidden className="w-[26px] h-[26px] border border-bone/40 flex items-center justify-center text-[13px] leading-none peer-checked:border-nostr peer-checked:text-nostr peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-bolt">

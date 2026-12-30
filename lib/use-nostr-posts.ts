@@ -3,6 +3,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { IS_ALPHA } from './beta';
 import { stricterRecord } from './nostr/quiet-record';
+import { quietEnd, subscribeQuietRecords } from './nostr/quiet-record-run';
 import { POST_AS, rowUnder, type PostAs, type PostRow } from './nostr-posts';
 import { maySendToNostr, NOSTR_SEND_TYPES, type NostrSendTypeId } from './nostr-send';
 import { storage, subscribeBoostShare, subscribeNostrSend, subscribeStreamName, subscribeStreamRecordAs } from './storage';
@@ -28,9 +29,11 @@ function postRows(npub: string): NostrPostRow[] {
     const can: PostAs[] = storage.signer.get() === 'amber' ? ['site', 'none'] : [...POST_AS];
     const chosen = storage.streamRecordAs.get(npub);
     const as = chosen && can.includes(chosen) ? chosen : 'none';
-    // The name on the payments makes a record less, never more (`recordAs`, quiet-record-run.ts).
+    // The name on the payments makes a record less, never more (`recordAs`, quiet-record-run.ts), and
+    // a signer or the relays can hold them back: `useStreamRecords` says why.
     const name = storage.streamName.get();
-    rows.push({ kind: 'streamed', noun: 'streamed sats', as, goes: stricterRecord(as, name === 'name' ? 'self' : name === 'anonymous' ? 'site' : 'none'), picked: chosen !== null, can });
+    const goes = quietEnd() ? 'none' : stricterRecord(as, name === 'name' ? 'self' : name === 'anonymous' ? 'site' : 'none');
+    rows.push({ kind: 'streamed', noun: 'streamed sats', as, goes, picked: chosen !== null, can });
   }
   for (const x of SENDS) {
     const as = maySendToNostr(x.id, npub) ? 'self' : 'none';
@@ -54,7 +57,7 @@ export const setAllPosts = (npub: string, rows: readonly NostrPostRow[], top: Po
 
 /** This tab, and another one: a screen that stays open must not name a choice that is gone. */
 const subscribe = (fn: () => void): (() => void) => {
-  const offs = [subscribeBoostShare, subscribeStreamRecordAs, subscribeNostrSend, subscribeStreamName].map((on) => on(fn));
+  const offs = [subscribeBoostShare, subscribeStreamRecordAs, subscribeNostrSend, subscribeStreamName, subscribeQuietRecords].map((on) => on(fn));
   window.addEventListener('storage', fn);
   return () => { offs.forEach((off) => off()); window.removeEventListener('storage', fn); };
 };

@@ -632,9 +632,10 @@ const SECTIONS = {
     t.equal('...and nothing more is asked in this session, while the sats go out', [payments().length > paid, asks(), records().length, (await waits()).length], [true, 1, 0, 0]);
     await openRow();
     t.ok('the row says so', /your signer said no/.test(await rowText()), await rowText());
+    t.ok('...and the text above it does not say that they go out', /Streamed sats aren’t posted/.test(await topText()), await topText());
     await shotRow('row-no-phone');
     await choose('My feed');
-    t.ok('...and a press on My feed takes it back', !/said no/.test(await rowText()), await rowText());
+    t.ok('...and a press on My feed takes it back', !/said no/.test(await rowText()) && /Streamed sats are public too/.test(await topText()), await rowText());
     await leaveSettings(js);
     await hearAndPay();
     await hearAndPay();
@@ -826,6 +827,7 @@ const choice = (label) => `${PICKS}.find((x) => x.says === '${label}')?.box`;
 const choose = async (label) => { await tap(choice(label)); await wait(300); };
 const openRow = async () => (await goSettings(js, 'nostr')) && (await openFineTune(js)) && until(`!!${ROW}`, 8000);
 const rowText = () => js(`(${ROW}?.textContent ?? '').replace(/\\s+/g, ' ')`);
+const topText = () => js(`document.querySelector('[data-posts-say]')?.textContent.replace(/\\s+/g, ' ')`);
 const options = () => js(`${PICKS}.map((x) => x.says)`);
 const state = () => js(`${PICKS}.filter((x) => x.is).map((x) => x.says).join()`);
 
