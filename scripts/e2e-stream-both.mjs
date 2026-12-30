@@ -78,6 +78,8 @@ const SOUND = `(() => {
   document.addEventListener('playing', (e) => { if (at.get(e.target)?.since == null) at.set(e.target, { base: place(e.target) < end(e.target) ? place(e.target) : real.get.call(e.target), since: performance.now() }); }, true);
   document.addEventListener('pause', (e) => { at.set(e.target, { base: place(e.target), since: null }); }, true);
   document.addEventListener('emptied', (e) => { at.delete(e.target); }, true);
+  // Play after the end: the browser goes back to the start by itself.
+  document.addEventListener('seeking', (e) => { if (at.get(e.target)?.base >= end(e.target) && real.get.call(e.target) < 1) at.delete(e.target); }, true);
   setInterval(() => { for (const [el, s] of at) if (s.since !== null) {
     if (place(el) < end(el)) { el.dispatchEvent(new Event('timeupdate')); continue; }
     at.set(el, { base: end(el), since: null });
@@ -433,8 +435,9 @@ const SECTIONS = {
     await skip(15000);
     await until(`${AU}?.paused === true`, 8000, 50);
     await first();
-    t.ok('it ends again, and the listener plays it from its start', await press() && await at() < 30, `${await at()}`);
+    await press();
     await skip(3000);
+    t.ok('it ends again, and the listener plays 3 seconds from its start', await at() > 2 && await at() < 30, `${await at()}`);
     await pause();
     await walletAnswers();
     await skip(3000); await wait(500);

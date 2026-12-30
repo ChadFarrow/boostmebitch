@@ -197,8 +197,9 @@ async function listener(t, n) {
     await until(`${AU}?.paused === true`, 5000, 50);
     await wait(1300); // the engine's next tick puts the balance on hold
   };
-  /** The song plays its last `sec` seconds, to its end, and its fixed sum goes out. */
-  async function songEnds(sec = 12) {
+  /** The song plays its last `sec` seconds, to its end, and its fixed sum goes out. After a jump
+   *  the ledger wants 10 counted seconds, and a busy machine counts 8 to 10 of 12. */
+  async function songEnds(sec = 16) {
     const mark = legs.length;
     await js(`${AU}.currentTime = ${SONG_END} - ${sec}; true`);
     t.ok('…the song ends', await until(`${AU}.currentTime > ${SONG_END} + 1`, (sec + 15) * 1000, 100));
