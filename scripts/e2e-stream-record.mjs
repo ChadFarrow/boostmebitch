@@ -391,23 +391,23 @@ const SECTIONS = {
     await begin(signedIn(ME, { [CHOICE_KEY(ME)]: 'none', 'bmb:share_nostr': '0' }), SHOW, 'Record item 1');
     await hearAndPay();
     t.equal('None, and boosts on None too: no record, and the payment says "do not post this"', [records().length, legs.length > 0, legs.every((l) => l.b.nostr === false)], [0, true, true]);
-    // The site's record has no name, but this payment has it: a bot must not post that.
+    // The word is for the receivers' bots, so a record beside the payment does not take it away.
     await begin(signedIn(ME, { [CHOICE_KEY(ME)]: 'site', 'bmb:share_nostr': '0' }), SHOW, 'Record item 1');
     await hearAndPay();
     t.equal('Anonymous, a payment with the name, and boosts on None: a record, and the payment still says "do not post this"', [records().length > 0, legs.every((l) => l.b.nostr === false && l.b.sender_name)], [true, true]);
     await begin(signedIn(ME, { [CHOICE_KEY(ME)]: 'site', 'bmb:share_nostr': '0', 'bmb:stream_name': 'anonymous' }), SHOW, 'Record item 1');
     await hearAndPay();
-    t.equal('...and a payment with no name says nothing: the record says as much', [records().length > 0, legs.some((l) => 'nostr' in l.b)], [true, false]);
+    t.equal('...and so does a payment with no name', [records().length > 0, legs.length > 0, legs.every((l) => l.b.nostr === false)], [true, true, true]);
     // It is a choice of its own: the one about boosts does not count here.
-    for (const [what, o] of [['boosts are on None', { 'bmb:share_nostr': '0' }], ['boosts are on Anonymous', { 'bmb:share_nostr_as': 'site' }]]) {
+    for (const [what, o, word] of [['boosts are on None', { 'bmb:share_nostr': '0' }, false], ['boosts are on Anonymous', { 'bmb:share_nostr_as': 'site' }, 'absent']]) {
       await begin(signedIn(ME, o), SHOW, 'Record item 1');
       await hearAndPay();
       same(t, `${what}, streamed sats on My feed`);
       t.equal('...signed by the listener', records().every((e) => e.pubkey === ME.pk), true);
-      t.equal('...and the payment does not say "do not post this"', legs.map((l) => 'nostr' in l.b), legs.map(() => false));
+      t.equal(`...and the payment ${word === false ? 'still says' : 'does not say'} "do not post this"`, [...new Set(legs.map((l) => ('nostr' in l.b ? l.b.nostr : 'absent')))], [word]);
     }
     // A feed that was opened by its own address can hold the listener's key in that address.
-    // With boosts on None here: the show is private, so each payment says so, the song's too.
+    // With boosts on None here, so each payment says so, the song's too.
     const silent = () => legs.length > 0 && legs.every((l) => l.b.nostr === false);
     await begin(signedIn(ME, { 'bmb:share_nostr': '0' }), SECRET, 'Members item 8');
     await skip(97_000);
@@ -647,7 +647,7 @@ const SECTIONS = {
     await skip(66_000); await rest();
     const held = legs.length;
     await hearAndPay();
-    t.equal('...with boosts on None, a payment says "do not post this" again: no record stands beside it', [legs.length > held, legs.slice(held).every((l) => l.b.nostr === false)], [true, true]);
+    t.equal('...with boosts on None, a payment says "do not post this" here too', [legs.length > held, legs.slice(held).every((l) => l.b.nostr === false)], [true, true]);
     t.equal('...and is not asked again in this session: later records wait', [asks(), records().length, (await waits()).length > 0], [1, 0, true]);
     await openRow();
     t.ok('...and the row says it, with how many wait', /did not answer.*[1-9] records? not sent yet/.test(await rowText()), await rowText());
