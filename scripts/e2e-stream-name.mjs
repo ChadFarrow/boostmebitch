@@ -197,8 +197,9 @@ async function listener(t, n) {
     await until(`${AU}?.paused === true`, 5000, 50);
     await wait(1300); // the engine's next tick puts the balance on hold
   };
-  /** The song plays its last `sec` seconds, to its end, and its fixed sum goes out. */
-  async function songEnds(sec = 12) {
+  /** The song plays its last `sec` seconds, to its end, and its fixed sum goes out. After a jump
+   *  the ledger wants 10 counted seconds, and a busy machine counts 8 to 10 of 12. */
+  async function songEnds(sec = 16) {
     const mark = legs.length;
     await js(`${AU}.currentTime = ${SONG_END} - ${sec}; true`);
     t.ok('…the song ends', await until(`${AU}.currentTime > ${SONG_END} + 1`, (sec + 15) * 1000, 100));
@@ -619,12 +620,14 @@ section(17, 'None: no name, no key, and "keep off Nostr", also for sats that wai
   t.equal('…those go out as None', await L.press(), [NONE]);
   await L.nameComesBack(NONE);
 
+  // What the last press left was heard under My name: a part of a sat, or one second more. The
+  // next press sends it when it is over the floor, and then a part of a sat stays. Else all does.
+  const named = await L.owed();
   await goNone(L);
   await L.hear();
-  // All of it but the part of a sat that stayed behind when the name was back.
   const marked = await L.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).noneMsat ?? {})).reduce((a, b) => a + b, 0) / 1000`);
-  const waits = await L.owed();
-  t.ok('the mark is on the disk with the sats', waits >= 10 && waits - marked < 1, `${marked} of ${waits} sats`);
+  const waits = await L.owed(), unmarked = waits - marked;
+  t.ok('the mark is on the disk with the sats', marked >= 10 && (unmarked < 1 || Math.abs(unmarked - named) < 0.01), `${marked} of ${waits} sats, ${named} from before`);
   await L.js('window.__refuse = true');
   t.equal('heard under None, and refused by the wallet', await L.press(), [NONE]);
   await L.js('window.__refuse = false');

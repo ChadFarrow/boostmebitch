@@ -78,6 +78,8 @@ const SOUND = `(() => {
   document.addEventListener('playing', (e) => { if (at.get(e.target)?.since == null) at.set(e.target, { base: place(e.target) < end(e.target) ? place(e.target) : real.get.call(e.target), since: performance.now() }); }, true);
   document.addEventListener('pause', (e) => { at.set(e.target, { base: place(e.target), since: null }); }, true);
   document.addEventListener('emptied', (e) => { at.delete(e.target); }, true);
+  // Play after the end: the browser goes back to the start by itself.
+  document.addEventListener('seeking', (e) => { if (at.get(e.target)?.base >= end(e.target) && real.get.call(e.target) < 1) at.delete(e.target); }, true);
   setInterval(() => { for (const [el, s] of at) if (s.since !== null) {
     if (place(el) < end(el)) { el.dispatchEvent(new Event('timeupdate')); continue; }
     at.set(el, { base: end(el), since: null });
@@ -422,6 +424,28 @@ const SECTIONS = {
     await walletAnswers();
     await skip(3000); await wait(500);
     t.equal('...and the other one follows with no press', paid(), { 'Artist C': 270, Show: 30 });
+
+    // The same item plays again, as one track on repeat does: from there on a pause is the listener's.
+    await fresh(both({ 'bmb:stream_mode': 'track' }));
+    await tapRow('Both item 2');
+    await plays();
+    await wait(600);
+    await walletWaits();
+    await goTo(SECONDS - 14);
+    await skip(15000);
+    await until(`${AU}?.paused === true`, 8000, 50);
+    await first();
+    await press();
+    await skip(3000);
+    t.ok('it ends again, and the listener plays 3 seconds from its start', await at() > 2 && await at() < 30, `${await at()}`);
+    await pause();
+    await walletAnswers();
+    await skip(3000); await wait(500);
+    const sent = legs.length;
+    t.equal('...then pauses: the payment in line is not sent', [sent, Object.values(paid())[0] + await waiting()], [1, 300]);
+    await press();
+    await settled(sent);
+    t.equal('...and the next press sends it, once', [paid(), await waiting()], [{ 'Artist C': 270, Show: 30 }, 0]);
   },
   async reload(t) {
     for (const mode of ['both', 'track']) {
