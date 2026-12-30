@@ -1,15 +1,16 @@
 'use client';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { removeBookmarkList, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
-import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
+import { BRAND } from '@/lib/brand';
+import { storage, STREAM_RECEIPTS_OFFERED, subscribeBoostShare, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { sparkAvailable } from '@/lib/v4v/spark';
 import { useApp } from '@/lib/store';
 import { plainPress, putStep } from '@/lib/page-step';
 import { settingsHref } from '@/lib/settings-groups';
 import { useWalletChange } from '@/lib/use-wallet-change';
-import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
-import { useNostrSend } from '@/lib/use-nostr-send';
+import { NOSTR_SEND_TYPES } from '@/lib/nostr-send';
+import { ONE_CHOICE } from '@/lib/use-nostr-posts';
 import { stopBookmarkSyncTest, stopNowSyncTest, stopQueueSyncTest, useBookmarkSync, useListUnlock, useNostrSync, useNowSync, useQueueSync } from '@/lib/use-nostr-sync';
 import { removeQueueFromNostr, switchQueueSyncOff } from '@/lib/queue-sync-run';
 import { bookmarkSyncTrouble, switchBookmarkSyncOff } from '@/lib/bookmark-sync-run';
@@ -25,7 +26,7 @@ import { SparkBackupSwitch } from '../spark-backup-switch';
 import { StreamedSatsNote, shareNostrOptions } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
 import { StreamReceipts } from '../streaming-settings';
-import { StreamRecordChoice } from './stream-record-choice';
+import { PostChoice } from './post-choice';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 
 /**
@@ -34,7 +35,7 @@ import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-pr
  * 2026-12-27). docs/nostr.md, "Nostr settings".
  *
  * Every row shows the ONE value that its own place shows too: the boost choice is the boost
- * window's (`useSharePicker`), Playlists is the box beside SAVE (`useNostrSend`),
+ * window's, Playlists is the box beside SAVE (both in `<PostChoice>`, with the streamed sats),
  * the Spark backup is the switch of the wallet's own settings (`<SparkBackupSwitch>`), and the
  * favorites and NWC rows open the control that owns them. My mutes and My settings are set here
  * (`lib/use-nostr-sync.ts`). The rows here never decide what is sent: the code that sends reads
@@ -75,24 +76,6 @@ function SwitchRow({ id, glyph, label, on, onChange, text, warn = false, visitOn
       valueWarn={visitOnly || warn}
       note={note}
       trailing={<OnOffBox on={on} />}
-    />
-  );
-}
-
-const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save' };
-
-function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
-  const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
-  return (
-    <SwitchRow
-      id={`send-${type.id}`}
-      data={{ 'data-nostr-send': type.id }}
-      glyph={type.glyph}
-      label={SEND_LABELS[type.id]}
-      on={on}
-      onChange={setOn}
-      text={on ? type.sends : 'Saved on this site only.'}
-      visitOnly={visitOnly}
     />
   );
 }
@@ -453,7 +436,9 @@ function WalletBackupRows({ identity }: { identity: NostrIdentity }) {
 }
 
 export function NostrSettingsScreen({ identity }: { identity: NostrIdentity }) {
+  const { npub } = identity;
   const { applied } = useSiteState();
+  const share = useSyncExternalStore(subscribeBoostShare, boostPostWords, boostPostWords);
   const [reset, setReset] = useState<{ n: number; said: string }>({ n: 0, said: '' });
   // Another device changed a setting, or a reset did: every control reads its value again. Not
   // the sync lines, which hold the button that a person just pressed.
@@ -462,7 +447,11 @@ export function NostrSettingsScreen({ identity }: { identity: NostrIdentity }) {
     // The id stays "posting": this was a screen of the account menu, named so.
     <div data-menu-screen="posting">
       <ProfileRow identity={identity} />
-      <PublicPosts key={`posts:${k}`} identity={identity} />
+      <Section title="Public posts">
+        {/* No key on the one choice: it reads every change by itself, and its table stays open. */}
+        {ONE_CHOICE ? <PostChoice npub={npub} /> : <BoostsRow key={`boosts:${k}`} identity={identity} />}
+        <StreamReceipts key={`receipts:${k}`} recheck={share} tone="nostr" />
+      </Section>
       <SharedLists key={`lists:${k}`} identity={identity} />
       <Section title="The same on all my devices">
         <AppSettingsRow key={`settings:${k}`} identity={identity} />
@@ -509,10 +498,17 @@ function MoreAboutThis() {
             switch on too. An episode that you add to your queue in another app comes in too.
           </p>
           <p className={p}>
-            With My feed or Anonymous under “When I stream sats”, a public record goes out by itself after each streamed payment.
+            With My feed or Anonymous for streamed sats, a public record goes out by itself after
+            each streamed payment. It says what was paid, where you heard it (show, episode or
+            playlist), how much and when. With My feed you sign it, and it has the name on your
+            boosts. With Anonymous {BRAND.domain} signs it, with no name and no key of yours.
+            Neither shows in a timeline, but anyone can look them up.
           </p>
         </>
       )}
+      {NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => (
+        <p key={x.id} className={p}>With My feed for {x.label.toLowerCase()}, {x.sends}</p>
+      ))}
       <p className={p}>
         Likes, replies, reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and
         profile edits go out only when you press them, and are public.
@@ -526,36 +522,28 @@ function MoreAboutThis() {
   );
 }
 
-function PublicPosts({ identity }: { identity: NostrIdentity }) {
-  const { npub } = identity;
+/** "When I boost", on a site where nothing else can be posted: there is nothing to set at once. */
+function BoostsRow({ identity }: { identity: NostrIdentity }) {
   const { shareNostr, setShareNostr, shareAs, setShareAs } = useSharePicker(identity);
-  const sendTypes = NOSTR_SEND_TYPES.filter((x) => x.offered);
   const options = shareNostrOptions('A public note');
   const choice = shareNostr ? shareAs : 'off';
   return (
-    <Section title="Public posts">
-      <ChoiceRow
-        id="boosts"
-        glyph="⚡"
-        glyphClass="text-bolt"
-        label="When I boost"
-        options={options}
-        value={choice}
-        onChange={(v) => { setShareNostr(v !== 'off'); if (v !== 'off') setShareAs(v); }}
-        tone="nostr"
-        help={<>
-          {options.find((o) => o.value === choice)?.desc}
-          {choice === 'self' && ' On a live stream it is also posted in the stream’s chat.'}
-        </>}
-      >
-        <StreamedSatsNote anonymous={choice === 'site'} />
-      </ChoiceRow>
-      {IS_ALPHA && <StreamRecordChoice npub={npub} />}
-      <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
-      {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
-          build can send (lib/nostr-send.ts), so none on a site without them. */}
-      {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={npub} />)}
-    </Section>
+    <ChoiceRow
+      id="boosts"
+      glyph="⚡"
+      glyphClass="text-bolt"
+      label="When I boost"
+      options={options}
+      value={choice}
+      onChange={(v) => { setShareNostr(v !== 'off'); if (v !== 'off') setShareAs(v); }}
+      tone="nostr"
+      help={<>
+        {options.find((o) => o.value === choice)?.desc}
+        {choice === 'self' && ' On a live stream it is also posted in the stream’s chat.'}
+      </>}
+    >
+      <StreamedSatsNote anonymous={choice === 'site'} />
+    </ChoiceRow>
   );
 }
 
@@ -608,7 +596,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
     const wasOff = !storage.nostrSync.on('settings', npub);
     const kept = [
       ...(STREAM_RECEIPTS_OFFERED ? [storage.streamReceipts.set(false), storage.streamSummaries.set(false)] : []),
-      ...NOSTR_SEND_TYPES.filter((x) => x.offered && maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
+      ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => storage.nostrSend.set(x.id, npub, null)),
       ...(['mutes', 'settings', 'spark'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
     ];
     // As a press on that switch: read first, then send what changed here.
@@ -625,7 +613,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
         RESET TO DEFAULTS
       </button>
       <p className="text-[0.8125rem] leading-normal text-muted mt-2">
-        Boosts go to My feed{IS_ALPHA && ', and “When I stream sats” to None'}. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
+        Boosts go to My feed{ONE_CHOICE && ', and nothing else is posted'}. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
         on.{RESET_TURNS_OFF && ' Every other switch goes off.'} Your favorites list and the backups on Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
       </p>
       <p role="status" className="text-[0.8125rem] text-bone" data-nostr-reset-said>{said}</p>

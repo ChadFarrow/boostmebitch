@@ -30,7 +30,7 @@ import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requ
 import { createRelay } from './local-relay.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { REST_MS } from './page-clock.mjs';
-import { goSettings, leaveSettings } from './settings-nav.mjs';
+import { POSTS, goSettings, leaveSettings, openFineTune, postCell } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4010');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
@@ -573,7 +573,7 @@ const SECTIONS = {
     await hearAndPay();
     bare('My feed, and streamed payments are Anonymous');
     await openRow();
-    t.ok('...and the row says so', /These records go out as Anonymous/.test(await rowText()), await rowText());
+    t.ok('...and the row says so', /Streamed sats go out as Anonymous, because the name on streamed payments is “Anonymous”/.test(await rowText()), await rowText());
     await shotRow('row-less-phone');
 
     // Signed out, as with a boost.
@@ -658,9 +658,10 @@ const SECTIONS = {
     t.equal('...and nothing more is asked in this session, while the sats go out', [payments().length > paid, asks(), records().length, (await waits()).length], [true, 1, 0, 0]);
     await openRow();
     t.ok('the row says so', /your signer said no/.test(await rowText()), await rowText());
+    t.ok('...and the text above it does not say that they go out', /Streamed sats aren’t posted/.test(await topText()), await topText());
     await shotRow('row-no-phone');
     await choose('My feed');
-    t.ok('...and a press on My feed takes it back', !/said no/.test(await rowText()), await rowText());
+    t.ok('...and a press on My feed takes it back', !/said no/.test(await rowText()) && /Streamed sats are public too/.test(await topText()), await rowText());
     await leaveSettings(js);
     await hearAndPay();
     await hearAndPay();
@@ -689,7 +690,7 @@ const SECTIONS = {
     await hearAndPay();
     const said = asks();
     await openRow();
-    for (const label of ['Anonymous', 'My feed']) { await tap(`[...document.querySelectorAll('[data-choice="boosts"] button')].find((b) => b.textContent.trim() === '${label}')`); await wait(200); }
+    for (const label of ['Anonymous', 'My feed']) { await tap(postCell('boosts', label)); await wait(200); }
     t.equal('(the choice about boosts was pressed)', await js(`localStorage.getItem('bmb:share_nostr_as')`), 'self');
     await leaveSettings(js);
     await hearAndPay();
@@ -766,7 +767,7 @@ const SECTIONS = {
     await hearAndPay();
     t.equal('no relay takes the kind: the second record waits', [asks(), records().length, (await waits()).length], [1, 0, 1]);
     await openRow();
-    t.ok('...and the row says so', /Your relays refused these records.*1 record not sent yet/.test(await rowText()), await rowText());
+    t.ok('...and the row says so', /your relays refused them.*1 record not sent yet/.test(await rowText()), await rowText());
     await shotRow('row-relays-phone');
   },
   /** The row on the settings page. */
@@ -774,16 +775,19 @@ const SECTIONS = {
     const seed = signedIn(ME); delete seed[CHOICE_KEY(ME)];
     await fresh({ ...seed, 'bmb:stream_receipts': '1' });
     t.ok('the row is on Settings › Nostr', await openRow());
-    t.equal('three choices, on None, also with an old yes; and nothing is written down yet', [await options(), await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], [['My feed', 'Anonymous', 'None'], 'None', null]);
-    const text = await rowText();
-    t.ok('it says before a press what each one makes public, for good, and that no timeline has it',
-      ['No record goes out', 'signed with your key', 'what you listened to', 'when', 'what you paid', 'the name on your boosts', 'where you heard it (show, episode or playlist)', 'no name and no key of yours', 'public for good', 'do not show in a timeline', 'anyone can look them up'].every((w) => text.includes(w)), text);
-    const fits = () => js(`(() => { const d = document.documentElement; return [d.scrollWidth <= d.clientWidth, [...${ROW}.querySelectorAll('button')].every((b) => { const r = b.getBoundingClientRect(); return r.width >= 44 && r.height >= 44 && b.scrollWidth <= b.clientWidth; })]; })()`);
+    t.equal('three choices in the table, on None, also with an old yes; and nothing is written down yet', [await options(), await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], [['My feed', 'Anonymous', 'None'], 'None', null]);
+    const text = await js(`${POSTS}.textContent.replace(/\\s+/g, ' ')`);
+    t.ok('it says before a press what a record tells, that it is public for good, and that no timeline has it',
+      ['nothing else is posted', 'A choice here also sets streamed sats', 'Posts are public for good', 'Streamed sats say what you heard, when and what you paid', 'a quiet record, not in timelines'].every((w) => text.includes(w)), text);
+    const more = await js(`document.querySelector('[data-nostr-more]').textContent.replace(/\\s+/g, ' ')`);
+    t.ok('...and "More about what is sent" has all of it, for both signers',
+      ['where you heard it (show, episode or playlist)', 'the name on your boosts', 'no name and no key of yours', 'Neither shows in a timeline', 'anyone can look them up'].every((w) => more.includes(w)), more);
+    const fits = () => js(`(() => { const d = document.documentElement; return [d.scrollWidth <= d.clientWidth, [...${ROW}.querySelectorAll('button, label')].every((b) => { const r = b.getBoundingClientRect(); return r.width >= 44 && r.height >= 44 && b.scrollWidth <= b.clientWidth; })]; })()`);
     t.equal('375 wide: no sideways scroll, and each choice is big enough and whole', await fits(), [true, true]);
     await shotRow('row-none-phone');
     await choose('My feed');
     t.equal('a press chooses it, for this account only, and the old choices stay', [await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`), await js(`localStorage.getItem('${CHOICE_KEY(null)}')`), await js(`localStorage.getItem('bmb:stream_receipts')`)], ['My feed', 'self', null, '1']);
-    t.ok('...and the row tells the person of an extension what to allow', /Each streamed payment makes a public record.*“always allow” there for kind 3369/.test(await rowText()), await rowText());
+    t.ok('...and the row tells the person of an extension what to allow', /signer asks for kind 3369, choose “always allow”/.test(await rowText()), await rowText());
     await shotRow('row-self-phone');
     await width(1280, 800); await wait(300);
     await shotRow('row-self-desktop');
@@ -805,11 +809,11 @@ const SECTIONS = {
       t.ok(`375 wide, ${name}: the row says why, with no sideways scroll`, says.test(said) && await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), said);
       await shotRow(`row-${name}-phone`);
     };
-    await looks('no-name', signedIn(ME, { 'bmb:stream_name': 'none' }), /Nothing goes out: the name on streamed payments is “None”/);
-    await looks('amber', signedIn(ME, { 'bmb:signer': 'amber', [CHOICE_KEY(ME)]: 'none' }), /No record goes out.*Not with Amber/);
-    t.equal('...and My feed cannot be pressed there', await js(`${choice('My feed')}?.disabled`), true);
-    await looks('amber-self', signedIn(ME, { 'bmb:signer': 'amber' }), /Nothing goes out: Amber would open for each streamed payment. Choose Anonymous or None/);
-    await looks('light', signedIn(ME, { 'bmb:theme': 'light' }), /public record/);
+    await looks('no-name', signedIn(ME, { 'bmb:stream_name': 'none' }), /Streamed sats are not posted: the name on streamed payments is “None”/);
+    await looks('amber', signedIn(ME, { 'bmb:signer': 'amber', [CHOICE_KEY(ME)]: 'none' }), /can’t go out in your name with Amber/);
+    t.equal('...and there is no My feed to press there', [await options(), await js(`!!${choice('My feed')}`)], [['Anonymous', 'None'], false]);
+    await looks('amber-self', signedIn(ME, { 'bmb:signer': 'amber' }), /Streamed sats are not posted with Amber: it would open for each payment/);
+    await looks('light', signedIn(ME, { 'bmb:theme': 'light' }), /a quiet record/);
     await tap(`document.querySelector('[data-nostr-more] summary')`); await wait(300);
     await js(`document.querySelector('[data-nostr-more]').scrollIntoView({ block: 'center' })`); await wait(200);
     await shot('more-light-phone');
@@ -831,7 +835,7 @@ const SECTIONS = {
     const privacy = async (name, w, h) => {
       await width(w, h);
       await send('Page.navigate', { url: `${APP}/privacy` });
-      const P = `[...document.querySelectorAll('p')].find((p) => p.textContent.includes('When I stream sats'))`;
+      const P = `[...document.querySelectorAll('p')].find((p) => p.textContent.includes('What I post to Nostr'))`;
       t.ok(`the privacy page names the record, ${w} wide, with no sideways scroll`, await until(`!!${P}`, 10000) && await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
       await js(`${P}?.scrollIntoView({ block: 'center' })`); await wait(400);
       await shot(name);
@@ -843,12 +847,15 @@ const SECTIONS = {
   },
 };
 const ROW = `document.querySelector('[data-choice="streamed"]')`;
-const choice = (label) => `[...(${ROW}?.querySelectorAll('button[aria-pressed]') ?? [])].find((b) => b.textContent.trim() === '${label}')`;
+// Signed in the choice is a row of the table under "Fine tune", signed out a row of buttons.
+const PICKS = `[...(${ROW}?.querySelectorAll('button[aria-pressed], input[type="radio"]') ?? [])].map((b) => ({ is: b.checked ?? b.getAttribute('aria-pressed') === 'true', says: b.getAttribute('aria-label')?.split(': ')[1] ?? b.textContent.trim(), box: b.closest('label') ?? b }))`;
+const choice = (label) => `${PICKS}.find((x) => x.says === '${label}')?.box`;
 const choose = async (label) => { await tap(choice(label)); await wait(300); };
-const openRow = async () => (await goSettings(js, 'nostr')) && until(`!!${ROW}`, 8000);
+const openRow = async () => (await goSettings(js, 'nostr')) && (await openFineTune(js)) && until(`!!${ROW}`, 8000);
 const rowText = () => js(`(${ROW}?.textContent ?? '').replace(/\\s+/g, ' ')`);
-const options = () => js(`[...${ROW}.querySelectorAll('button[aria-pressed]')].map((b) => b.textContent.trim())`);
-const state = () => js(`[...${ROW}.querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent.trim()).join()`);
+const topText = () => js(`document.querySelector('[data-posts-say]')?.textContent.replace(/\\s+/g, ' ')`);
+const options = () => js(`${PICKS}.map((x) => x.says)`);
+const state = () => js(`${PICKS}.filter((x) => x.is).map((x) => x.says).join()`);
 
 const t = checker();
 for (const name of ONLY) if (!Object.hasOwn(SECTIONS, name)) t.fail(`no section "${name}"`);

@@ -1164,7 +1164,7 @@ function streamingIsAnonymous(): boolean {
  *  - `!streamingIsAnonymous()`: "Anonymous" or "None", in the streaming section. A record is
  *    signed, so the signature is the name that such a payment does not carry.
  *
- * This is the test of the PARKED switch, and `receiptsWithheld` mirrors it. "When I stream sats"
+ * This is the test of the PARKED switch, and `receiptsWithheld` mirrors it. The choice for streamed sats
  * (alpha) is a choice of its own: `recordAs`, lib/nostr/quiet-record-run.ts.
  */
 function streamingMayPublish(): boolean {

@@ -2585,7 +2585,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
 | ✓ Create account (Google) with "Post a starter Nostr profile" ticked, its default | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the box, and both answers under it | a console line |
 | ✓ The same, not ticked | nothing, then or at a later load: it also turns "Spark wallet backup" off for that account | — | the same | — |
-| ✓ **ALPHA ONLY.** A streamed payment that settled, with "When I stream sats" on Anonymous (None until the person chooses) | nothing: the SITE's key signs a record, kind 3369, public, with no name and no key of the person (`/api/nostr/stream-record-sign`) | no | the choice, whose text says what is public before the press | it waits, or it is dropped when the site refuses it |
+| ✓ **ALPHA ONLY.** A streamed payment that settled, with "Streamed sats" on Anonymous (Settings › Nostr; None until the person chooses) | nothing: the SITE's key signs a record, kind 3369, public, with no name and no key of the person (`/api/nostr/stream-record-sign`) | no | the choice, whose text says what is public before the press | it waits, or it is dropped when the site refuses it |
 | ✓ **ALPHA ONLY.** The same, on My feed | a record of that payment, kind 3369, public ([`value-playback.md`](value-playback.md)) | once per payment. The key that this app keeps: at once. An extension: with the app on the screen, until it once answers by itself. A remote signer: only with the app on the screen. Amber: never | the same choice | all that wait are dropped, and nothing more is asked in this session; the row says so |
 | The running totals (parked, offered on no deploy) | kind 33369, public | yes | their own switch | nothing sent |
 | LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
@@ -2599,6 +2599,40 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR, under "Copies on Nostr", offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A change of Up Next, while the switch "My queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
+
+### One choice for all posts
+
+Chad, 2026-12-30: *"maybe a global setting with the 3 options so it's easier for people and then they
+can fine tune it if they want"*, and "Perfect" to the picture. Settings › Nostr, "Public posts":
+**"What I post to Nostr"** (My feed, Anonymous, None) sets boosts, streamed sats and playlists at once,
+and **"Fine tune"** under it opens a table with the same three for each. Rules and words:
+`lib/nostr-posts.ts` (no imports; `check:nostrposts`). The rows and their keys:
+`lib/use-nostr-posts.ts`. The page: `<PostChoice>` (`e2e:nostrposts`).
+
+- **The top holds no value.** It is read from the rows (`topOf`) and a press writes the rows
+  (`rowUnder`), so the two cannot disagree. Never give it a key: the code that posts reads
+  `bmb:share_nostr`/`_as`, `bmb:stream_record_as` and `bmb:nostr_send`, and nothing else.
+- **Nothing new is posted before the person picks.** Somebody who never answered for a kind has None
+  there. With only boosts going out no button is pressed, and the text says "Not picked yet" and what
+  goes out now. A kind that cannot do what the top says is on None: a playlist cannot be anonymous, and
+  with Amber streamed sats cannot go out in the person's name.
+- **The text names every kind before the press, in every state** (`postsSay`), because the press is a
+  yes for each. **A kind that is added later starts on None, also for somebody whose top choice is My
+  feed**: their yes was for what the words said. No button is pressed then.
+- **The text says what goes out, not what is chosen**, when "Name on streamed payments" makes it less
+  (`goes`, as `recordAs` and `recordBy` have it, from the STORED choice), and the line below says why
+  (`useStreamRecords`): at the row while the table is open, else under the text. With Amber a stored My
+  feed goes out as Anonymous when the payments are Anonymous, so the row shows that.
+- **The words speak of the post, never of the payment.** A streamed payment has its own name setting, and
+  its default is the person's name and key. So "with no name and no key of yours" is said of posts only,
+  and while the records are Anonymous and the payments are not, a line says that the people who are paid
+  still see the name.
+- **A press on what is pressed counts**: it asks a signer again after its no. A write that did not
+  reach the disk says "This visit only". An "on" whose "Anonymous" found no room stays off the disk with
+  it (`setBoostShare`): after a reload it would be My feed.
+- **Where boosts are the only kind (www, Buddy, beta) the row "When I boost" stays** (`ONE_CHOICE`).
+  Signed out there is one kind too, on alpha: the row "When I stream sats" (`<GuestStreamChoice>`).
+- Favorites, mutes and the backups are no posts, and stay rows of their own.
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 

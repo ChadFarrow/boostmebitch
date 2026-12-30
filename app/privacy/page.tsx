@@ -159,13 +159,17 @@ export default function PrivacyPage() {
         </p>
         {IS_ALPHA && (
           <p>
-            “When I stream sats”, in Settings, Nostr, is on None until you choose. With My feed,
-            each streamed payment makes a public record, signed with your key: what you listened to,
-            when, what you paid, and the name on your boosts. With Anonymous, {BRAND.domain} signs
+            “What I post to Nostr”, in Settings, Nostr, sets your boosts, your streamed sats and the
+            playlists you save at once, and “Fine tune” sets each of them. A boost goes to your feed
+            until you choose something else. Streamed sats and playlists go nowhere until you choose.
+            With My feed for streamed sats, each streamed payment makes a public record, signed with
+            your key: what you listened to, when, what you paid, and the name on your boosts. With
+            Anonymous, {BRAND.domain} signs
             it: what was paid, where you heard it (the show, episode or playlist), how much and
             when, with no name and no key of yours. For that your browser asks our server, which
             sees your IP address, as with any web request. A record does not show in a timeline, but
-            anyone can look it up, and it cannot be taken back.
+            anyone can look it up, and it cannot be taken back. Not signed in, the same page has only
+            the choice for streamed sats, Anonymous or None, and it starts on None.
           </p>
         )}
       </Section>

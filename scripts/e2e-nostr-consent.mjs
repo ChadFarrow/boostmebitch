@@ -72,7 +72,7 @@ import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { favModeButton, goSettings, leaveSettings } from './settings-nav.mjs';
+import { POSTS_SAY, favModeButton, goSettings, leaveSettings, openFineTune, postAll, postCell } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:4040');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
@@ -326,10 +326,11 @@ const rows = async () => {
 };
 const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 const POSTING = `document.querySelector('[data-menu-screen=posting]')`;
-const SWITCH = `${POSTING}?.querySelector('[data-nostr-send="playlists"]')`;
+// "Playlists I save", a row of the table under "Fine tune": My feed or None.
+const playlistsSay = async () => (await js(POSTS_SAY))?.playlists;
 async function openPosting() {
   await waitFor(TRIGGER, 20000);
-  return goSettings(js, 'nostr');
+  return (await goSettings(js, 'nostr')) && openFineTune(js);
 }
 /** Text against what is painted behind it (WCAG 1.4.3), in both themes. The theme is put back. */
 const contrastOf = (el) => js(`(async () => {
@@ -604,9 +605,9 @@ const PARTS = {
 
     // One value, two places.
     await openPosting();
-    t.equal('"Nostr settings" shows the same value', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
-    await click(SWITCH);
-    t.equal('the switch off', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'false');
+    t.equal('"Nostr settings" shows the same value', await playlistsSay(), 'My feed');
+    await click(postCell('playlists', 'None'));
+    t.equal('...and None is pressed there', await playlistsSay(), 'None');
     await closeMenu();
     t.ok('...and Back: the box of the form is not ticked', await waitFor(`${BOX}?.checked === false`, 10000));
     await openNew('Consent three');
@@ -1244,13 +1245,14 @@ const PARTS = {
     await click(SPARK.row);
     await click(`document.querySelector('[data-nostr-sync="mutes"]')`);
     await click(`document.querySelector('[data-nostr-sync="settings"]')`);
-    await click(SWITCH);
-    await click(buttonWith("/^Don't post$/", POSTING)); await quiet(2500); forget();
+    await click(postAll('Anonymous')); await click(postCell('playlists', 'My feed'));
+    t.equal('(boosts and playlists are off their default)', await js(POSTS_SAY), { top: '', boosts: 'Anonymous', playlists: 'My feed' });
+    await quiet(2500); forget();
     await click(`document.querySelector('[data-nostr-reset]')`); await quiet(4000);
     t.equal('RESET TO DEFAULTS: every switch, in order', await js(`[...${POSTING}.querySelectorAll('[role=switch]')].filter((b) => !/^sync-(now|queue)$/.test(b.dataset.menuRow)).map((b) => b.dataset.menuRow + ':' + b.getAttribute('aria-checked')).join(' ')`),
-      'send-playlists:false sync-mutes:true sync-settings:true spark-backup:true');
+      'sync-mutes:true sync-settings:true spark-backup:true');
     t.equal('...and the reading switch of the other page stays as it is', await js(`localStorage.getItem('${key}')`), '0');
-    t.equal('...My feed again', await js(`[...${POSTING}.querySelectorAll('button[aria-pressed=true]')].map((b) => b.textContent.trim())`), ['My feed']);
+    t.equal('...boosts on My feed again, playlists on None, and nothing is picked', [await js(POSTS_SAY), await js(`${POSTING}.querySelector('[data-posts]').dataset.posts`)], [{ top: '', boosts: 'My feed', playlists: 'None' }, 'not-picked']);
     t.equal('...and the press reads, asks and sends nothing', [reads.filter((k) => /^(10000|30078)/.test(k)), asked(), arrived.length], [[], [], 0]);
     t.ok('...and says so', await js(`/Nothing was sent/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
     t.equal('...the favorites choice stays', await js(`localStorage.getItem('bmb:fav_privacy:${user.npub}')`), 'public');
@@ -1882,12 +1884,11 @@ const PARTS = {
       await shoot(`delete-dialog${sfx}`, 'DELETE says before that a delete signed with your key goes to Nostr too', '[role=dialog][aria-modal=true]');
       await click(buttonWith('/^CANCEL$/', DIALOG));
       await openPosting();
-      await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);
-      await shoot(`posting${sfx}`, '"Nostr settings": the Playlists switch (same value as the box) under Public posts, the other groups with their defaults, and the last group on what goes out only at a press', '[data-menu-screen=posting]');
-      await click(SWITCH);
-      t.equal(`${theme}: the switch on`, await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
-      await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);
-      await shoot(`posting-on${sfx}`, 'The Playlists switch ON: its value line is the longest text of the row', '[data-menu-screen=posting]');
+      await js(`(() => { ${postCell('playlists', 'My feed')}?.scrollIntoView({ block: 'center' }); return 1; })()`);
+      await shoot(`posting${sfx}`, '"Nostr settings": the row "Playlists I save" (same value as the box) in the table of Public posts, the other groups with their defaults, and the last group on what goes out only at a press', '[data-menu-screen=posting]');
+      await click(postCell('playlists', 'My feed'));
+      t.equal(`${theme}: the playlists on My feed`, await playlistsSay(), 'My feed');
+      await shoot(`posting-on${sfx}`, 'The playlists on My feed in the table', '[data-menu-screen=posting]');
       await closeMenu();
     }
   },
