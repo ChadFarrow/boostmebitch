@@ -2097,17 +2097,17 @@ console.log('\nA track reads its own transcript: its lyrics (Chad, 2026-11-26)')
   else fail(`a batch the page sends is refused or changed by the route: ${JSON.stringify(sent.map((b) => b.length))}`);
 }
 
-// ── "Your music playlists" lists a curated feed that names YOUR key ───────────
+// ── "My music playlists" lists a curated feed that names YOUR key ───────────
 //
 // Chad, 2026-12-14: the Nate Johnivan playlist was made by a script in
-// chadf-musicl-playlists, not in this maker, so "Your music playlists" (which
+// chadf-musicl-playlists, not in this maker, so "My music playlists" (which
 // reads the store by owner) never showed it. The feed now carries
 // <podcast:txt purpose="npub">, and /api/playlist-counts returns each feed's
 // maker keys. `parseFeedMakers` reads the claim; `readPlaylistMakers` is what the
 // page keeps of the answer. A <podcast:person npub> is a participant (an artist),
 // never the maker: a playlist that features somebody is not theirs.
 {
-  console.log('\n"Your music playlists": the maker a curated feed names');
+  console.log('\n"My music playlists": the maker a curated feed names');
   // FROM THE WIRE: Chad's npub as the Nate feed writes it (chadf-musicl-playlists #24).
   const CHAD_NPUB = 'npub177fz5zkm87jdmf0we2nz7mm7uc2e7l64uzqrv6rvdrsg8qkrg7yqx0aaq7';
   const CHAD_HEX = 'f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788';

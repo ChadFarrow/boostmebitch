@@ -94,9 +94,9 @@ interface Props {
   onDisconnected?: () => void;
   /** Which half of the connected card shows, as on `<NwcWallet>`: the wallet
    *  modal mounts the card once and hides a half, so a top-up invoice and the
-   *  balance read survive a visit to Wallet settings. */
+   *  balance read survive a visit to Backup and disconnect. */
   part?: 'main' | 'settings' | 'none';
-  /** The Wallet settings row's value, as on `<NwcWallet>`: "⚠ check the
+  /** The Backup and disconnect row's value, as on `<NwcWallet>`: "⚠ check the
    *  backup" while this wallet has no backup on Nostr (`UnbackedWallet`), so
    *  the row that leads to Disconnect says it too. Null otherwise. */
   onSettingsValue?: (value: { text: string; warn: boolean } | null) => void;
@@ -413,7 +413,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       <div className="text-xs text-bone/70 leading-relaxed">
         {backupOn
           ? 'Self-custodial wallet. Mnemonic is NIP-44 encrypted to your pubkey and stored on your write relays.'
-          : 'Self-custodial wallet. Its backup is off in Nostr settings: a wallet you connect here opens again only with its words.'}
+          : 'Self-custodial wallet. Its backup is off in Settings, Nostr: a wallet you connect here opens again only with its words.'}
       </div>
       <div className="space-y-2">
         <div className="text-xs text-bone/70 leading-relaxed">
@@ -599,7 +599,7 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
   const receiving = showReceive || !!invoice;
   return (
     <div className="space-y-2 text-[11px]">
-      {/* Wallet settings. `hidden`, never a display class (see <NwcWallet>). */}
+      {/* Backup and disconnect. `hidden`, never a display class (see <NwcWallet>). */}
       <div hidden={part !== 'settings'} className="space-y-2" data-card-part="settings">
         <div className="text-muted">Spark{owner ? ` · ${owner.slice(0, 8)}…` : ''}</div>
         {/* The "no backup" warning is on the first screen, with Back up
@@ -672,7 +672,7 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
               This device knows of no backup of this wallet on Nostr{backupOn ? '.' : ': its backup is off.'}
             </p>
             <p className="text-muted">
-              After a reload, only its {count} words open it again. Wallet settings shows them, and
+              After a reload, only its {count} words open it again. Backup and disconnect shows them, and
               {backupOn ? ' has BACK UP NOW.' : ' turns the backup on.'}
             </p>
           </div>

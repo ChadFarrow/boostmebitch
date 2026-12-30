@@ -33,6 +33,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
@@ -49,7 +50,7 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` 
 // file's own busy-port guard — a leftover run on a FIXED port used to hand the
 // script the OLD browser, and every assertion graded that one instead.
 // `--headed` and `--keep` are read by the harness.
-const { page } = await launchChrome({ name: 'queue', args: ['--disable-gpu', '--window-size=1200,900'] });
+const { page } = await launchChrome({ name: 'queue', clock: true, args: ['--disable-gpu', '--window-size=1200,900'] });
 const { send } = page;
 // Throws on a page exception, which is what this file's assertions expect.
 const js = page.jsOrThrow;
@@ -83,6 +84,8 @@ page.on(async (m) => {
     expression: `window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify(out ?? null)}, ${JSON.stringify(err)})`,
   });
 });
+/** `ms` of the page's time, then REST_MS of real time for what a skip does not wait for. */
+const pause = async (ms) => { await page.skip(ms); await wait(REST_MS); };
 await send('Page.addScriptToEvaluateOnNewDocument', {
   source: `
     (() => {
@@ -148,20 +151,27 @@ const pressQueue = (n) => js(pressQueueExpr(n));
 
 const seedRelays = `localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});`;
 
-await send('Page.navigate', { url: APP }); await wait(3000);
+// The seed goes in on a page with no app code (docs/testing.md, "Skip a wait").
+await send('Page.navigate', { url: `${APP}/robots.txt` });
 await js(`(() => { localStorage.clear(); ${seedRelays} return 1; })()`);
+
+/** Open a show, and wait until its rows are there to be queued. */
+const openShow = async (tab, guid) => {
+  await tab.send('Page.navigate', { url: `${APP}/?podcast=${guid}` });
+  await tab.until(`!!document.querySelector('button[aria-label^="More actions for "]')`, 30000);
+};
 
 console.log(`\n  throwaway npub ${npubA.slice(0, 20)}…   relay ws://127.0.0.1:${PORT}\n`);
 
 // ---------------------------------------------------------------------------
 section('1. Signed out, the queue fills from two different shows and persists');
 // ---------------------------------------------------------------------------
-await send('Page.navigate', { url: `${APP}/?podcast=${HGH}` }); await wait(14000);
+await openShow(page, HGH);
 const pressed1 = await pressQueue(2);
-await wait(1500);
-await send('Page.navigate', { url: `${APP}/?podcast=${PC20}` }); await wait(14000);
+await pause(1500);
+await openShow(page, PC20);
 const pressed2 = await pressQueue(1);
-await wait(1500);
+await pause(1500);
 
 const guest = await queueOnDisk('guest');
 check('two shows queued, under the guest key, in press order',
@@ -220,7 +230,7 @@ check('a queued row offers Remove, and the round trip returns to the same length
 // ---------------------------------------------------------------------------
 section('3. It survives a reload, and the player finds it without autoplaying');
 // ---------------------------------------------------------------------------
-await send('Page.navigate', { url: `${APP}/listen` }); await wait(8000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(8000);
 const afterReload = await js(`
   (() => {
     const rows = document.querySelectorAll('li');
@@ -250,12 +260,12 @@ await js(`
     return 1;
   })()
 `);
-await send('Page.navigate', { url: `${APP}/listen` }); await wait(12000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(12000);
 const asA = await js(`document.querySelectorAll('li').length`);
 check("account A sees A's three", { rows: asA }, { rows: 3 });
 
 await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(npubB)}); return 1; })()`);
-await send('Page.navigate', { url: `${APP}/listen` }); await wait(12000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(12000);
 const asB = await js(`
   (() => ({
     rows: document.querySelectorAll('li').length,
@@ -274,7 +284,7 @@ section('5. Signing out does not leave a guest queue that comes back');
 // disk reappears on the next load — which the sign-out comment explicitly says
 // must not happen.
 await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(npubA)}); return 1; })()`);
-await send('Page.navigate', { url: APP }); await wait(12000);
+await send('Page.navigate', { url: APP }); await pause(12000);
 const opened = await js(`
   (() => {
     const t = [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-expanded') !== null) && /account|menu|signed/i.test(b.getAttribute('aria-label') || ''));
@@ -282,7 +292,7 @@ const opened = await js(`
     return false;
   })()
 `);
-await wait(1200);
+await pause(1200);
 const signedOut = await js(`
   (() => {
     const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim().toLowerCase() === 'sign out');
@@ -291,7 +301,7 @@ const signedOut = await js(`
     return 'clicked';
   })()
 `);
-await wait(4000);
+await pause(4000);
 // ABSENT OR EMPTY, and the distinction matters in one direction only.
 //
 // This used to assert `length === 0`, which required the key to still EXIST —
@@ -316,7 +326,7 @@ check('the guest queue is gone from DISK, not merely from memory',
   { gone: guestAfter.len === 'absent' || guestAfter.len === 0, saw: guestAfter.len },
   { gone: true, saw: guestAfter.len });
 
-await send('Page.navigate', { url: `${APP}/listen` }); await wait(8000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(8000);
 const resurrect = await js(`document.querySelectorAll('li').length`);
 check('and it does not come back on the next load', { rows: resurrect }, { rows: 0 });
 
@@ -342,7 +352,7 @@ check('five tabs, Up Next last, and /listen is current',
 
 // The tab was `/queue` until 2026-10-01. A shared link, a bookmark and the
 // installed app's last route can still say so; it must land, not 404.
-await send('Page.navigate', { url: `${APP}/queue` }); await wait(6000);
+await send('Page.navigate', { url: `${APP}/queue` }); await pause(6000);
 const landed = await js(`({ path: location.pathname, tab: document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim().split(' ')[0] ?? null })`);
 check('/queue redirects to /listen, open on UP NEXT', landed, { path: '/listen', tab: 'Up' });
 
@@ -362,7 +372,7 @@ section('7. A queued episode resumes where it was left, and finishing it forgets
   const { page: q2 } = await launchChrome({ name: 'queue-resume', autoplay: true, args: ['--disable-gpu', '--window-size=1200,900'] });
   const js2 = q2.jsOrThrow;
   await q2.send('Page.enable'); await q2.send('Runtime.enable');
-  await q2.send('Page.navigate', { url: `${APP}/?podcast=${PC20}` }); await wait(14000);
+  await openShow(q2, PC20);
   const pressed = (await js2(pressQueueExpr(1))) === 1;
   await wait(1500);
   const item = await js2(`(() => { const q = JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]'); return q[0] ?? null; })()`);
@@ -421,7 +431,7 @@ section('8. A queued episode\'s show notes cost ONE feed read, not a loop');
   // answered 429 to every `/api/feed` from the IP. `<FullscreenPlayer>` is
   // mounted under `<Player>` whether or not it is open, so nothing had to be
   // pressed. Counted at `fetch`, which sees a cache hit the network log hides.
-  const { page: q3 } = await launchChrome({ name: 'queue-notes', args: ['--disable-gpu', '--window-size=1200,900'] });
+  const { page: q3 } = await launchChrome({ name: 'queue-notes', clock: true, args: ['--disable-gpu', '--window-size=1200,900'] });
   const js3 = q3.jsOrThrow;
   await q3.send('Page.enable'); await q3.send('Runtime.enable');
   await q3.send('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -433,9 +443,9 @@ section('8. A queued episode\'s show notes cost ONE feed read, not a loop');
       return f.call(this, input, init);
     };
   ` });
-  await q3.send('Page.navigate', { url: `${APP}/?podcast=${PC20}` }); await wait(14000);
+  await openShow(q3, PC20);
   const pressed = (await js3(pressQueueExpr(1))) === 1;
-  await wait(1500);
+  await q3.skip(1500);
   const trimmed = await js3(`(() => {
     const q = JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]');
     const e = q[0] && q[0].episode;
@@ -446,7 +456,8 @@ section('8. A queued episode\'s show notes cost ONE feed read, not a loop');
   // `revealQueue` puts the head in the player: the path the loop ran on.
   await q3.send('Page.navigate', { url: `${APP}/listen` });
   const revealed = await q3.until(`(() => { const a = document.querySelector('audio'); return !!a && !!a.src; })()`, 30000);
-  await wait(15000);
+  // The loop was fetch after fetch, and a skip waits for each one: 15 s of the page still count it.
+  await q3.skip(15000);
   const reads = await js3('window.__feedReads');
   check('the queue head reached the player', revealed, true);
   check('its notes were fetched, once — at least one read and no loop', { fetched: reads >= 1, bounded: reads <= 2 }, { fetched: true, bounded: true });
@@ -470,9 +481,9 @@ section('9. The play history: a minute of LISTENING puts an episode there, and B
   const js4 = q4.jsOrThrow;
   const history = () => js4(`JSON.parse(localStorage.getItem('bmb:play_history') || '[]')`);
   await q4.send('Page.enable'); await q4.send('Runtime.enable');
-  await q4.send('Page.navigate', { url: `${APP}/privacy` }); await wait(2000);
+  await q4.send('Page.navigate', { url: `${APP}/robots.txt` });
   await js4(`(() => { localStorage.clear(); localStorage.setItem('bmb:playback_rate', '5'); return 1; })()`);
-  await q4.send('Page.navigate', { url: `${APP}/?podcast=${PC20}` }); await wait(14000);
+  await openShow(q4, PC20);
   const started = await js4(`(() => { const b = document.querySelector('li button[data-row-play][aria-label^="Play "]'); b && b.click(); return !!b; })()`);
   const playing = await q4.until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && !a.paused && a.currentTime > 0; })()`, 30000);
   check('a talk episode plays', { started, playing }, { started: true, playing: true });

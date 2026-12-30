@@ -494,7 +494,8 @@ make room: it only protects what is stored from eviction.
 with 4.7 GB used refuses the press and a row's own ↓ before one request, with the
 numbers and the link. LATE: CDP `Storage.overrideQuotaForOrigin` gives the origin
 5 MB while `estimate()` still reports the real limit (Chad's case): the run stores
-the first 3 MB file, the store refuses the second, the run stops, the third is never
+the first file (2 MB, which fits twice: Chrome can count a new file twice), the store refuses the
+second (4 MB), the run stops, the third is never
 requested; downloads waiting behind a refused one are refused unstarted; the link
 opens `/downloads`, a delete makes room, and RETRY stores the file. Section 4 does
 both on DOWNLOAD ALBUM (`/?feed=<id>`, every other app route answered 404 so
@@ -699,6 +700,39 @@ in Podcasts leaves the three music records on disk. With `SHOTS=<dir>` it saves
 the review gate's screenshots: `review-screens.mjs` seeds localStorage only, and
 this page is empty without IndexedDB records.
 
+### The search box, and the one danger in it
+
+Asked for by Chad, 2026-12-30, with 169 songs on his iPhone: *"A search in download would be
+nice"*, then of Music › Library: *"Maybe search here too"*. One box (`components/filter-box.tsx`)
+and one rule for text (`lib/text-filter.ts`) serve `/favorites`, `/downloads`, both Library pages and
+their whole lists. It narrows what is on the device and asks nobody anything.
+
+- **No DELETE takes what the search hides.** With words in the box, DELETE ALL and a section's DELETE are
+  not drawn. An album found by some of its songs holds THOSE songs only (`findDownloads`,
+  `download-rules.ts`, pinned by `check:downloads`), so its DELETE says "Delete 1 of 14
+  downloads?" and takes one. Found by its name or its artist it hides nothing: whole, closed and
+  with the true number, as without a search. A question that was open goes away when the words or the
+  songs change.
+- **Group first, narrow after.** The other way round, the one found song of an album is a group of
+  one: a plain row that lost its album.
+- **An album found only by a song opens by itself.** The reader can close it; other words open it again.
+- **The artist is on the record since that day** (`DownloadRecord.feedAuthor`, from the parent feed at the
+  press; never a playlist's author). For an older download `downloadArtist` looks in the favorites
+  and in the kept Podcast Index records, and asks no server, so an album that neither holds is
+  found by its name and its songs only. An entry found by its artist says "by …".
+- **Nothing found is not an empty library:** *Nothing matches "zebra". Clear the search to see all 170
+  downloads.*
+- **No box for 8 downloads or fewer** (`FEW_THINGS`; files, not entries: a closed album hides its songs).
+  Once drawn it stays for the visit.
+- **The words wait for the way back** from a show or a list, as they were typed (`lib/kept-search.ts`, module
+  state). A reload starts empty, and so does a press on the dock or on a page's strip (`landAtTop`).
+- **An album's row wraps** (`data-group-head`): at 150% text the name was gone and "1 of 4 found" ran under
+  SHOW, so SHOW and DELETE take a line of their own there, and on a 320px phone.
+- On a phone the first letter scrolls the box to the top, and the page keeps a screen's height, so the
+  results stand between the box and the keyboard.
+
+`npm run e2e:libsearch` drives all of this and the Library pages; `SHOTS=<dir>` saves the screenshots.
+
 ### A show with two or more downloads is ONE entry that opens
 
 Asked for from an iPhone right after the first DOWNLOAD ALBUM: *"In downloads can
@@ -824,12 +858,13 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache but those
    of the current build and of the one before it.
 
-**TWELVE documents are precached, and the exception is what makes rule 1 usable.**
+**THIRTEEN documents are precached, and the exception is what makes rule 1 usable.**
 `install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
 the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
 `/podcasts/saved`, (since the tab detail routes, the same day) `/music/view`
-and `/podcasts/view`, and (since 2026-12-25) `/music/for-you`, `/music/artists`
-and `/music/artist`. Without it the worker had no offline shell at
+and `/podcasts/view`, (since 2026-12-25) `/music/for-you`, `/music/artists`
+and `/music/artist`, and (since 2026-12-27) `/settings`, which also answers for
+every `/settings/<group>` with no network. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
