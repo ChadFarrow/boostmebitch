@@ -96,11 +96,20 @@ export function receiptFacts(tags: string[][], createdAt: number): ReceiptFacts 
  *
  * Compares the WHOLE identifier. A prefix test would let
  * `podcast:guid:abc-extra` count toward `podcast:guid:abc`.
+ *
+ * **Only what was PAID counts: the first feed, and the item right after it.** Since 2026-12-30 a
+ * record also names where a song was heard (the show, the episode, the playlist), and `#i` finds
+ * it there too. Those sats went to the song, so a show's total that counts them is too big, and
+ * a total never comes down again. An older record holds one pair, with a `k` after each `i`:
+ * other tags are skipped, so both forms read the same.
  */
 export function receiptMatchesId(tags: string[][], id: string): boolean {
   if (!id) return false;
-  for (const t of tags) if (t[0] === 'i' && t[1] === id) return true;
-  return false;
+  const ids = tags.filter((t) => t[0] === 'i').map((t) => t[1] ?? '');
+  const feed = ids.findIndex((x) => x.startsWith('podcast:guid:'));
+  if (feed < 0) return false;
+  const next = ids[feed + 1];
+  return ids[feed] === id || (!!next?.startsWith('podcast:item:guid:') && next === id);
 }
 
 /**

@@ -19,6 +19,9 @@
 // A NEW TYPE IS ONE LINE in `NOSTR_SEND_TYPES`, then one `maySendToNostr(type, npub)` (or
 // `useNostrSend`) before its publish. Nothing else reads the storage key.
 //
+// ONE TYPE IS NO SAVE: `streamed`, the public record of each streamed payment (kind 3369, alpha
+// only, docs/value-playback.md). It has a row of its own, `<StreamRecordRow>`.
+//
 // A YES IS FOR WHAT THE WORDS SAID. When a type begins to send something that more people see,
 // it gets a NEW id, so that nobody's old yes covers it.
 //
@@ -26,6 +29,7 @@
 // sends nothing. Their old ids (`clips`, `clipposts`, `clipvideos`) are read by nothing. Never use one again.
 // docs/nostr.md, "What this app signs, and who asked".
 
+import { IS_ALPHA } from './beta';
 import { storage } from './storage';
 import { COMMUNITY_PLAYLISTS_ON } from './curated-playlists';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from './nostr-playlists-flag';
@@ -52,6 +56,13 @@ export const NOSTR_SEND_TYPES = [
       ? 'PUBLISH and SAVE also tell Nostr apps about the playlist: a short public note, signed with your key, that points to its feed.'
       : 'PUBLISH and SAVE also send a public copy of the playlist, signed with your key. Each SAVE replaces it, also a change made to it in another app.',
     offered: COMMUNITY_PLAYLISTS_ON && (NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON),
+  },
+  {
+    id: 'streamed',
+    label: 'Streamed sats',
+    glyph: '≋',
+    sends: 'Each streamed payment also makes a public record on Nostr, for good. It does not show in your timeline, but anyone can look up what you listened to, when, and what you paid.',
+    offered: IS_ALPHA,
   },
 ] as const satisfies readonly NostrSendType[];
 

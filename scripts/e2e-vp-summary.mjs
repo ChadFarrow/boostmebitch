@@ -72,8 +72,18 @@ const relayB = createRelay({ port: 0, log: null, capAt: 100 });
 const A = `ws://127.0.0.1:${await relayA.ready}`;
 const B = `ws://127.0.0.1:${await relayB.ready}`;
 
-const { buildValuePlaybackReceipt, updateValuePlaybackSummary, VALUE_PLAYBACK_RECEIPT_KIND } =
-  await import('../lib/nostr/value-playback.ts');
+const { updateValuePlaybackSummary } = await import('../lib/nostr/value-playback.ts');
+const { quietRecord, QUIET_RECORD_KIND } = await import('../lib/nostr/quiet-record.ts');
+/** The records of August to December 2026: one pair, a `k` after each `i`. They are still on relays. */
+const oldForm = ({ feedGuid, msat, action, startSec, endSec }) => ({
+  kind: QUIET_RECORD_KIND, content: '', created_at: endSec,
+  tags: [['i', `podcast:guid:${feedGuid}`], ['k', 'podcast:guid'], ['amount', String(msat)], ['action', action], ['start', String(startSec)], ['end', String(endSec)]],
+});
+const newForm = ({ feedGuid, msat, action, startSec, endSec, show }) => quietRecord(
+  { npub: 'npub', pubkey: pk, at: endSec, msat, action, start: startSec, end: endSec, feed: feedGuid, ...(show ? { episode: { feed: show, item: 'episode' } } : {}) },
+  (feed) => `https://app.example.com/${feed}`, () => 'alt');
+let turn = 0;
+const buildReceipt = (a) => ((turn += 1) % 2 ? oldForm(a) : newForm(a));
 const { VALUE_PLAYBACK_SUMMARY_KIND } = await import('../lib/nostr/value-playback-summary.ts');
 
 // --- the receipts: 250 of 1 sat, one a minute, written straight into the relays
@@ -81,13 +91,16 @@ const FEED = 'e2e-vp-summary-feed-0000-000000000000';
 const ID = `podcast:guid:${FEED}`;
 const T0 = Math.floor(Date.now() / 1000) - 250 * 60;
 const receipts = Array.from({ length: 250 }, (_, i) => finalizeEvent({
-  ...buildValuePlaybackReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + i * 60, endSec: T0 + i * 60 + 60 }),
+  ...buildReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + i * 60, endSec: T0 + i * 60 + 60 }),
   created_at: T0 + i * 60 + 60,
 }, sk));
 for (const e of receipts) relayA.events.set(e.id, e);
+// A song of another feed, heard in this one: it names this feed, and its sats are not this feed's.
+const elsewhere = finalizeEvent(newForm({ feedGuid: 'e2e-vp-summary-song-0000-000000000000', show: FEED, msat: 5000, action: 'auto', startSec: T0, endSec: T0 + 90 }), sk);
 for (const e of receipts.slice(0, 80)) relayB.events.set(e.id, e);
 t.equal('the fixture: A holds 250 receipts, B the oldest 80', [relayA.events.size, relayB.events.size], [250, 80]);
-t.equal('...of the receipt kind', receipts[0].kind, VALUE_PLAYBACK_RECEIPT_KIND);
+relayB.events.set(elsewhere.id, elsewhere);
+t.equal('...of the receipt kind', receipts[0].kind, QUIET_RECORD_KIND);
 
 const summaries = (relay) => [...relay.events.values()].filter((e) => e.kind === VALUE_PLAYBACK_SUMMARY_KIND);
 const countOf = (e) => Number(e?.tags.find((x) => x[0] === 'count')?.[1]);
@@ -99,7 +112,7 @@ console.log('\n1. Every receipt is counted, past both relays\' caps');
 await updateValuePlaybackSummary(args);
 const first = summaries(relayA)[0];
 t.equal('a summary is published', !!first, true);
-t.equal('...counting all 250 receipts (the old walk counted 180)', countOf(first), 250);
+t.equal('...counting all 250 receipts, of both forms (the old walk counted 180), and none that was only heard here', countOf(first), 250);
 t.equal('...to B too', countOf(summaries(relayB)[0]), 250);
 
 // ---------------------------------------------------------------------------
@@ -111,7 +124,7 @@ console.log('\n2. A cycle aborted while it waits on the signer publishes nothing
 // the cycle want to publish (251 > 250); the signer is held, the cycle is
 // aborted while it waits, and then the signer answers.
 const extra = finalizeEvent({
-  ...buildValuePlaybackReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + 250 * 60, endSec: T0 + 251 * 60 }),
+  ...buildReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + 250 * 60, endSec: T0 + 251 * 60 }),
   created_at: T0 + 251 * 60,
 }, sk);
 relayA.events.set(extra.id, extra);
@@ -156,7 +169,7 @@ console.log('\n2b. Another account\'s signature is not published');
 {
   const other = generateSecretKey();
   const more = finalizeEvent({
-    ...buildValuePlaybackReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + 250.5 * 60, endSec: T0 + 251 * 60 }),
+    ...buildReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + 250.5 * 60, endSec: T0 + 251 * 60 }),
     created_at: T0 + 251 * 60 + 1,
   }, sk);
   relayA.events.set(more.id, more);
@@ -182,7 +195,7 @@ await new Promise((r) => silent.once('listening', r));
 silent.on('connection', (ws) => ws.on('message', () => {}));
 const C = `ws://127.0.0.1:${silent.address().port}`;
 const another = finalizeEvent({
-  ...buildValuePlaybackReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + 251 * 60, endSec: T0 + 252 * 60 }),
+  ...buildReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + 251 * 60, endSec: T0 + 252 * 60 }),
   created_at: T0 + 252 * 60,
 }, sk);
 relayA.events.set(another.id, another);

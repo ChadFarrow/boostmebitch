@@ -55,6 +55,7 @@ import {
   accrue,
   accruedSats,
   balanceWaits,
+  markHeard,
   mergeBalances,
   parseStreamBalance,
   readStreamName,
@@ -1816,6 +1817,76 @@ console.log('\nstreamTick — a track pays when it ends, and each moment is paid
 // Recorded as calls so the replay is total.
 // ---------------------------------------------------------------------------
 
+// The public record of a payment (kind 3369) says from when to when its sats were heard. The first
+// version took the time of the last payment of the whole item: a song's record then covered the
+// songs before it, and time heard as Anonymous (docs/value-playback.md, found 2026-12-11).
+console.log('\nmarkHeard — a record covers the time of its own sats, and never time heard as Anonymous');
+{
+  const HOST = [{ bucket: HOST_BUCKET, fraction: 1 }];
+  const at = (bucket, share = 1) => [{ bucket, fraction: share }, { bucket: HOST_BUCKET, fraction: 1 - share }];
+  /** One tick a second. A part: how long, where the sats go, and is a record allowed (`by`)? */
+  const play = (parts, { mode = 'rate', start = createLedger('k', T0) } = {}) => {
+    let l = start; let now = start.lastTickMs; let pos = start.lastPositionSec; let openMs = Infinity; let was = null; let startSec = 0; let last;
+    for (const { seconds, allocation = HOST, by = 'me', paused = 0, reload, settle, leave } of parts) {
+      now += paused * 1000;
+      if (paused) l = { ...l, lastTickMs: now };
+      if (leave) { l = leaveSong(l); startSec = pos; }
+      if (reload) { l = parseStreamBalance(JSON.stringify({ ...l, savedMs: now })); openMs = Infinity; was = null; }
+      if (allocation[0].bucket !== last) { last = allocation[0].bucket; startSec = pos; }
+      for (let i = 0; i < seconds; i += 1) {
+        now += 1000; pos += 1;
+        // As the engine does it (`tick`): the first second under a choice is not sure yet.
+        if (by !== was) { was = by; openMs = by ? now : Infinity; }
+        const next = streamTick(l, { nowMs: now, positionSec: pos, playing: true, mode, ratePerMin: 60, amountPerTrack: 200, allocation, anonymous: !by, song: !!allocation[0].bucket, known: true, startSec }).ledger;
+        l = by ? markHeard(l, next, { allocation, fromMs: now - (next.billedMs - l.billedMs), toMs: now, openMs, by }) : next;
+      }
+      if (settle) l = settleBatch(l, { nowMs: now, force: true, recipientCountFor: () => 1 }).nextLedger;
+    }
+    return l;
+  };
+  const span = (s) => (s ? `${(s.from - T0) / 1000}-${(s.to - T0) / 1000} ${s.by}` : 'none');
+  /** What each payment's record would say, by bucket. */
+  const paid = (l) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => 1 }).runs.map((r) => `${r.bucket || 'show'} ${span(r.heard)}`).join(', ');
+
+  check('the show, heard for 30 s', paid(play([{ seconds: 30 }])), 'show 1-30 me');
+  const three = play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }, { seconds: 40, allocation: at('t:2') }, { seconds: 5 }]);
+  check('two songs in a show: each has its own time, and not that of the one before it', paid(three), 'show 1-95 me, t:1 20-50 me, t:2 50-90 me');
+  check('per track, the fixed amount: the time that the song was heard', paid(play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }, { seconds: 3 }], { mode: 'track' })), 't:1 20-50 me');
+  check('…both amounts on: the same', paid(play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }, { seconds: 3 }], { mode: 'both' })), 'show 1-53 me, t:1 20-50 me');
+  check('a song that shares 90/10: the show\'s part of the fixed amount has the song\'s time',
+    paid(play([{ seconds: 100 }, { seconds: 30, allocation: at('t:1', 0.9) }, { seconds: 3 }], { mode: 'track' })), 'show 100-131 me, t:1 100-130 me');
+  check('…and with no song after it, the show earns nothing, so its time does not go on', span(play([{ seconds: 30, allocation: at('t:1', 0.9) }, { seconds: 90 }], { mode: 'track' }).heard[HOST_BUCKET]), '1-31 me');
+  check('the payment after one begins where that one ended', paid(play([{ seconds: 30, settle: true }, { seconds: 20 }])), 'show 30-50 me');
+  check('a pause in the middle is no new time', paid(play([{ seconds: 20 }, { seconds: 20, paused: 600 }])), 'show 1-640 me');
+
+  // Such a payment has no record at all (`anonMsat`); what counts here is the one AFTER it.
+  const hidden = play([{ seconds: 20 }, { seconds: 20, by: null }, { seconds: 20 }]);
+  check('Anonymous in the middle: the time after it, and nothing of it', span(hidden.heard[HOST_BUCKET]), '41-60 me');
+  check('…also when the sats of a song were heard on both sides of it', span(play([{ seconds: 20, allocation: at('t:1') }, { seconds: 20, by: null, allocation: at('t:2') }, { seconds: 20, allocation: at('t:1') }]).heard['t:1']), '41-60 me');
+  check('a reload: no tick saw the time before it, so that is not in the same stretch', paid(play([{ seconds: 20 }, { seconds: 20, reload: true, paused: 600 }])), 'show 621-640 me');
+  check('…but what waited, and goes out at the press, keeps its own', paid(parseStreamBalance(JSON.stringify({ ...play([{ seconds: 20 }]), savedMs: T0 }))), 'show 1-20 me');
+  check('another account since: its time only', paid(play([{ seconds: 20 }, { seconds: 20, by: 'you' }])), 'show 21-40 you');
+  {
+    // The engine moves `openMs` with the account. Without that, the account alone must do it.
+    const was = play([{ seconds: 20 }]);
+    const next = streamTick(was, { nowMs: T0 + 21_000, positionSec: 21, playing: true, mode: 'rate', ratePerMin: 60, amountPerTrack: 0, allocation: HOST, anonymous: false, song: false, known: true, startSec: 0 }).ledger;
+    check('…also when nothing says when it began', span(markHeard(was, next, { allocation: HOST, fromMs: T0 + 20_000, toMs: T0 + 21_000, openMs: 0, by: 'you' }).heard[HOST_BUCKET]), '20-21 you');
+  }
+  check('per track, a song that is left pays nothing: heard again to its end, its record has the second time only',
+    span(play([{ seconds: 40, allocation: at('t:1') }, { seconds: 35, allocation: at('t:1'), leave: true }], { mode: 'track' }).heard['t:1']), '40-75 me');
+  check('heard with the switch off: no record', paid(play([{ seconds: 30, by: null }])), 'show none');
+
+  const base = play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }]);
+  check('the podcaster says that no such song played: its time comes to the show', span(songGone(base, 't:1', 0, T0).heard[HOST_BUCKET]), '1-50 me');
+  const rec = (from, to, by = 'me') => ({ ...createLedger('k', T0), savedMs: from, buckets: { [HOST_BUCKET]: 9_000 }, heard: { [HOST_BUCKET]: { from: T0 + from * 1000, to: T0 + to * 1000, by } } });
+  check('two records as one: together when they touch', span(mergeBalances([rec(0, 30), rec(31, 60)]).heard[HOST_BUCKET]), '0-60 me');
+  check('…else the later one, for nobody knows what was heard in between', span(mergeBalances([rec(400, 460), rec(0, 30)]).heard[HOST_BUCKET]), '400-460 me');
+  const read = (heard) => JSON.stringify(parseStreamBalance(JSON.stringify({ ...rec(0, 30), heard }))?.heard);
+  for (const [why, heard] of [['an older build', undefined], ['a text', 'x'], ['no end', { '': { from: 1, by: 'me' } }], ['the end before the start', { '': { from: 9, to: 1, by: 'me' } }], ['nobody', { '': { from: 1, to: 2 } }]]) {
+    check(`${why}: no time, so no record, and the sats stay`, read(heard), undefined);
+  }
+}
+
 console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is asked again while the item plays');
 {
   check('the schedule is 30 s, 1 min, 2 min', JSON.stringify(SPLIT_RETRY_DELAYS_MS), '[30000,60000,120000]');
@@ -1908,20 +1979,23 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // says less wins (`saysLess`, pinned above).
   check('a payment says no more than the choice, NOR than the way its sats were heard',
     /const as = saysLess\(streamingName\(\), run\.noneMsat > 0 \? 'none' : run\.anonMsat > 0 \? 'anonymous' : 'name'\);/.test(engine)
-      && /boostagram: buildBoostagram\(c, bucket, sats, atPositionSec, as\),/.test(engine), true);
+      && /const boostagram = buildBoostagram\(c, bucket, sats, atPositionSec, as\);/.test(engine), true);
   check('a second counts under the choice before it and the one after it',
     /const heard = saysLess\(name, wasHeard\);\s*wasHeard = name;/.test(engine)
       && /anonymous: heard !== 'name',\s*none: heard === 'none',/.test(engine), true);
   check('None: no name and no key, not even the site\'s name',
     /function senderFields\(as: StreamName\)[^{]*\{[^}]*\} \{\s*if \(as === 'none'\) return \{\};/.test(engine), true);
-  check('…and a payment without a name gets no receipt, which its key would sign',
-    [engine.match(/if \(as === 'name'\) maybePublishReceipt\(/g)?.length, engine.match(/^(?!function).*\bmaybePublishReceipt\(/gm)?.length].join(), '1,1');
+  check('…and a payment without a name gets no public record, which its key would sign',
+    [engine.match(/if \(as === 'name'\) noteRecord\(/g)?.length, engine.match(/^(?!function).*\bnoteRecord\(/gm)?.length].join(), '1,1');
+  // Which seconds a record may name: the choice before and after each, and the switch.
+  check('…nor does time that was not heard under the name: the clock of `markHeard` starts again',
+    /const by = heard === 'name' \? recordOwner\(\) : null;\s*if \(by !== recordBy\) \{ recordBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);
   check('the choice is streaming\'s own, never the boost modal\'s',
     /const streamingName = \(\): StreamName => storage\.streamName\.get\(\);/.test(engine)
       && /function streamingIsAnonymous\(\): boolean \{\s*return streamingName\(\) !== 'name';\s*\}/.test(engine), true);
   // Three refusals, none of which repeats another: "Don't post", boost "Anonymous", and
   // streaming "Anonymous".
-  check('a receipt asks both choices: all three terms stay',
+  check('a record asks both choices: all three terms stay',
     /function streamingMayPublish\(\): boolean \{\s*return storage\.shareNostr\.get\(\) && storage\.shareNostrAs\.get\(\) !== 'site' && !streamingIsAnonymous\(\);\s*\}/.test(engine), true);
   // A summary waits up to 30 s and its ids go out one by one, so the choice is asked again
   // before each, and once more right before the signature: "Don't post" pressed meanwhile stops

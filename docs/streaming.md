@@ -290,70 +290,37 @@ All in `components/streaming-settings.tsx`; each subscribes to `subscribeStreami
 
 
 
-### Value playback receipts (kind:3369)
+### The quiet record of a payment (kind:3369)
 
-**Parked since 2026-12-06 (and again 2026-12-11):** no switch, and nothing signed or
-published, unless the build sets `NEXT_PUBLIC_STREAM_RECEIPTS=1` (`STREAM_RECEIPTS_OFFERED`,
-[`value-playback.md`](value-playback.md)). The settle itself does not change.
-Everything below describes the feature as it runs with that variable.
+**Alpha only, off until the person turns it on.** The design, the signer's rules and what is never
+named are in [`value-playback.md`](value-playback.md). Streaming's standing rule holds: no kind:1
+note, because a note per settle buries the person's own feed. No timeline draws a 3369.
 
-**Off by default.** Streaming's standing rule is that it publishes nothing to
-Nostr, and the reason was always specific rather than general: the only vehicle
-available was a kind:1, and a note per settle would bury the user's own feed
-under machine output. A [kind:3369](value-playback.md) is queryable by any
-client and rendered by none, so it cannot reach a feed at all. The rule keeps
-its full force for kind:1 and this sits beside it. Do not turn the receipt into
-a note.
+`noteRecord` (`lib/v4v/streaming.ts`) is the whole emitter, and it is mostly refusals:
 
-`maybePublishReceipt` (`lib/v4v/streaming.ts`) is the whole emitter and it is
-mostly refusals. Each one is a way to ship this broken:
-
-- **Inside `runSettle`'s success branch, behind the same `paidAny(results)` gate
-  the local streamed log sits behind.** A receipt is a permanent public
-  assertion that money moved, and a NIP-47 reply timeout is the case where
-  nobody knows whether it did. Invariant 11 forbids rendering that as a failure;
-  it forbids rendering it as a success at least as hard, because a `?` in a
-  modal can be corrected by looking at the wallet and a signed event on relays
-  cannot be corrected at all.
-- **`amount` is summed over legs that actually paid** (`r.ok && r.sats > 0`),
-  never the bucket's `sats`. A boost note carries *intent* on purpose — invariant
-  7, so "boosted 100 sats" survives one failed leg — and a receipt carries what
-  settled. Note that `sessionSentSats += sats` on the line above over-counts a
-  partly-failed batch in exactly this way. That is pre-existing, it only affects
-  a session meter rather than a published record, and it was left alone rather
-  than folded into an unrelated change.
-- **Anonymous publishes nothing at all**, whichever of the two choices says it:
-  streaming's own ("Whose name a streamed payment carries", above) or the boost
-  modal's. A listener who set it has been told their pubkey does not ride along.
-  A receipt with no `name` tag would honour the letter and break the promise,
-  because the event is **signed** and the signature is the pubkey. There is no
-  quieter version to send, so the answer is no event. A payment that goes out
-  without a name because its sats were heard as Anonymous gets no receipt either.
-- **Nothing publishes under a signer that would prompt or hang**
-  (`canSignUnattended`, `lib/nostr/signer.ts`). Amber dispatches a
-  `nostrsigner:` intent for every signature and puts an approval sheet in front
-  of the user — six times an hour during playback, and some of those need a page
-  reload to return at all. A bunker is a network round trip, so it inherits the
-  hang `withDecryptTimeout` exists for. A local key and a NIP-07 extension both
-  sign without leaving the page.
-- **Never awaited by the settle `chain`.** That chain serializes *payments*;
-  parking a relay round trip in it delays the next settle.
-  `publishValuePlaybackReceipt` resolves either way, so the bare `void` cannot
-  strand a rejection, and it is time-capped internally for the same reason
-  decrypts are.
-- **A failed publish must never reach `noteFailure`.** Two failed settles stop
-  the engine for an item. A relay outage is not a failed settle, and conflating
-  them would let a relay problem stop somebody's payments.
+- **Inside `runSettle`'s success branch, behind the same `paidAny(results)` gate as the local
+  streamed log.** A record is permanent and public, so it never says more than what is known: a
+  wallet that did not answer may have paid or not, and gets none.
+- **The amount is the sum of the legs that PAID**, never the settle's own total.
+- **It cannot throw.** It runs inside a `try` whose `catch` REFUNDS the bucket, so a throw would
+  credit sats that have left the wallet, and the next settle would pay them again.
+- **Anonymous and None publish nothing at all**, whichever choice says it. The event is signed, and
+  the signature IS the pubkey, so there is no quieter version to send. The same for a payment that
+  goes out without a name because its sats were heard as Anonymous.
+- **Never awaited by the settle `chain`**, which serializes PAYMENTS. `keepQuietRecord` writes to
+  the disk and returns.
+- **A failed publish must never reach `noteFailure`.** Two failed settles stop the engine for an
+  item, and a relay that is away is no failed settle.
 
 **`paymentIds(c, bucket)` is the single source of the identifiers, shared with
-`buildBoostagram`.** Both wire formats carry the same feed guid and item guid —
-the boostagram as `remote_feed_guid`/`remote_item_guid`, the receipt as NIP-73
-`i` tags — and the entire use of a receipt is that a consumer can filter `#i`
-and find the payment it describes. Two independent derivations is how a track's
-receipt comes to name the playlist while the boostagram names the song, with
-nothing on either side saying so. Note it deliberately uses the `remote_*` pair
-rather than the boostagram's primary `podcast`/`episode` fields: those name the
-playlist the listener chose, and the receipt is about who got paid.
+`buildBoostagram`**: `remote_feed_guid`/`remote_item_guid` there, the first NIP-73 pair here. With
+two derivations a track's record comes to name the playlist while the boostagram names the song.
+
+**`start` and `end` are the time in which THESE sats were heard.** Each bucket keeps its own
+stretch in the ledger (`StreamLedger.heard`), written by `markHeard` on each tick and carried
+wherever its sats go (`songMoved`, `songGone`, `drain`, `mergeBalances`, a refund, the disk). A
+stretch begins again after Anonymous, a page load or the switch. A new path that moves sats carries
+it too; one that forgets it loses the record, never a sat. `check:stream`, "markHeard".
 
 `StreamContext.sessionId` groups consecutive settles of one listen. It is
 stamped in `openContext` rather than at the call site, because `next` is rebuilt
@@ -362,9 +329,11 @@ context. It is deliberately **not** persisted with the ledger: a session is one
 uninterrupted listen, and carrying it across a reload would tell a consumer two
 runs were contiguous when an arbitrary gap sits between them.
 
-The `start`/`end` window is `[l.lastSettleMs, now]`, captured in `maybeSettle`
-before `settleBatch` stamps the new `lastSettleMs` — read inside `runSettle`
-instead and the ledger has already moved on, yielding a zero-length interval.
+**The switch says when it is withholding** (`<StreamRecordRow>`, Settings › Nostr): boosts on
+"Don't post" or "Anonymous", no name on streamed payments, Amber, a signer that said no or
+nothing. A silent correct decision is indistinguishable from a broken one.
+
+The rest of this section is the PARKED pair of switches (`NEXT_PUBLIC_STREAM_RECEIPTS=1`).
 
 **`<StreamReceipts>` says when it is withholding.** The switch reads ON while
 Anonymous is set for boosts or for streamed payments, or under Amber, and
@@ -407,7 +376,7 @@ trigger is chosen to keep it cheap and to keep it away from the dev loop:
   twelve-track album listen thirteen addresses to read and write at once. The
   feed total is also the one a listener recognises.
 - **Only feeds a receipt was actually PUBLISHED for.** `StreamContext.summarizedFeeds`
-  is populated inside `maybePublishReceipt`, past every one of its refusals — a
+  is populated inside `noteRecord`, past every one of its refusals — a
   summary derives from receipts, so an id with no receipt has nothing to
   summarize and would cost two relay reads to establish that.
 - **Debounced ~30 s and flushed serially.** The last settles' receipts publish
@@ -438,7 +407,7 @@ trigger is chosen to keep it cheap and to keep it away from the dev loop:
   including an abort that lands while the signer is still deciding.
 
 `maybeQueueSummaries` is total by construction for a harder reason than
-`maybePublishReceipt` is: it is reached from `releaseContext`, which runs inside
+`noteRecord` is: it is reached from `releaseContext`, which runs inside
 `tick()` on the engine's own interval, so a throw takes the whole engine down
 mid-listen rather than failing one settle.
 

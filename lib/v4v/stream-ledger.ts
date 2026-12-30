@@ -120,6 +120,12 @@ export interface StreamLedger {
    * start is a new one, and has none. Another item in between drops them with the ledger.
    */
   timed?: Record<string, number>;
+  /**
+   * When the sats of each bucket were heard, for the public record of the payment that takes them
+   * (docs/value-playback.md). **Only time that such a record may name is in here** (`markHeard`):
+   * a bucket with sats and no entry gets no record. No payment reads it.
+   */
+  heard?: Record<string, HeardSpan>;
   /** What is in the bank of `STREAM_PLAY_BANK_MS`. Absent = full. Never read from the disk. */
   playBankMs?: number;
   /**
@@ -298,6 +304,9 @@ export const STREAM_END_HEARD_MS = 10_000;
 
 /** The fastest speed of the player (`PLAYBACK_RATES`, lib/util.ts; `check:stream` compares). */
 export const STREAM_TOP_SPEED = 5;
+
+/** From when to when a payment's sats were heard, unix ms, and the account (npub) that heard them. */
+export interface HeardSpan { from: number; to: number; by: string }
 
 /** The three fields that say how much waits, and how it was heard. */
 export type Sats = Pick<StreamLedger, 'buckets' | 'anonMsat' | 'noneMsat'>;
@@ -622,6 +631,65 @@ export function worthSaving(l: StreamLedger): boolean {
   return any(l.buckets) || l.billedMs > 0 || !!l.run || any(l.creditedAt) || any(l.timed);
 }
 
+/**
+ * `spans` with `span` added to `bucket`. Two stretches are one when they touch, or when a record
+ * was allowed all the time since `openMs` (`markHeard`). Else the later one stays: nobody can say
+ * here that all of the time between them may be named.
+ */
+export function withSpan(spans: StreamLedger['heard'], bucket: string, span: HeardSpan | undefined, openMs = Infinity): StreamLedger['heard'] {
+  if (!span) return spans;
+  const had = spans?.[bucket] ?? span;
+  const [first, last] = had.from <= span.from ? [had, span] : [span, had];
+  const one = last.by === first.by && (last.from - first.to <= STREAM_LONG_TICK_MS || first.to >= openMs);
+  return { ...spans, [bucket]: one ? { from: first.from, to: Math.max(first.to, last.to), by: first.by } : last };
+}
+
+/** `spans` without `bucket`; absent when nothing is left. */
+function withoutSpan(spans: StreamLedger['heard'], bucket: string): StreamLedger['heard'] {
+  if (!spans?.[bucket]) return spans;
+  const next = { ...spans };
+  delete next[bucket];
+  return Object.keys(next).length ? next : undefined;
+}
+
+/**
+ * `after` is `before` with `fromMs` to `toMs` counted for `allocation`: write down when its buckets
+ * were heard, for the record of their next payment.
+ *
+ * `openMs` is since when, without a break, this page knows that a record may be made for `by`: the
+ * switch is on, and nothing says Anonymous, None or "Don't post". Time before it is left out: it was
+ * heard under another choice, or nobody here can tell (a reload, another item). So a stretch
+ * that ended before it is not made longer, a new one begins. **No `start` and `end` ever have time
+ * in between that was heard as Anonymous** (the fault of the first version, whose `start` was the
+ * last payment of the whole item).
+ *
+ * A bucket with no sats and no song in it starts new too: what was heard before was paid, or left.
+ */
+export function markHeard(
+  before: StreamLedger,
+  after: StreamLedger,
+  args: { allocation: StreamAllocation[]; fromMs: number; toMs: number; openMs: number; by: string },
+): StreamLedger {
+  const { allocation, toMs, openMs, by } = args;
+  if (!(toMs > openMs) || !(toMs > args.fromMs)) return after;
+  const from = Math.max(args.fromMs, openMs);
+  const sats = (l: StreamLedger, bucket: string) => l.buckets[bucket] ?? 0;
+  // Who earns by this second: a song that plays, for all who share its amount, or the minutes.
+  const now = new Set(allocation.filter((a) => a.fraction > 0 && (after.run || sats(after, a.bucket) > sats(before, a.bucket))).map((a) => a.bucket));
+  /** The song before this second pays the bucket: at its end, which can be this second. */
+  const inSong = (bucket: string) => !!before.run?.shares?.some((a) => a.bucket === bucket && a.fraction > 0);
+  const heard: Record<string, HeardSpan> = {};
+  for (const [bucket, span] of Object.entries(after.heard ?? {})) {
+    if (now.has(bucket) || sats(after, bucket) > 0 || inSong(bucket)) heard[bucket] = span;
+  }
+  for (const bucket of now) {
+    const had = heard[bucket];
+    const goesOn = had && had.by === by && had.to >= openMs && (inSong(bucket) || sats(before, bucket) > 0);
+    heard[bucket] = { from: goesOn ? had.from : from, to: toMs, by };
+  }
+  return { ...after, heard };
+}
+
 const NOTHING: Sats = { buckets: {}, anonMsat: {}, noneMsat: {} };
 
 /** Two sums of sats as one. */
@@ -661,7 +729,10 @@ export function songMoved(ledger: StreamLedger): StreamLedger {
     return msat > 0 ? { [HOST_BUCKET]: msat } : {};
   };
   const { buckets, anonMsat, noneMsat } = run.minutes ?? NOTHING;
-  return { ...ledger, ...addSats(ledger, { buckets: toHost(buckets), anonMsat: toHost(anonMsat), noneMsat: toHost(noneMsat) }), run: undefined };
+  return {
+    ...ledger, ...addSats(ledger, { buckets: toHost(buckets), anonMsat: toHost(anonMsat), noneMsat: toHost(noneMsat) }), run: undefined,
+    ...(run.minutes ? { heard: withSpan(ledger.heard, HOST_BUCKET, ledger.heard?.[run.target]) } : {}),
+  };
 }
 
 /**
@@ -958,7 +1029,10 @@ function drain(ledger: StreamLedger, bucket: string, sats: number): StreamLedger
     else delete next[bucket];
     return next;
   };
-  return { ...ledger, buckets: less(ledger.buckets), anonMsat: less(ledger.anonMsat), noneMsat: less(ledger.noneMsat) };
+  return {
+    ...ledger, buckets: less(ledger.buckets), anonMsat: less(ledger.anonMsat), noneMsat: less(ledger.noneMsat),
+    ...(ledger.heard ? { heard: withoutSpan(ledger.heard, bucket) } : {}),
+  };
 }
 
 /**
@@ -1053,7 +1127,10 @@ export function songGone(ledger: StreamLedger, bucket: string, keepMsat: number,
     return next;
   };
   const part = (from: Record<string, number>) => put(from, Math.min(from[bucket] ?? 0, keep), Math.min(from[bucket] ?? 0, moved));
-  return { ...ledger, buckets: put(ledger.buckets, keep, moved), anonMsat: part(ledger.anonMsat), noneMsat: part(ledger.noneMsat) };
+  return {
+    ...ledger, buckets: put(ledger.buckets, keep, moved), anonMsat: part(ledger.anonMsat), noneMsat: part(ledger.noneMsat),
+    ...(ledger.heard && moved > 0 ? { heard: withSpan(ledger.heard, HOST_BUCKET, ledger.heard[bucket]) } : {}),
+  };
 }
 
 /** One bucket's payment, produced by settleBatch. */
@@ -1064,6 +1141,8 @@ export interface SettleRun {
   anonMsat: number;
   /** How much of that was heard under None. Above 0, it goes out as None does. */
   noneMsat: number;
+  /** When it was heard, for its record. Absent: it gets none. */
+  heard?: HeardSpan;
 }
 
 /**
@@ -1115,7 +1194,8 @@ export function settleBatch(
     if (!plan) continue;
     const { nextLedger } = plan;
     const gone = (part: 'anonMsat' | 'noneMsat') => (next[part][bucket] ?? 0) - (nextLedger[part][bucket] ?? 0);
-    runs.push({ bucket, sats: plan.sats, anonMsat: gone('anonMsat'), noneMsat: gone('noneMsat') });
+    const heard = next.heard?.[bucket];
+    runs.push({ bucket, sats: plan.sats, anonMsat: gone('anonMsat'), noneMsat: gone('noneMsat'), ...(heard ? { heard } : {}) });
     next = nextLedger;
   }
   // The payout clock is consumed by the BATCH, and only when the batch actually
@@ -1345,10 +1425,12 @@ export function mergeBalances(list: StreamBalance[]): StreamBalance {
   return older.reduce((m, b) => {
     const creditedAt = { ...m.creditedAt };
     for (const [k, ms] of Object.entries(b.creditedAt ?? {})) creditedAt[k] = Math.max(creditedAt[k] ?? 0, ms);
+    const heard = Object.entries(b.heard ?? {}).reduce((all, [bucket, span]) => withSpan(all, bucket, span), m.heard);
     return {
       ...m, creditedAt, ...addSats(m, b),
       run: m.run && b.run ? mergeRuns(m.run, b.run) : m.run ?? b.run,
       timed: sum(m.timed ?? {}, b.timed ?? {}),
+      ...(heard ? { heard } : {}),
       billedMs: Math.max(m.billedMs, b.billedMs),
       item: m.item ?? b.item,
       payees: { ...b.payees, ...m.payees },
@@ -1446,6 +1528,14 @@ function readRun(v: Record<string, unknown>): { run?: TrackRun } {
   }
 }
 
+/** When the sats of a record were heard. One that is not whole is none: those sats get no record. */
+function readHeard(raw: unknown): { heard?: Record<string, HeardSpan> } {
+  const whole = Object.entries(isObject(raw) ? raw : {}).flatMap(([bucket, s]): Array<[string, HeardSpan]> => (
+    isObject(s) && typeof s.from === 'number' && typeof s.to === 'number' && s.from > 0 && s.to >= s.from && Number.isFinite(s.to) && isText(s.by) && s.by
+      ? [[bucket, { from: s.from, to: s.to, by: s.by }]] : []));
+  return whole.length ? { heard: Object.fromEntries(whole) } : {};
+}
+
 /**
  * A record from the disk, or null. It becomes a PAYMENT, so half a record is none: a
  * balance, a receiver or an item that is not whole reads as nothing pending, never as a
@@ -1477,7 +1567,7 @@ export function parseStreamBalance(raw: string | null): StreamBalance | null {
       key: v.key, ...sats, lastTickMs,
       lastPositionSec: requireNumber(v.lastPositionSec), lastSettleMs: requireNumber(v.lastSettleMs),
       posCarryMs: orZero(v.posCarryMs), billedMs: orZero(v.billedMs),
-      ...readRun(v), creditedAt,
+      ...readRun(v), creditedAt, ...readHeard(v.heard),
       ...(Object.keys(timed).length ? { timed } : {}),
       ...(v.open === true ? { open: true } : {}),
       ...(v.itemOnly === true ? { itemOnly: true } : {}),

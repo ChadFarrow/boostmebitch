@@ -181,6 +181,20 @@ console.log('\nreceiptMatchesId — the relay filter is not proof');
   // count toward any feed of that kind — which is what the naive version does.
   checkMatches('a k tag is not an entry', [['k', ID]], ID, false);
   checkMatches('an empty id matches nothing', tags, '', false, { alsoNaive: true });
+  // Since 2026-12-30 a record also names WHERE a song was heard, and `#i` finds it there too.
+  // Those sats went to the song: counted for the show, its total is too big for good.
+  const heard = [
+    ['i', ID, 'https://app.example.com/a'], ['i', 'podcast:item:guid:song', 'https://app.example.com/s'],
+    ['i', 'podcast:guid:show'], ['i', 'podcast:item:guid:episode'], ['i', 'podcast:guid:playlist'],
+    ['k', 'podcast:guid'], ['k', 'podcast:item:guid'],
+  ];
+  checkMatches('a song heard in an episode: the feed that was paid', heard, ID, true, { alsoNaive: true });
+  checkMatches('…and the song', heard, 'podcast:item:guid:song', true, { alsoNaive: true });
+  for (const place of ['podcast:guid:show', 'podcast:item:guid:episode', 'podcast:guid:playlist']) {
+    checkMatches(`…never where it was heard: ${place}`, heard, place, false);
+  }
+  checkMatches('a paid feed with no item: the next pair\'s item is not its own', [['i', ID], ['i', 'podcast:guid:show'], ['i', 'podcast:item:guid:episode']], 'podcast:item:guid:episode', false);
+  checkMatches('an item with no feed before it is skipped', [['i', 'podcast:item:guid:lost'], ['i', ID]], 'podcast:item:guid:lost', false);
   // The guard is what makes the empty-id case total: without it, a tag whose
   // own value is empty answers yes to "do you carry the empty id".
   checkMatches('an empty id does not match an empty tag value', [['i', '']], '', false);

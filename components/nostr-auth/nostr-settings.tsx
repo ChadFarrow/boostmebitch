@@ -1,7 +1,9 @@
 'use client';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { removeBookmarkList, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
-import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
+import { quietEnd, subscribeQuietRecords } from '@/lib/nostr/quiet-record-run';
+import { signerKind } from '@/lib/nostr/quiet-signer';
+import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings, subscribeStreamName } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { sparkAvailable } from '@/lib/v4v/spark';
 import { useApp } from '@/lib/store';
@@ -78,7 +80,7 @@ function SwitchRow({ id, glyph, label, on, onChange, text, warn = false, visitOn
   );
 }
 
-const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save' };
+const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save', streamed: 'When I stream sats' };
 
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
@@ -92,6 +94,39 @@ function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTyp
       onChange={setOn}
       text={on ? type.sends : 'Saved on this site only.'}
       visitOnly={visitOnly}
+    />
+  );
+}
+
+/**
+ * The public record of each streamed payment, kind 3369 (alpha only, docs/value-playback.md).
+ * It names what goes out and to whom BEFORE it is on, because a record cannot be taken back.
+ * While something holds the records back, the row says what: `recordOwner` and `signOne`
+ * (lib/nostr/quiet-record-run.ts) mirror these states.
+ */
+function StreamRecordRow({ type, npub, boosts }: { type: NostrSendType & { id: 'streamed' }; npub: string; boosts: 'self' | 'site' | 'off' }) {
+  const [on, setOn, visitOnly] = useNostrSend('streamed', npub);
+  const end = useSyncExternalStore(subscribeQuietRecords, quietEnd, () => null);
+  const name = useSyncExternalStore(subscribeStreamName, () => storage.streamName.get(), () => 'name');
+  const signer = signerKind();
+  const frame = { id: 'send-streamed', data: { 'data-nostr-send': 'streamed' }, glyph: type.glyph, label: SEND_LABELS.streamed };
+  const amber = 'Not with Amber: it would open again and again while you listen.';
+  if (signer === 'amber' && !on) return <MenuRowFrame {...frame} value={amber} />;
+  const held = !on ? null
+    : signer === 'amber' ? amber
+      : boosts !== 'self' ? `Nothing goes out now: “When I boost” is on ${boosts === 'off' ? '“Don’t post”' : '“Anonymous”'}.`
+        : name !== 'name' ? 'Nothing goes out now: the name on streamed payments is not “My name” (Wallet and payments).'
+          : end === 'no' ? 'Stopped: your signer said no. Turn this off and on to try again.'
+            : end === 'silent' ? 'Your signer did not answer. The app asks it again the next time you open the app.' : null;
+  return (
+    <SwitchRow
+      {...frame}
+      on={on}
+      onChange={setOn}
+      text={held ?? `${type.sends}${signer === 'local' ? '' : ' If your signer asks each time, allow kind 3369 for always there.'}`}
+      warn={!!held}
+      visitOnly={visitOnly}
+      note={DEVICE_ONLY ? 'This device only' : undefined}
     />
   );
 }
@@ -505,6 +540,7 @@ function MoreAboutThis() {
         <p className={p}>
           My place is what you listen to, and where you are in it. Your other devices need the
           switch on too. An episode that you add to your queue in another app comes in too.
+          While “When I stream sats” is on, a public record goes out by itself after each payment.
         </p>
       )}
       <p className={p}>
@@ -548,7 +584,9 @@ function PublicPosts({ identity }: { identity: NostrIdentity }) {
       <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
       {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
           build can send (lib/nostr-send.ts), so none on a site without them. */}
-      {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={npub} />)}
+      {sendTypes.map((x) => (x.id === 'streamed'
+        ? <StreamRecordRow key={x.id} type={x} npub={npub} boosts={choice} />
+        : <NostrSendRow key={x.id} type={x} npub={npub} />))}
     </Section>
   );
 }

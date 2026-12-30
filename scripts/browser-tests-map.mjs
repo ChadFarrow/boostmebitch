@@ -72,6 +72,8 @@ export const TESTS = {
   favoldcopy: { profile: 'alpha' },
   // The button "None" is on alpha only.
   streamname: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '17,18,19' } }] },
+  // The switch is on alpha only.
+  streamrecord: { profile: 'alpha', parts: { by: 'ONLY', found: /^ {2}async (\w+)\(t\) \{/gm, lists: ['songs,relays', 'fails,hidden,closed', 'off,refused,row'] } },
   // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
   nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3,6' } }] },
 
