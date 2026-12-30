@@ -140,8 +140,9 @@ const sections = {
     await open({ [KEYS.who]: 'site' }, false);
     if (!TWO) t.equal('...the text for boosts Anonymous, nothing else chosen', await says(), `Not picked yet. Boosts go out as Anonymous, nothing else is posted. A choice here also sets ${NONE_YET}.`);
     await open({});
-    // Another tab: an iframe of this site writes, and only the other documents hear `storage`.
-    await js(`new Promise((ok) => { const f = document.createElement('iframe'); f.src = '/llms.txt'; f.onload = () => { f.contentWindow.localStorage.setItem('${KEYS.playlists}', '1'); f.contentWindow.localStorage.setItem('bmb:share_nostr', '0'); setTimeout(ok, 300); }; document.body.append(f); })`);
+    // Another tab: an empty frame of this origin writes, and only the other documents hear `storage`.
+    await js(`(() => { const f = document.body.appendChild(document.createElement('iframe')); f.contentWindow.localStorage.setItem('${KEYS.playlists}', '1'); f.contentWindow.localStorage.setItem('bmb:share_nostr', '0'); return 1; })()`);
+    await wait(400);
     t.equal('a change in another tab shows at once', await now(), ['', ...kinds('None', 'None', 'My feed')]);
   },
 
@@ -225,7 +226,7 @@ async function pictures() {
     for (const [name, extra, table] of states) {
       if (size === 'small' && !/^(not-picked|my-feed-open|mix-open)$/.test(name)) continue;
       await open({ ...look, ...extra }, table);
-      await js(`(() => { scrollBy(0, ${POSTS}.closest('section').getBoundingClientRect().top - 70); return 1; })()`); await wait(300);
+      await js(`(() => { scrollBy(0, ${POSTS}.closest('section').getBoundingClientRect().top - 135); return 1; })()`); await wait(300);
       await save(name);
     }
     if (size === 'small') continue;

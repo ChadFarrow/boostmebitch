@@ -8,7 +8,7 @@ import { storage } from '@/lib/storage';
 import { StreamedSatsNote } from '../boost-modal/share-nostr-picker';
 import { RowChevron } from '../menu-row';
 import { Segmented } from '../settings/parts';
-import { DeviceOnly } from './site-settings';
+import { DEVICE_ONLY } from './site-settings';
 import { useStreamRecords } from './stream-record-choice';
 
 const NAMES: Record<PostAs, string> = { self: 'My feed', site: 'Anonymous', none: 'None' };
@@ -141,7 +141,9 @@ function Row({ id, row, onPick, children }: { id: string; row: NostrPostRow; onP
         <div className="py-2.5 pr-1.5 min-w-0">
           <span id={id} className="block text-sm leading-snug">{label}</span>
           <span id={`${id}-what`} className="block text-xs leading-snug text-muted mt-0.5">
-            {what}{row.kind === 'streamed' && <DeviceOnlyLine />}
+            {what}
+            {/* Boosts and playlists go to the person's other devices with "My settings", this one does not. */}
+            {row.kind === 'streamed' && DEVICE_ONLY && <span className="block" data-device-only>{DEVICE_ONLY}</span>}
           </span>
         </div>
         {POST_AS.map((as) => (row.can.includes(as) ? (
@@ -159,7 +161,7 @@ function Row({ id, row, onPick, children }: { id: string; row: NostrPostRow; onP
               onKeyDown={(e) => { if (e.key === ' ' && row.as === as) onPick(as); }}
               className="peer sr-only"
             />
-            <span aria-hidden className="w-[26px] h-[26px] border border-bone/40 flex items-center justify-center text-[13px] leading-none peer-checked:border-nostr peer-checked:text-nostr peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-bolt">
+            <span aria-hidden className="w-[26px] h-[26px] border border-bone/55 flex items-center justify-center text-[13px] leading-none peer-checked:border-nostr peer-checked:text-nostr peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-bolt">
               {row.as === as && '◆'}
             </span>
           </label>
@@ -178,9 +180,4 @@ function Row({ id, row, onPick, children }: { id: string; row: NostrPostRow; onP
       )}
     </div>
   );
-}
-
-/** Boosts and playlists go to the person's other devices with "My settings", this one does not. */
-function DeviceOnlyLine() {
-  return <span className="block"><DeviceOnly /></span>;
 }
