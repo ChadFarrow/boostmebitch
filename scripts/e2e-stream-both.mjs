@@ -226,7 +226,9 @@ async function settled(from) {
   await skip(3000);
   await wait(300);
 }
-const goTo = (sec) => js(`(${AU}.currentTime = ${sec}, 1)`);
+/** The listener's own drag. A jump back that no control asked for is put back by the player (`lastGoodPos`). */
+const goTo = (sec) => js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${sec}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
 const stored = () => js(`Object.fromEntries(Object.keys(localStorage).filter((k) => /^bmb:stream_(on|mode|rate|amount)/.test(k)).sort().map((k) => [k.slice(4), localStorage.getItem(k)]))`);
 /** Unsent sats, by who gets them. */
 const waiting = () => js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).map((k) => JSON.parse(localStorage.getItem(k)).buckets)`)
