@@ -70,6 +70,8 @@ version was switched off that day.
   only. It leaves the disk BEFORE the signer sees it, so a page that dies cannot ask twice.
 - One "no" drops all that wait and asks nothing more in this session. Silence asks nothing more
   either, but keeps what waits for the next open. The switch off and on again clears both.
+- The switch off, "Don't post", "Anonymous" or "None" drops what waits for that account: a record goes
+  out only under a choice that still holds.
 - `created_at` is the moment the payment settled, also when it is signed a day later.
 
 **A relay that says no is no failed payment.** Its answer (`relayRefused`) keeps it out for the
