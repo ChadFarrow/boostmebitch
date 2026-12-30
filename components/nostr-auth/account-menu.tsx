@@ -9,6 +9,7 @@ import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
+import { rereadClipBookmarks, useClipBookmarks } from '@/lib/clip-bookmarks';
 import { getErrorMessage } from '@/lib/util';
 import { rememberListPlace } from '@/lib/list-place';
 import { putStep } from '@/lib/page-step';
@@ -16,7 +17,9 @@ import { SETTINGS_PATH, originOf } from '@/lib/settings-groups';
 import { StreamMenuRow } from '../streaming-settings';
 import { ThemeRow } from '../theme-toggle';
 import { MenuRowFrame, RowChevron } from '../menu-row';
-import { BugIcon, PlaylistIcon, SavedIcon, ScissorsIcon, SignOutIcon } from '../icons';
+import { BookmarkIcon, BugIcon, PlaylistIcon, SavedIcon, ScissorsIcon, SignOutIcon } from '../icons';
+import { landOnBookmarks } from '../clips/bookmark-tap';
+import { CLIP_BOOKMARKS_ID } from '../clips/clip-bookmarks';
 import { useFavoritesTotal } from '../favorites-settings';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
@@ -184,6 +187,8 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
 function closePlayerAt(section?: string) {
   useApp.getState().setPlayerExpanded(false);
   if (!section) return;
+  // Its own way there: the list moves while New clips loads above it, and its heading takes the focus.
+  if (section === CLIP_BOOKMARKS_ID) { landOnBookmarks(); return; }
   let tries = 60;
   const land = () => {
     if (document.body.style.position === 'fixed' && tries-- > 0) { requestAnimationFrame(land); return; }
@@ -345,11 +350,11 @@ export function AccountMenu({
       putStep(to, originOf(pathname, window.location.search));
       rememberListPlace();
     }
+    const [path, section] = to.split('#');
     if (overlay) {
-      const [path, section] = to.split('#');
       if (pathname === path) closePlayerAt(section);
       else collapseOnArrival.current = to;
-    }
+    } else if (section === CLIP_BOOKMARKS_ID) landOnBookmarks();
     router.push(to);
   }
 
@@ -515,6 +520,8 @@ export function AccountMenu({
             {COMMUNITY_PLAYLISTS_ON && <MenuRowFrame role="menuitem" id="my-playlists" glyph={<PlaylistIcon className="w-4 h-4" />} label="My playlists" onClick={() => goTo('/playlists#my-playlists')} trailing={<RowChevron />} />}
             {/* Alpha only (NEXT_PUBLIC_CLIPS): the listener's own clips, link-only ones too. */}
             {CLIPS_ON && <MenuRowFrame role="menuitem" id="my-clips" glyph={<ScissorsIcon />} label="My clips" onClick={() => goTo('/podcasts/clips')} trailing={<RowChevron />} />}
+            {/* The places to clip later, the top of the same page (Chad, 2026-12-29: "Can we add bookmarks here?"). */}
+            {CLIPS_ON && <BookmarksRow onClick={() => goTo(`/podcasts/clips#${CLIP_BOOKMARKS_ID}`)} />}
             {/* Never beside the theme: a slip there would start payments. */}
             <StreamMenuRow />
             <DownloadsRow onClick={() => goTo('/downloads')} />
@@ -562,6 +569,14 @@ function CountChevron({ n }: { n: number }) {
       <RowChevron />
     </>
   );
+}
+
+/** The bookmarks for a clip. The count is that of the list it opens: the synced list, or the
+ *  device's (`owner` in lib/clip-bookmarks.ts), read again because another tab may have added one. */
+function BookmarksRow({ onClick }: { onClick: () => void }) {
+  const n = useClipBookmarks().length;
+  useEffect(() => { rereadClipBookmarks(); }, []);
+  return <MenuRowFrame role="menuitem" id="my-bookmarks" glyph={<BookmarkIcon />} label="My bookmarks" onClick={onClick} trailing={<CountChevron n={n} />} />;
 }
 
 /** What is saved on this device: the dock does not lead there (2026-12-29). The count is what the

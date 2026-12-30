@@ -15,6 +15,8 @@
 //   2. It is the header's menu: all favorites, downloads, settings, report a bug, sign out
 //      — and no theme link, which was asked off this screen before.
 //   3. "Downloads" closes the player and opens /downloads.
+//   3b, 3c. PLAYLISTS=1, a build with community playlists and clips: "My playlists" and "My
+//      bookmarks" close the player and show their part of the page, also when that page is open.
 //   4. "sign out" from this menu signs out: `bmb:npub` is gone and the bar
 //      offers SIGN IN. Its own copy of the function (`useSignOut`), so it does
 //      not depend on a <NostrAuth> being mounted on the route.
@@ -29,6 +31,7 @@
 // does it; the album and its audio are answered here. NOTHING reaches a public
 // relay or Podcast Index.
 
+import { writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
@@ -256,6 +259,25 @@ if (process.env.PLAYLISTS) { // a build with community playlists
   const GAP = `Math.round(document.querySelector('#my-playlists h2').getBoundingClientRect().top - document.querySelector('nav[aria-label="Music"]').getBoundingClientRect().bottom)`;
   await wait(1200); // past the slide, and the scroll that the player's lock puts back
   t.ok('...with "My music playlists" just under the pinned switch', await js(`Math.abs(${GAP} - 16) <= 2`), String(await js(GAP)));
+
+  // That build has clips too.
+  console.log('\n3c. "My bookmarks" closes the player and lands on the heading of the list');
+  const HEAD = `document.querySelector('#clip-bookmarks h3')`;
+  const LANDED = `location.pathname === '/podcasts/clips' && !${PLAYER_UP} && document.activeElement === ${HEAD} && (() => { const y = ${HEAD}.getBoundingClientRect().top; return y >= document.querySelector('nav[aria-label="Podcasts"]').getBoundingClientRect().bottom && y < innerHeight / 2; })()`;
+  const where = () => js(`JSON.stringify([location.pathname + location.hash, ${PLAYER_UP}, Math.round(${HEAD}?.getBoundingClientRect().top), document.activeElement?.outerHTML.slice(0, 90)])`);
+  await signedInPlayerOpen(() => js(`(() => { document.body.style.minHeight = '3000px'; window.scrollTo(0, 60); return 1; })()`));
+  for (const from of ['from another page', 'with the clips page open under the player']) {
+    await js(`${TRIGGER}.click()`);
+    await until(`!!${MENU}`, 5000);
+    t.ok(`${from}: the row is right under "My clips"`, await js(`${MENU}.querySelector('[data-menu-row="my-clips"]').nextElementSibling?.dataset.menuRow === 'my-bookmarks'`));
+    if (process.env.SHOTS) { await wait(400); writeFileSync(`${process.env.SHOTS}/bookmarks-over-player.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
+    await js(`${MENU}.querySelector('[data-menu-row="my-bookmarks"]').click()`);
+    t.ok('...the player is closed, and the focus is on "Bookmarks", in sight', await until(LANDED, 20000), await where());
+    await wait(1200); // past the slide, and the scroll that the player's lock puts back
+    t.ok('...and it stays there, with the empty list under it', await js(`${LANDED} && !!document.querySelector('[data-clip-bookmarks-empty]')`), await where());
+    await js(`window.scrollTo(0, 0), document.querySelector('[aria-label^="Open fullscreen player"]')?.click()`);
+    await until(PLAYER_UP, 10000); await until(`!!${TRIGGER}`, 10000); await wait(800);
+  }
 }
 
 // ---------------------------------------------------------------------------

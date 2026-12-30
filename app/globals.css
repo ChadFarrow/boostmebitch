@@ -265,13 +265,18 @@ body::before {
            active:translate-y-px;
   }
   /* THE ACCOUNT MENU on a low screen (375 x 667, with the mini-player over the dock): its rows
-     are 44px, Settings names no groups, and the stamp and the name share one line, so all of it
-     shows without a scroll. */
+     are 44px, Settings names no groups, the stamp and the name share one line, and the space round
+     the rows is small, so all of it shows without a scroll. `.card >`: a plain `.menu-head` loses
+     to the `pb-3` on the element. */
   @media (max-height: 700px) {
-    .menu-head { @apply flex items-center gap-2; }
+    .card > .menu-head { @apply flex items-center gap-2 pb-1.5 mb-0; }
     .menu-head [data-menu-stamp] { @apply mb-0 shrink-0 tracking-wider; }
     .menu-rows [data-menu-row] { min-height: 2.75rem; padding-top: 0.25rem; padding-bottom: 0.25rem; }
     .menu-rows [data-menu-row="settings"] [data-row-value] { display: none; }
+    .menu-rows [data-row-label] { line-height: 1.125rem; }
+    .menu-rows [data-row-value] { line-height: 0.875rem; }
+    .menu-rows > .grid { margin-top: 0.375rem; }
+    .card:has(> .menu-rows) { padding-top: 0.5rem; padding-bottom: 0.5rem; }
   }
   /* THE SETTINGS PAGE (`<SettingsPage>`): shared controls, at page size. The parts it holds
      also stand in a window or a menu, where small print is 11px and a button 27 to 38px. On a
