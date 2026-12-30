@@ -9,12 +9,14 @@
 // `check:echo` pins which note stays; this looks at what a person sees.
 //
 // What it pins, on a phone (signed in) and on a desktop (signed out), side by side:
-//   1. Home, two show pages, an episode page of each and two listeners' pages: each hidden note is not
+//   1. Home, two show pages, three episode pages and three listeners' pages: each hidden note is not
 //      there, and each card that stays is there once.
 //   2. A boost that only the bot announced keeps its card, also beside a stranger's copy, with "⚡ boost" and no "comment".
 //   3. The host's answer under a hidden card stands under the card that stays. On the phone
 //      an answer to it names the thread it is really in (NIP-10), read with scripts/nip10.mjs.
 //   4. The listener is muted: the show bot's card is back.
+//   5. A boost from Hopp, whose sats stand in the text only: one card, with the sats and no "comment",
+//      and its sats are in the sum of the listener's page. A copy by a stranger hides nothing.
 //
 // NOTHING LEAVES THE MACHINE. Every /api answer is written here, every relay socket of the
 // page goes to a relay in this process, Chrome resolves no host but this one, and the
@@ -45,9 +47,14 @@ const COPY = finalizeEvent({ kind: 1, created_at: BERLY.created_at, content: `${
   tags: [...BERLY.tags.filter((x) => 'ik'.includes(x[0])), ['client', 'youarethealgo.com'], ['amount', '3333000']] }, generateSecretKey());
 relay.events.set(COPY.id, COPY);
 
+// A stranger copies the listener's note of a boost from Hopp too. It gets a card of its own and takes nobody's.
+const HOPP = REAL.find((e) => e.id.startsWith('cad387e4'));
+const HOPP_COPY = finalizeEvent({ kind: 1, created_at: HOPP.created_at + 1, content: HOPP.content, tags: HOPP.tags }, generateSecretKey());
+relay.events.set(HOPP_COPY.id, HOPP_COPY);
+
 const YATA = 'cb8c973f-ed99-4658-b0d8-51524529a31d';
 const byId = (id) => REAL.find((e) => e.id.startsWith(id));
-const top = [...REAL, COPY].filter((e) => e.kind === 1 && !e.tags.some((x) => x[0] === 'e'));
+const top = [...REAL, COPY, HOPP_COPY].filter((e) => e.kind === 1 && !e.tags.some((x) => x[0] === 'e'));
 const hiddenIds = new Set(Object.values(GROUPS).flat().map((id) => byId(id).id));
 const has = (e, value) => e.tags.some((x) => x[0] === 'i' && x[1] === value);
 const EPISODE = '226550b9-6457-4a4e-9ec8-e3de21460beb'; // #6, boosted twice by one listener
@@ -57,6 +64,7 @@ const REEDS = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
 const REEDS_EPISODE = 'fa6bff58-a21d-46d2-b8a2-1e949901eab0';
 const TWO = byId('6d4acb31'); // Boostr_Bot's note, which stands for another bot's
 const REEDS_LISTENER = byId('fec1ae10').pubkey;
+const HOPP_EPISODE = '7602d465-59a2-4107-b521-4ced54281ff7';
 const PAGES = [
   ['home', '/', top.filter((e) => e.tags.some((x) => x[0] === 'i'))],
   ['show', `/?podcast=${YATA}`, top.filter((e) => has(e, `podcast:guid:${YATA}`))],
@@ -65,6 +73,8 @@ const PAGES = [
   ['show2', `/?podcast=${REEDS}`, top.filter((e) => has(e, `podcast:guid:${REEDS}`))],
   ['episode2', `/?podcast=${REEDS}&episode=${REEDS_EPISODE}`, top.filter((e) => has(e, `podcast:item:guid:${REEDS_EPISODE}`))],
   ['listener2', `/npub/${nip19.npubEncode(REEDS_LISTENER)}`, top.filter((e) => e.pubkey === REEDS_LISTENER)],
+  ['episode3', `/?podcast=${REEDS}&episode=${HOPP_EPISODE}`, top.filter((e) => has(e, `podcast:item:guid:${HOPP_EPISODE}`))],
+  ['listener3', `/npub/${nip19.npubEncode(HOPP.pubkey)}`, top.filter((e) => e.pubkey === HOPP.pubkey)],
 ];
 const OWN = byId('4ea59135'); // the card that stays
 const BOT = byId('89aed7d9'); // the show bot's, hidden
@@ -79,13 +89,16 @@ const SHOW = { id: 900833, podcastGuid: YATA, title: 'YATA - You Are The Algorit
 const SHOW2 = { ...SHOW, id: 900834, podcastGuid: REEDS, title: 'Chad and Reeds Podcast', url: 'https://feeds.e2e.invalid/reeds.xml' };
 const episode = (show, id, guid, title) => ({ id, guid, podcastGuid: show.podcastGuid, feedId: show.id, title, description: 'e2e', image: IMG,
   enclosureUrl: 'https://img.e2e.invalid/a.mp3', enclosureType: 'audio/mpeg', duration: 600, datePublished: now - 86400 });
-const FEEDS = [[SHOW, episode(SHOW, 8980, EPISODE, '#6 Proof of Humanness')], [SHOW2, episode(SHOW2, 8981, REEDS_EPISODE, '016. vibing it into the site')]];
+const FEEDS = [[SHOW, episode(SHOW, 8980, EPISODE, '#6 Proof of Humanness')], [SHOW2, episode(SHOW2, 8981, REEDS_EPISODE, '016. vibing it into the site'), episode(SHOW2, 8982, HOPP_EPISODE, '019. Step Zero')]];
 const api = (u) => {
   const q = (name) => u.searchParams.get(name);
   const ours = FEEDS.find(([show]) => [q('guid'), q('podcastguid'), q('url')].some((v) => v === show.podcastGuid || v === show.url) || q('id') === String(show.id));
   if (u.pathname === '/api/by-guid') return ours ? { podcast: ours[0] } : null;
-  if (u.pathname === '/api/feed') return ours ? { podcast: ours[0], episodes: [ours[1]] } : null;
-  if (u.pathname === '/api/episode-by-guid') return ours?.[1].guid === q('episodeguid') ? { episode: ours[1] } : null;
+  if (u.pathname === '/api/feed') return ours ? { podcast: ours[0], episodes: ours.slice(1) } : null;
+  if (u.pathname === '/api/episode-by-guid') {
+    const episode = ours?.slice(1).find((x) => x.guid === q('episodeguid'));
+    return episode ? { episode } : null;
+  }
   if (u.pathname === '/api/value-splits') return { splits: [] };
   if (u.pathname === '/api/live-shows') return { items: [], unverifiedFeeds: 0, truncated: false };
   return null;
@@ -175,6 +188,11 @@ async function run(size, signedIn) {
     if (stay.includes(byId(BOT_ONLY).id)) {
       t.equal(`${name}: a boost only the bot announced keeps its card and the amount of its own tag`, await stamps(byId(BOT_ONLY).id), ['⚡ 3,333 sats']);
     }
+    if (stay.includes(HOPP.id)) t.equal(`${name}: a boost from Hopp has the sats of its text, and it is no comment`, await stamps(HOPP.id), ['⚡ 100 sats']);
+    if (name === 'listener3') {
+      const sum = notes.reduce((n, e) => n + Number(e.tags.find((x) => x[0] === 'amount')?.[1] ?? 0) / 1000, 100);
+      t.ok(`listener3: the sum of the page has them too (${sum.toLocaleString()} sats)`, await js(`document.body.innerText.toLowerCase().includes(${JSON.stringify(`${notes.length} here, ${sum.toLocaleString()} sats`)})`));
+    }
     if (name === 'show2') {
       // The banner of a visitor's note holds any picture and any text, and no bot confirms it.
       const banners = (id) => js(`${card(id)}.querySelectorAll('img[src*="/api/og/boost.png"]').length`);
@@ -187,7 +205,7 @@ async function run(size, signedIn) {
         const box = ${card(ANSWER.id)}?.parentElement.parentElement.closest('div[class*="border-l-2"]');
         return box?.parentElement.querySelector(':scope > article[data-note-id]')?.dataset.noteId ?? null; })()`), OWN.id);
     }
-    await shoot(name, [OWN, TWO].find((e) => stay.includes(e.id))?.id ?? stay[0]);
+    await shoot(name, (name.endsWith('3') ? [HOPP] : [OWN, TWO]).find((e) => stay.includes(e.id))?.id ?? stay[0]);
   }
 
   if (signedIn) {

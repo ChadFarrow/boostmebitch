@@ -1,4 +1,5 @@
 'use client';
+import { MenuRowFrame, RowChevron } from '@/components/menu-row';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import type { FavoritesPrivacy } from '@/lib/nostr/favorites-list';
@@ -575,8 +576,8 @@ function hostOf(url: string): string {
 
 /**
  * The import for a library that already HAS shows: one quiet line, and a small
- * box when it is pressed. Since PR 4 it sits in the "Your favorites" window
- * (components/favorites-settings.tsx), under that window's "OPML" heading, so
+ * box when it is pressed. It is on Settings › Favorites
+ * (components/favorites-settings.tsx), under the heading "From another app", so
  * it draws no rule or margin of its own; the paragraphs below were written
  * when it sat under the list on /favorites, and the scrolling still holds.
  *
@@ -614,16 +615,16 @@ export function OpmlLibraryImport({ importer }: { importer: OpmlImporter }) {
 
   return (
     <div data-opml-library="">
-      <button
-        type="button"
+      <MenuRowFrame
+        id="opml"
+        glyph="⇅"
+        label="Import shows from another app"
+        value="An OPML file or link"
         onClick={() => setOpen((o) => !o)}
-        aria-expanded={shown}
-        aria-controls={boxId}
-        className="btn-inline min-h-6 py-1 text-left text-xs text-muted hover:text-bone"
-      >
-        Use another podcast app too? Import your shows from OPML{' '}
-        <span aria-hidden="true">{shown ? '▾' : '▸'}</span>
-      </button>
+        expanded={shown}
+        controls={boxId}
+        trailing={<RowChevron open={shown} />}
+      />
       {shown && (
         <div id={boxId} className="mt-2 flex flex-col gap-3">
           <div ref={box} className="border border-line p-3 flex flex-col gap-3" style={clearOfDock}>

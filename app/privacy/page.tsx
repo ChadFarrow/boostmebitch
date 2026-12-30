@@ -138,10 +138,10 @@ export default function PrivacyPage() {
           that only you can read them, your app settings and your wallet backups.
         </p>
         <p>
-          Nostr settings, in the account menu, lists all of it. You can turn the mute list and the
-          app settings off there: the app then neither reads nor sends them on that device, and
-          what is on Nostr already stays. For the app settings, REMOVE FROM NOSTR on that screen
-          replaces the copy with an empty one.
+          Settings, Nostr lists all of it. You can turn My mutes and My settings off there: the app
+          then neither reads nor sends them on that device, and what is on Nostr already stays.
+          For My settings, REMOVE FROM NOSTR under “Copies on Nostr” replaces the copy with an
+          empty one.
         </p>
         <p>
           The Spark wallet backup has a switch there too. Off: this device sends no backup. A

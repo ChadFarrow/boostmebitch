@@ -46,7 +46,6 @@ import { SiteSettings } from '@/components/nostr-auth/site-settings';
 import { WalletModalHost } from '@/components/wallet-modal-host';
 import { BlockHost, BlockedFooterLink } from '@/components/block-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
-import { FavoritesSettingsHost } from '@/components/favorites-settings';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { BRAND, siteTitle } from '@/lib/brand';
 import { SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
@@ -183,7 +182,7 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
   // ONE value, deliberately — do NOT split this into `prefers-color-scheme`
   // media variants. This app's theme is a manual `bmb:theme` localStorage
-  // toggle, read by the FOUC-blocker below and written by <ThemeToggle>; it is
+  // toggle, read by the FOUC-blocker below and written by `useThemeMode`; it is
   // not derived from the OS preference. A media-keyed theme-color would
   // therefore be wrong for every user whose OS and app themes disagree — light
   // OS with the app left dark is the common case — and it would be wrong in the
@@ -417,10 +416,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             happened to re-toggle the same item back on `/`.
             It portals to document.body, so it contributes no layout here. */}
         <FavoritesPrivacyPrompt />
-        {/* The "Your favorites" window: the account menu and /favorites open
-            it through `favSettings`. Here, beside the first-favorite prompt,
-            so nothing that publishes kind:10333 is a child of a menu or page. */}
-        <FavoritesSettingsHost />
         {/* The MUTE question and the signed-out "Muted accounts" window. Here,
             not in the card that asked: a block unmounts that card, on any route. */}
         <BlockHost />

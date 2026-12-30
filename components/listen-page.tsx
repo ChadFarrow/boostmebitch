@@ -95,7 +95,7 @@ function EmptyQueue({ sync }: { sync: QueueSyncState }) {
         keeps its own show — so you can mix them.
       </p>
       <p className="text-muted text-xs mt-3">
-        {sync === 'on' ? 'The queue is the same on each device where “Sync my queue” is on. It is not part of your favorites.'
+        {sync === 'on' ? 'The queue is the same on each device where “My queue” is on, in Settings, Nostr. It is not part of your favorites.'
           : sync === 'off' ? 'The queue lives on this device only, and it is not part of your favorites.'
             : 'SYNC QUEUE gets what your other devices queued. The queue is not part of your favorites.'}
       </p>
