@@ -2225,52 +2225,29 @@ short. Measure under CDP device emulation; `--window-size` lays out at desktop
 width and crops.
 
 
-## Value playback receipts (kind:3369)
+## The quiet record of a streamed payment (kind:3369)
 
-Spec and reasoning: [`docs/value-playback.md`](value-playback.md) and
-[`docs/streaming.md`](streaming.md). What belongs here is the tag contract, so
-it sits beside the boost note's.
+Design: [`docs/value-playback.md`](value-playback.md). The form is PC20-Nostr's
+`nip-value-playback-events.md`, which other apps read, so a change is a PR there first. What belongs
+here is how it sits beside the boost note.
 
-`buildValuePlaybackReceipt()` in `lib/nostr/value-playback.ts` builds a kind:3369
-with the **same NIP-73 `i`/`k` pair SHAPE, in the same order and the same
-pairing**, that `buildBoostNoteTemplate` emits — that is the point of it. Drift
-the tag shape and nothing can read the two under one filter.
+`quietRecord()` (`lib/nostr/quiet-record.ts`) has the boost note's layout: one NIP-73 identifier in
+each `i` tag, this site's page at position 2, one `k` for each kind, an `r` tag, and the note's
+sentence as `alt` (`streamSentence`, which shares its end with `boostSentence`). So one `#i` filter
+finds notes and records together. Three differences, each on purpose:
 
-**The shape matching does not mean the VALUES match.** `buildBoostNoteTemplate`
-always tags the SHOW and the EPISODE first, while `paymentIds` for a track
-bucket returns the track's own album feed guid and item guid. A manual boost of
-a song whose track leg SETTLED now carries the track's pair too, after the
-show's and the episode's (`PublishArgs.track`, below), so it meets that
-streaming receipt under an `#i` query on the track. A boost whose track leg
-failed does not, and neither does a note built before this — so an `#i` query
-on a track still misses some boosts of it. Do not "fix" that by making the
-receipt tag the show: the receipt names who was actually paid, which is the
-artist, and that is the more useful of the two. Widen the query instead — the
-album-page track union below is the pattern.
+- **The FIRST pair is what was PAID, and what follows is where it was heard.** A note names the show
+  and the episode first and a song's pair after them. A reader that sums must take the first pair of
+  a record only.
+- **No `p` tag, ever** (Chad, 2026-12-30: *"I don't want these pinging the artist"*). Also no `t`, no
+  `q`, no picture and no message: readers find boost notes by those.
+- **`amount` is what settled**, and `alt` says it in whole sats, rounded down. A note says what the
+  person chose. `action`, `start`, `end`, `position`, `session`, `app` and `name` have no
+  counterpart in a note.
 
-Then `amount` (millisats that SETTLED), `action` (`auto`), `start`/`end` (the
-wall-clock interval), `position` (playback seconds), `session`, `app`, and a
-NIP-31 `alt`. `content` is the empty string: the field exists in the spec for a
-boostagram message and an unattended payment has none.
-
-Two tags the spec allows and this app deliberately omits:
-
-- **No `name`.** The event's author pubkey IS the sender, so a display name is a
-  second answer to a question the signature has already settled — and a
-  user-editable one, which is the shape that drifts.
-- **No `p`.** Streaming pays value-block recipients by node pubkey or lnaddress;
-  this app learns no Nostr identity for them, and inventing one from a feed's
-  `<podcast:txt purpose="nostr">` would `p`-tag the show's artist for a payment
-  that may have gone to a different track's.
-
-`alt` is not optional dressing. No client renders this kind — that is the design
-— so without it a general-purpose client shows an empty box.
-
-**No `assertPublished`.** That guard exists for callers that record durable
-state on the strength of a publish, because recording success is exactly what
-stops the next attempt retrying. Nothing is recorded here, so an event that
-reached no relay costs one missing receipt and nothing else. The accepted-relay
-count is logged instead, so "why are there no receipts?" stays answerable.
+**No `assertPublished`.** A record that no relay took waits on the device with its signature, and
+the same event is sent later (`sent`, `lib/nostr/quiet-record-run.ts`). The count of relays that took
+it is logged, so "why are there no records?" stays answerable.
 
 ## Episode likes (NIP-25 kind:17)
 
@@ -2608,7 +2585,9 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
 | ✓ Create account (Google) with "Post a starter Nostr profile" ticked, its default | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the box, and both answers under it | a console line |
 | ✓ The same, not ticked | nothing, then or at a later load: it also turns "Spark wallet backup" off for that account | — | the same | — |
-| Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Nostr settings" | the receipt is dropped |
+| ✓ **ALPHA ONLY.** A streamed payment that settled, with "When I stream sats" on Anonymous (None until the person chooses) | nothing: the SITE's key signs a record, kind 3369, public, with no name and no key of the person (`/api/nostr/stream-record-sign`) | no | the choice, whose text says what is public before the press | it waits, or it is dropped when the site refuses it |
+| ✓ **ALPHA ONLY.** The same, on My feed | a record of that payment, kind 3369, public ([`value-playback.md`](value-playback.md)) | once per payment. The key that this app keeps: at once. An extension: with the app on the screen, until it once answers by itself. A remote signer: only with the app on the screen. Amber: never | the same choice | all that wait are dropped, and nothing more is asked in this session; the row says so |
+| The running totals (parked, offered on no deploy) | kind 33369, public | yes | their own switch | nothing sent |
 | LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
 

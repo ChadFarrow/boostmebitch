@@ -19,6 +19,9 @@
 // A NEW TYPE IS ONE LINE in `NOSTR_SEND_TYPES`, then one `maySendToNostr(type, npub)` (or
 // `useNostrSend`) before its publish. Nothing else reads the storage key.
 //
+// THE PUBLIC RECORD OF A STREAMED PAYMENT IS NOT HERE (kind 3369, alpha only): it is a choice of
+// three, `storage.streamRecordAs` and `<StreamRecordChoice>` (docs/value-playback.md).
+//
 // A YES IS FOR WHAT THE WORDS SAID. When a type begins to send something that more people see,
 // it gets a NEW id, so that nobody's old yes covers it.
 //

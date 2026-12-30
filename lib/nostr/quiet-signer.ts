@@ -4,7 +4,8 @@
 // ONLY: the now-playing note (now-playing.ts), the synced queue (queue-list.ts), the clip
 // bookmarks (bookmark-list.ts) and the settings of a site (site-settings-note.ts). The first
 // three have a switch of their own, off until the person turns it on; the fourth has "App settings". A yes for one is no yes for another.
-// docs/claude-reference/signer-rules.md: nothing else uses this file.
+// docs/claude-reference/signer-rules.md: nothing else ASKS with this file. The record of a streamed payment
+// (quiet-record-run.ts) has other rules, `maySignNow`, and takes only `signerKind` and `signerIsThere`.
 //
 //   - `testQuietSigner` when a switch comes on: only a signer that answers by itself.
 //   - `askQuietly` for each request: once, for a short time, with no approval banner.
