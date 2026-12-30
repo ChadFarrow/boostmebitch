@@ -16,7 +16,8 @@
 // WHAT THIS DRIVES. The real app with one `window.nostr` in the page, whose key
 // answers the test sets (`window.__ext.queue`), a relay on this machine, and
 // Chrome started so that no other host resolves.
-//   1. The extension reports another account and refuses it: signed out.
+//   1. The extension reports another account and refuses it: signed out, and the app
+//      says so, with the name of the account and one line in the bug report's log.
 //   2. The extension reports another account and gives it: the app switches.
 //   3. The extension reports another account and holds its second answer. The
 //      store's account then becomes B in the same microtask run as the refusal,
@@ -135,6 +136,11 @@ const focus = () => js(`window.dispatchEvent(new Event('focus')), 1`);
   t.ok('the check asked the extension twice', await until(`window.__ext.asked >= 2 && window.__ext.queue.length === 0`, 5000));
   t.ok('signed out', await until(`!localStorage.getItem('bmb:npub')`, 5000));
   t.equal('...and the store holds nobody', await storePubkey(), null);
+  const said = await js(`document.querySelector('[data-signed-out-notice]')?.innerText ?? ''`);
+  t.ok('the app says whose account it was, why, and what to do',
+    said.includes(nip19.npubEncode(A.pk).slice(0, 6)) && /browser extension uses another account/.test(said) && /Sign in again/.test(said), said);
+  const log = await js(`localStorage.getItem('bmb:plog:device') ?? ''`);
+  t.equal('one line in the log says which way', (log.match(/signer\.end [^"]*/g) ?? []).join(' | '), 'signer.end via=ext way=otherkey');
 }
 
 {

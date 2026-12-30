@@ -75,7 +75,7 @@ export async function reencodeArt(file: File): Promise<Blob> {
   }
 }
 
-function base64Utf8(s: string): string {
+export function base64Utf8(s: string): string {
   const bytes = new TextEncoder().encode(s);
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
@@ -112,7 +112,7 @@ export interface ArtUploadResult {
 }
 
 /** BUD-01 `HEAD /<sha256>`: does this server already serve the blob? */
-async function serves(server: string, hash: string): Promise<boolean> {
+export async function serves(server: string, hash: string): Promise<boolean> {
   try {
     const r = await fetch(`${server}/${hash}`, { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
     return r.ok;
