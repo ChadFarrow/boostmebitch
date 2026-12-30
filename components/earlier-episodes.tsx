@@ -86,8 +86,12 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
     () => (words ? rows.filter((r) => filterFinds(words, r.title, followed.get(r.feedId)?.title)) : rows),
     [rows, words, followed],
   );
-  const { visible, remaining, more, shown } = useRevealed(found, words || undefined, shownBefore.get(npub ?? ':guest'));
-  useEffect(() => { if (!words) shownBefore.set(npub ?? ':guest', shown); }, [npub, shown, words]);
+  // Two counts, so that the list is as long as it was when the words go.
+  const whole = useRevealed(rows, undefined, shownBefore.get(npub ?? ':guest'));
+  const hits = useRevealed(found, words);
+  const { visible, remaining, more } = words ? hits : whole;
+  const { shown } = whole;
+  useEffect(() => { shownBefore.set(npub ?? ':guest', shown); }, [npub, shown]);
 
   const unanswered = [...followed.keys()].filter((id) => !stored.filled[id]);
   /** Some show has more than this list keeps. */
@@ -115,7 +119,9 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
         onWords={setWords}
         keepRef={keepSearch}
         found={found.length}
-        loading={online && (filling || (waiting && !ready)) ? `Still loading, ${rows.length} episodes searched.` : undefined}
+        // Never "nothing" while a followed show has not answered. The lines below say why, with "Try again".
+        loading={!unanswered.length && !filling ? undefined
+          : `${online && (filling || (waiting && !ready)) ? 'Still loading' : 'Some of your shows did not answer yet'}, ${rows.length} episodes searched.`}
       />
       {found.length > 0 && (
         // The row's two buttons are the `<li>`'s own items (see `footer` below).

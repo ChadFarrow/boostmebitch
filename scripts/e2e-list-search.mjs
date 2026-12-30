@@ -8,8 +8,9 @@
 //   3. The words wait for the way back from the episode, and another show starts empty.
 //   4. A playlist: while pages load, "Still loading, 50 of 450 searched" and never "nothing". Found by
 //      title, album and artist. ⤮ and DOWNLOAD go away while words are in the box, and come back.
-//   5. An album has the box, a list of 8 has none.
-//   6. EARLIER: over all rows, by episode and by show; NEW EPISODES above it does not change.
+//   5. A cut feed shown oldest first keeps its notice. An album has the box, a list of 8 has none.
+//   6. EARLIER: over all rows, by episode and by show; NEW EPISODES above it does not change. Never "nothing"
+//      while a followed show has not answered. After a clear the list is as long as it was.
 //   7. Phone (375×667, touch): no sideways overflow, 24×24 targets, 16px text, the box in sight under the
 //      pinned back row, the first result above the keyboard. Typing in 800 rows stays quick.
 //
@@ -69,6 +70,7 @@ const WAV = (() => {
 })();
 
 /** Holds the playlist pages after the first one, or fails them. */
+let truncated = false; let silent = 0;
 let held = null; let release = () => {}; let pagesDown = false;
 const hold = () => { held = new Promise((r) => { release = () => { held = null; r(); }; }); };
 const asked = [];
@@ -78,7 +80,7 @@ async function answer(path, q) {
   if (path === '/api/by-guid') { const id = idOf(q.toString()); return [200, { podcast: id ? FEEDS[id][0] : null }]; }
   if (path === '/api/feed') {
     const id = idOf(q.toString());
-    if (id) return [200, { podcast: FEEDS[id][0], episodes: FEEDS[id][1] }];
+    if (id) return [200, { podcast: FEEDS[id][0], episodes: FEEDS[id][1], truncated }];
     const d = DAILY.find((p) => q.toString().includes(String(p.id)));
     return [200, { podcast: d ?? null, episodes: d ? EPS[d.id] : [] }];
   }
@@ -90,7 +92,7 @@ async function answer(path, q) {
     const rows = all.slice(offset, offset + limit);
     return [200, { podcast: FEEDS[id][0], episodes: rows, total: all.length, offset, nextOffset: offset + rows.length < all.length ? offset + rows.length : null, notFound: 0, couldNotAsk: 0, sourceShow: null }];
   }
-  if (path === '/api/new-episodes/earlier') return [200, { episodes: ids(q).flatMap((id) => EPS[id] ?? []), covered: ids(q) }];
+  if (path === '/api/new-episodes/earlier') { const has = ids(q).filter((id) => id !== silent); return [200, { episodes: has.flatMap((id) => EPS[id] ?? []), covered: has }]; }
   if (path === '/api/new-episodes') return [200, { episodes: q.get('latest') === '1' ? ids(q).flatMap((id) => (EPS[id] ?? []).slice(0, 1)) : [], covered: ids(q), truncated: false }];
   if (path === '/api/live-shows') return [200, { items: [], unverifiedFeeds: 0, truncated: false }];
   if (path === '/api/item-value') return [200, { read: true, value: null }];
@@ -230,7 +232,15 @@ await clear();
 t.equal('clear: every row again', await count(), 450);
 t.ok('...and ⤮ and DOWNLOAD', await seen('DOWNLOAD PLAYLIST'));
 
-section('5. An album, and a short list');
+section('5. A cut feed, an album, and a short list');
+truncated = true;
+await open(SHOW);
+await press('newest first'); await wait(300);
+await type('zebra');
+t.ok('oldest first, nothing found: the notice of the cut feed stays', /Nothing matches/.test(await nothing() ?? '') && await js(`[...document.querySelectorAll('p')].some((p) => p.offsetParent && p.textContent.includes("This isn't the start of the show"))`));
+t.ok('...and the switch is away', !(await seen('oldest first')));
+truncated = false;
+await clear(); await press('oldest first');
 await open(ALBUM);
 t.equal('its name', await js(`${BOX}?.getAttribute('aria-label')`), 'Search this album');
 await type('better');
@@ -258,9 +268,14 @@ t.equal('NEW EPISODES did not change', await fresh(), newRows);
 await type('night radio');
 const night = await early();
 t.ok('a show finds its episodes', night.length === 12 && night.every((x) => /Night Radio/.test(x)), night);
+await clear();
+await press('more episodes'); await wait(300);
+const longer = (await early()).length;
+await type('tomato'); await clear();
+t.equal('after a clear the list is as long as it was', [longer, (await early()).length], [24, 24]);
 await type('zebra');
 t.ok('nothing found, with the true number', /Nothing matches “zebra”/.test(await nothing()) && /all 57 episodes/.test(await nothing()), await nothing());
-await shot('earlier-nothing-desktop');
+await js(`document.querySelector('[data-search-nothing]').scrollIntoView({ block: 'center' })`); await shot('earlier-nothing-desktop');
 t.equal('no request left for the search', asked, []);
 await type('tomato');
 await js(`[...document.querySelectorAll('[data-earlier] li button')].find((b) => b.textContent.includes('Tomatoes')).click()`);
@@ -269,6 +284,18 @@ await wait(800);
 // The episode, then its show, then the list: one or two steps.
 for (let i = 0; i < 3 && (await js('location.pathname')) !== '/podcasts'; i += 1) { await js('history.back()'); await until(`location.pathname === '/podcasts'`, 2000); }
 t.ok('Back: the words and the row are there', await until(`location.pathname === '/podcasts' && ${BOX}?.value === 'tomato' && document.querySelectorAll('[data-earlier] li').length === 1`, 10000), [await boxText(), await early()]);
+
+silent = 8002;
+await send('Page.navigate', { url: `${APP}/privacy` });
+await until('document.readyState === "complete"');
+await js(`(() => { const f = localStorage.getItem('bmb:favorites:guest'); localStorage.clear(); localStorage.setItem('bmb:favorites:guest', f); return true; })()`);
+await send('Page.navigate', { url: `${APP}/podcasts` });
+await until(`/Could not get/.test(document.querySelector('[data-earlier-state]')?.textContent ?? '')`, 20000);
+await type('zebra');
+t.ok('one show did not answer: said, and not "nothing"', /Some of your shows did not answer yet, 38 episodes searched/.test(await loading() ?? '') && await nothing() === null, [await loading(), await nothing()]);
+silent = 0;
+await press('Try again');
+t.ok('...after it answers: "nothing" is true', await until(`/all 57 episodes/.test(document.querySelector('[data-search-nothing]')?.innerText ?? '')`, 10000), [await loading(), await nothing()]);
 
 // ------------------------------------------------------------------------------------
 section('7. A phone, 375×667');
@@ -287,6 +314,8 @@ async function phone(name, firstRow) {
 await open(SHOW); await type('needle');
 await phone('show', `${ROWS}[0]`); await shot('show-found-phone');
 await type('zebra'); await shot('show-nothing-phone');
+await open(ALBUM, 12); await shot('album-phone');
+await type('song 1'); await phone('album', `${ROWS}[0]`); await shot('album-found-phone');
 hold(); await open(LIST, 50); await shot('playlist-phone');
 await type('track 4'); await phone('playlist', `${ROWS}[0]`); await shot('playlist-loading-phone');
 release();

@@ -781,6 +781,7 @@ export function EpisodeList({
     : foundEpisodes.slice(0, words ? Math.max(visibleCount, PAGE_SIZE) : visibleCount);
   const remaining = foundEpisodes.length - visibleEpisodes.length;
   const listOf = isPlaylist ? 'playlist' : isMusic ? 'album' : 'show';
+  const oneOrNone = !!words && foundEpisodes.length < 2;
   const pagesToCome = !!playlist && playlist.nextOffset != null;
   // Said only about a list that was READ: not while a playlist has a page to come
   // or its tracks could not be asked for, and never about an artist's feed, which
@@ -790,7 +791,7 @@ export function EpisodeList({
 
   return (
     // With words in the box: room to scroll it to the top of a phone, however few are found.
-    <div ref={containerRef} className={`${VIEW_TOP} ${words ? 'min-h-[200dvh]' : ''}`}>
+    <div ref={containerRef} className={`${VIEW_TOP} ${words ? 'max-sm:min-h-[200dvh]' : ''}`}>
       {/* NOT sticky on phones. Pinned, this header plus the app header held 282px
           of an 844px viewport — a third of the screen — and tracks scrolled
           underneath the album art, reading as three stacked layers fighting each
@@ -1059,12 +1060,13 @@ export function EpisodeList({
           to reverse) and on a list too short to have an order at all, which is
           <RailPicker>'s rule: no choice, no control. */}
       {canReverse && (
-        // One found row, or none, has no order.
-        <div className={`${words && foundEpisodes.length < 2 ? 'hidden' : 'flex'} flex-wrap items-center gap-2 py-3`}>
+        // One found row, or none, has no order. The notice below stays: the search did not reach
+        // the episodes that it names.
+        <div className={`${oneOrNone && !(oldestFirst && data.truncated) ? 'hidden' : 'flex'} flex-wrap items-center gap-2 py-3`}>
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
-            className="hit-44"
+            className={oneOrNone ? 'hidden' : 'hit-44'}
             title={oldestFirst ? 'Show newest first' : 'Show oldest first'}
           >
             {oldestFirst ? '↑ oldest first' : '↓ newest first'}
