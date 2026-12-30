@@ -101,6 +101,9 @@ const WINDOWS = [
   window_(2, 'Promo', 240, 30, 100, 'podcast'),
   window_(3, 'Artist B', 270, 180, 90, 'music'),
 ];
+/** Its last song goes on to the end of the file. */
+const LAST = [window_(4, 'Artist C', 500, SECONDS - 500, 90, 'music')];
+const listed = (windows) => windows.map(({ value: _, feedMedium: __, ...w }) => w);
 const item = (feed, k, title, extra = {}) => ({
   id: 99600 + k, guid: guid(k), podcastGuid: feed.podcastGuid, feedId: feed.id, title, episode: k + 1, duration: SECONDS,
   enclosureUrl: `${HOST}/long.wav?k=${k}`, enclosureType: 'audio/wav', value: feed.value, ...extra,
@@ -111,7 +114,7 @@ const TRACKS = [7, 8, 9].map((k) => ({
   ...item({ id: 900970 + k, podcastGuid: `bada5500-0000-4000-8000-00000000030${k}`, value: pays(`Artist ${k}`, 40 + k) }, k, `Both track ${k}`),
   duration: SONG_SECONDS, enclosureUrl: `${HOST}/song.wav?k=${k}`,
 }));
-const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: WINDOWS.map(({ value: _, feedMedium: __, ...w }) => w) }), item(SHOW, 1, 'Both item 1')];
+const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: listed(WINDOWS) }), item(SHOW, 1, 'Both item 1'), item(SHOW, 2, 'Both item 2', { valueTimeSplits: listed(LAST) })];
 const SONGS = [5, 6].map((k) => ({ ...item(ALBUM, k, `Both song ${k}`), duration: SONG_SECONDS, enclosureUrl: `${HOST}/song.wav?k=${k}` }));
 
 const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
@@ -143,7 +146,7 @@ page.on(async (m) => {
     if (u.pathname === '/api/value-splits' && splitsLate) await page.hold(splitsLate);
     const answers = {
       '/api/by-guid': { podcast: feed.podcast }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
-      '/api/value-splits': { splits: ep?.valueTimeSplits ? WINDOWS : [] },
+      '/api/value-splits': { splits: ep === EPISODES[0] ? WINDOWS : ep === EPISODES[2] ? LAST : [] },
       '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [] },
       '/api/btc-usd': { usd: 90_000 },
@@ -400,44 +403,53 @@ const SECTIONS = {
     t.equal('...and the track before it is paid like one that ended', paid(mark), { 'Artist 8': 300 });
     t.ok('...by the early move', await js(`JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').some((l) => /advance via=tracks early=1/.test(l))`));
   },
-  /** The clip maker holds an item for a clip, and nothing plays after its end (`makerHolds`). */
+  /** The clip maker holds an episode for a clip, and nothing plays after its end (`makerHolds`). */
   async maker(t) {
-    const mark = { id: 'e2e-1', at: 1_798_000_000_000, t: 100, feedGuid: ALBUM.podcastGuid, itemGuid: SONGS[0].guid, feedId: ALBUM.id, itemId: SONGS[0].id, enclosureUrl: SONGS[0].enclosureUrl, durationSec: SONG_SECONDS, episodeTitle: SONGS[0].title, showTitle: ALBUM.title };
-    const of = (title, from = 0) => legs.slice(from).filter((l) => l.b?.episode === title).reduce((n, l) => n + l.sats, 0);
+    const [, TALK, ENDS] = EPISODES;
+    const mark = { id: 'e2e-1', at: 1_798_000_000_000, t: 600, feedGuid: SHOW.podcastGuid, itemGuid: ENDS.guid, feedId: SHOW.id, itemId: ENDS.id, enclosureUrl: ENDS.enclosureUrl, durationSec: SECONDS, episodeTitle: ENDS.title, showTitle: SHOW.title };
+    const SHEET = `document.querySelector('[data-clip-sheet]')`;
+    /** Who got what for one episode. */
+    const of = (ep, from = 0) => {
+      const by = {};
+      for (const l of legs.slice(from)) if (l.b?.episode === ep.title) by[names.get(l.to)] = (by[names.get(l.to)] ?? 0) + l.sats;
+      return Object.fromEntries(Object.entries(by).sort());
+    };
     for (const mode of ['both', 'track']) {
-      await fresh(both({ 'bmb:stream_mode': mode, 'bmb:clip_bookmarks': JSON.stringify({ marks: [mark], gone: [] }) }), ALBUM);
-      await tapRow('Both song 6');
-      t.ok(`${mode}: a song plays`, await playingK(6));
+      await fresh(both({ 'bmb:stream_mode': mode, 'bmb:clip_bookmarks': JSON.stringify({ marks: [mark], gone: [] }) }));
+      await tapRow(TALK.title);
+      t.ok(`${mode}: an episode of talk plays`, await playingK(1));
       await hearTo(50);
       await pause();
       await send('Page.navigate', { url: `${APP}/podcasts/clips` });
       const MAKE = `document.querySelector('[data-clip-bookmark-make]')`;
-      await until(`!!${MAKE} && !!${AU}`, 20000);
+      t.ok('the bookmark of another episode is in My clips', await until(`!!${MAKE} && !!${AU}`, 20000));
       await tap(MAKE);
-      t.ok('the clip maker opens for the song of a bookmark', await until(`!!document.querySelector('[data-clip-sheet]')`, 15000));
+      if (!t.ok('the clip maker opens for it', await until(`!!${SHEET}`, 15000), await js(`document.querySelector('[data-clip-bookmark-problem]')?.textContent ?? ''`))) return;
       await wait(600);
       await tap(`document.querySelector('[data-clip-toggle]')`);
-      t.ok('...and plays it from a minute before the bookmark', await playingK(5) && about(await at(), 40, 4), `${await at()}`);
-      await hearTo(SONG_SECONDS - 4);
-      t.equal('4 seconds before its end nothing is paid for it', of('Both song 5'), 0);
+      t.ok('...and plays from a minute before the bookmark, in the last song', await playingK(2) && about(await at(), 540, 4), `${await at()}`);
+      await hearTo(SECONDS - 4);
+      t.equal('4 seconds before its end nothing is paid for it', of(ENDS), {});
       const from = legs.length;
       await skip(5000);
-      t.ok('it ends there: the maker stays open, and nothing plays after it', await until(`${AU}?.paused === true`, 8000, 50) && await js(`!!document.querySelector('[data-clip-sheet]') && ${AU}.currentSrc.endsWith('?k=5')`));
+      t.ok('it ends there: the maker stays open, and nothing plays after it', await until(`${AU}?.paused === true`, 8000, 50) && await js(`!!${SHEET} && ${AU}.currentSrc.endsWith('?k=2')`));
       await settled(from);
-      t.equal('...and it is paid its amount, once', of('Both song 5'), TRACK);
-      if (mode === 'both') t.ok('the song that the maker took out of the player: its 50 seconds', about(of('Both song 6'), 50, 3), `${of('Both song 6')}`);
-      else t.equal('the song that the maker took out of the player: nothing', of('Both song 6'), 0);
+      t.equal('...and its song is paid the amount per track, once', of(ENDS), { 'Artist C': 270, Show: 30 });
+      if (mode === 'both') t.ok('the talk that the maker took out of the player costs its 50 seconds', about(of(TALK).Show, 50, 3), JSON.stringify(of(TALK)));
+      else t.equal('the talk that the maker took out of the player costs nothing', of(TALK), {});
       const closed = legs.length;
       await tap(`document.querySelector('[data-clip-cancel]')`);
-      t.ok('the maker closes, and that song is back, paused at its place', await until(`!document.querySelector('[data-clip-sheet]') && ${AU}?.paused === true && ${AU}.currentSrc.endsWith('?k=6')`, 10000), await js(`${AU}?.currentSrc`));
+      t.ok('the maker closes, and the talk is back, paused', await until(`!${SHEET} && ${AU}?.paused === true && ${AU}.currentSrc.endsWith('?k=1')`, 10000), await js(`${AU}?.currentSrc`));
       await skip(3000); await wait(300);
       t.equal('...which pays nothing, and nothing waits', [paid(closed), Math.floor(await waiting())], [{}, 0]);
       await press();
-      t.ok('it goes on from there', await playingK(6) && about(await at(), 50, 5), `${await at()}`);
-      await skip((SONG_SECONDS - 45) * 1000);
-      await until(`${AU}?.paused === true`, 8000, 50);
-      await settled(closed);
-      t.equal('...and is paid its amount at its own end, once', [of('Both song 5', closed), of('Both song 6', closed)], [0, TRACK]);
+      t.ok('it goes on from its place', await playingK(1) && about(await at(), 50, 5), `${await at()}`);
+      await hearTo(80);
+      await pause();
+      await press();
+      await skip(3000); await wait(300);
+      if (mode === 'both') t.ok('...and costs its next 30 seconds, and the song nothing more', about(of(TALK, closed).Show, 30, 5) && !of(ENDS, closed)['Artist C'], JSON.stringify([of(TALK, closed), of(ENDS, closed)]));
+      else t.equal('...and costs nothing, as the song does', paid(closed), {});
     }
   },
   async switches(t) {
