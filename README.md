@@ -44,7 +44,7 @@ deploys never collide.
 - **Search** Podcast Index and play any episode (native HTML5 `<audio>`, no proxy).
 - **Two independent logins** — connect a Lightning wallet and boost with **no Nostr account**, or sign in with Nostr for the social layer. One combined **"Sign in ▾"** header control (`<AuthControl>`) fronts both.
 - **V4V boosts** over three rails — **NWC** (NIP-47), **Spark**, or **WebLN** — to keysend nodes *or* Lightning addresses, with per-recipient value splits and a Podcasting 2.0 boostagram. **Anonymous mode** withholds both sender fields, not just the note's signature.
-- **Streaming sats** — sats per minute *or* a fixed amount per track, off by default, per-show override, batched every 10 minutes and settled per payment target.
+- **Streaming sats** — sats per minute *and* a fixed amount per song, each with its own switch, off by default, per-show override, batched every 10 minutes and settled per payment target.
 - **Boost-all tracks** — split a boost across every `valueTimeSplit` remote item on a music episode.
 - **Live value switching** — on a live show, payment follows the artist actually broadcasting, over The Split Kit's `<podcast:liveValue>` socket channel with an RSS-polling fallback.
 - **Playlists** — `musicL` feeds, which publish no `<item>` at all, paged and resolved track by track; `/playlists` collects the curated ones.
@@ -260,7 +260,7 @@ lib/v4v/streaming.ts       the engine — 1 Hz timer, playback context, settle e
 components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPulse> · <StreamedRow>
 ```
 
-**Two units, one switch.** `[●— ON] [10] sats/min`, or the same control set to a fixed amount **per track**. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. The unit is a picker on the amount field, and the two numbers live in separate keys so flipping the unit never destroys the other one. Defaults: **10 sats/min**, **100 sats/track**.
+**One switch, two amounts.** `[●— ON]`, then *Per minute* and *Per track*, each with its own number and its own ON/OFF. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. With both on, a song that the app can prove is music pays the fixed amount and all else pays by the minute: one moment is paid one way. The two numbers live in separate keys, so no switch destroys a number. Defaults: **10 sats/min**, **100 sats/track**.
 
 **Where the control lives.** The `≋ STREAM` button on the show header, the episode detail page and the fullscreen player all open the *same* show-scoped setting (`useStreamPanel`); the wallet modal renders the same component at **global** scope, above the streamed log. There is no per-episode setting.
 
@@ -275,7 +275,7 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 | settle | every **10 minutes**, plus forced at the press on play after a pause / item change / episode end / **valueTimeSplit boundary**; nothing is sent while the player is paused |
 | floor | `max(10, recipientCount)` sats per bucket — a smaller balance carries rather than paying dust |
 | give-up | two consecutive failures stop that item and say so; a rate change or a wallet connecting re-arms it |
-| per-track | a target must be current for **30 continuous seconds** to earn, once per run |
+| per-track | a target must be current for **30 continuous seconds** to earn, once per run; with both amounts on, those seconds count by the minute first and are a part of the fixed amount |
 
 Sats are **debited before the payment is awaited** (crediting after is a real double-spend), refunded on failure, and mirrored to `bmb:stream_pending:<id>` so closing the tab mid-window doesn't discard them. **Nothing is sent while the player is paused**: the unsent sats wait there, with their item and its receivers, and go out once at the next press on play. Streaming is ambient: no Nostr note, no confetti, no sound, and its history goes to `bmb:streamed:*` — never the boost log, which the global feed renders.
 

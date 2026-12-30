@@ -67,11 +67,13 @@ export function fieldsOf(l: Limits): Record<string, Field> {
     rail: { label: 'Wallet for boosts', dflt: null, ok: oneOf('nwc', 'spark', 'webln'), say: (v) => ({ nwc: 'NWC', spark: 'Spark', webln: 'browser wallet' })[String(v)] ?? 'none' },
     streamRate: { label: 'Streaming, each minute', dflt: l.rateDflt, ok: whole(1, l.rateMax), say: sats },
     streamAmount: { label: 'Streaming, each track', dflt: l.amountDflt, ok: whole(l.amountMin, l.amountMax), say: sats },
-    streamUnit: { label: 'Streaming unit', dflt: 'rate', ok: oneOf('rate', 'track'), say: (v) => (v === 'track' ? 'per track' : 'per minute') },
+    // Not 'none' (both amounts off): like the main switch, that stays on its device. So it is not
+    // sent, and no value from another device goes over it: that would start payments here.
+    streamUnit: { label: 'Streaming pays', dflt: 'rate', ok: oneOf('rate', 'track', 'both'), say: (v) => ({ track: 'per track', both: 'per minute and per track' })[String(v)] ?? 'per minute' },
     postBoosts: { label: 'Post boosts to Nostr', dflt: true, ok: flag, say: onOff },
     postAs: { label: 'Boost posts are from', dflt: 'self', ok: oneOf('self', 'site'), say: (v) => (v === 'site' ? 'Anonymous' : 'you') },
     // After the two above: a change of those can fill this one in (`keepStreamName`).
-    streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous'), say: (v) => (v === 'name' ? 'your name' : 'Anonymous') },
+    streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous', 'none'), say: (v) => ({ name: 'your name', none: 'no name, off Nostr' })[String(v)] ?? 'Anonymous' },
     sendPlaylists: { label: 'Send playlists to Nostr', dflt: false, account: true, ok: flag, say: onOff },
     // `sendClips`, `postClips` and `postClipVideos` were the box of the clip maker until 2026-12-29. Old
     // notes and old tabs still carry them, so none of the three may get a new meaning.
@@ -138,15 +140,37 @@ function cap(doc: Doc): Doc {
   return out;
 }
 
-export const noteText = (doc: Doc, site: string, app: string) => JSON.stringify({ v: 1, site, app, set: doc });
+/**
+ * "None" on streamed sats, in the text of a note: `streamName` says "anonymous", and this name,
+ * with the SAME time, says that it is None. A tab from before 2026-12-29 cannot use "none" and
+ * would go on with the person's name, so it gets Anonymous. A later change by such a tab has
+ * another time, and then the mark says nothing.
+ */
+const NONE_MARK = 'streamNone';
+
+export function noteText(doc: Doc, site: string, app: string): string {
+  const e = doc.streamName;
+  const set = e?.[0] === 'none' ? { ...doc, streamName: ['anonymous', e[1]], [NONE_MARK]: [true, e[1]] } : doc;
+  return JSON.stringify({ v: 1, site, app, set });
+}
 
 /** What a note says, or null for a text this version cannot read. Null is NOT "no settings":
  *  nothing may go over it. */
 export function readNote(raw: string): Doc | null {
   try {
     const v = JSON.parse(raw) as { v?: unknown; set?: unknown } | null;
-    return v?.v === 1 && v.set && typeof v.set === 'object' && !Array.isArray(v.set) ? readDoc(v.set) : null;
+    if (v?.v !== 1 || !v.set || typeof v.set !== 'object' || Array.isArray(v.set)) return null;
+    return withNone(readDoc(v.set));
   } catch { return null; }
+}
+
+/** The mark read back. From the disk too: a tab from before 2026-12-29 keeps it there as a name
+ *  that it does not know, and the same note is not opened again after the update. */
+function withNone(doc: Doc): Doc {
+  const { [NONE_MARK]: mark, streamName: e } = doc;
+  delete doc[NONE_MARK];
+  if (mark?.[0] === true && e?.[0] === 'anonymous' && mark[1] === e[1]) doc.streamName = ['none', e[1]];
+  return doc;
 }
 
 /** The value of `name` in `doc`, when this version can use it. */
@@ -212,7 +236,8 @@ export function meet(here: Here, note: Doc, find: Find, firm: readonly string[] 
 function differences(here: Here, note: Doc, find: Find): Differs[] {
   return Object.entries(here).flatMap(([name, v]) => {
     const f = find(name); const there = valueOf(note, name, find);
-    return !f || v === null || there === undefined || same(v, there) ? [] : [{ name, label: f.label, there: f.say(there), here: f.say(v) }];
+    // A value here that no note can hold stays here with either answer: nothing to ask.
+    return !f?.ok(v) || v === null || there === undefined || same(v, there) ? [] : [{ name, label: f.label, there: f.say(there), here: f.say(v) }];
   });
 }
 
@@ -270,7 +295,7 @@ export function readRecord(raw: string | null): SiteRecord {
   try {
     const v = JSON.parse(raw ?? 'null') as Partial<SiteRecord> | null;
     if (!v || typeof v !== 'object') return freshRecord();
-    const doc = readDoc(v.doc);
+    const doc = withNone(readDoc(v.doc));
     const c = v.copy;
     return {
       joined: v.joined === true, ...(v.foreign === true ? { foreign: true } : {}), doc,

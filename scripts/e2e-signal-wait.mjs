@@ -491,11 +491,12 @@ if (section(8, 'No sats for silence, and no second payment for the same song')) 
 }
 
 // ---------------------------------------------------------------------------
-if (section(13, 'A fixed sum per song: silence does not earn it, and two waits do not pay it twice')) {
-  // A "song" here is a `valueTimeSplit` window of a show: 300 s to 890 s, all to the artist.
+if (section(13, 'A fixed sum per song: silence is not its end, and two waits do not pay it twice')) {
+  // A "song" here is a `valueTimeSplit` window of a show: 300 s to 890 s, all to the artist. No
+  // feed says that it is music, so it must play for 30 s before its end earns the sum.
   songWindow = true;
   await openShow(SHOW_GUID, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100', 'bmb:rail_pref': 'webln' });
-  const ledger = () => js(`(() => { const l = ${STREAM_PENDING}; return { owed: l ? Object.values(l.buckets).reduce((a, b) => a + b, 0) / 1000 : 0, run: l?.creditedRun ?? null }; })()`);
+  const ledger = () => js(`(() => { const l = ${STREAM_PENDING}; return { owed: l ? Object.values(l.buckets).reduce((a, b) => a + b, 0) / 1000 : 0, played: Math.round((l?.run?.playedMs ?? 0) / 1000) }; })()`);
   const paid = () => js('window.__paid.reduce((a, p) => a + p.amount, 0)');
   await playAt(0, 310);
   await wait(9000);
@@ -504,11 +505,11 @@ if (section(13, 'A fixed sum per song: silence does not earn it, and two waits d
   await wait(17000);
   const place1 = await place();
   t.ok('more than 30 s went by, and less than 25 s of them were music', place1 - 310 < 25, `${place1 - 310} s of music`);
-  t.equal('…so nothing is earned and nothing is paid', [(await ledger()).run, await paid()], [null, 0]);
+  const quiet = await ledger();
+  t.ok('…and the ledger counted the music, not the silence', quiet.played > 0 && quiet.played <= place1 - 310 + 2, JSON.stringify(quiet));
+  t.equal('…so nothing is earned and nothing is paid', [quiet.owed, await paid()], [0, 0]);
   back();
   t.ok('it goes on', await untilSounds(15000), await log());
-  const earned = await seconds(async () => (await ledger()).run !== null, 40000);
-  t.ok('…and the song earns its sum after 30 s of music', earned !== null && (await place()) - 310 >= 28, `at ${await place()} s, ${JSON.stringify(await ledger())}`);
   const t0 = Date.now();
   lose();
   t.ok('the same song waits a second time', (await seconds(() => js(WAITS), 20000)) !== null, await log());
@@ -522,7 +523,12 @@ if (section(13, 'A fixed sum per song: silence does not earn it, and two waits d
   await wait(1500);
   await press();
   await wait(4000);
-  t.equal('one song, two waits: 100 sats, once', (await paid()) + (await ledger()).owed, 100);
+  t.equal('a pause and two waits are no end of the song: nothing is paid', [(await ledger()).owed, await paid()], [0, 0]);
+  // Its last 12 seconds, heard to the end of its window.
+  await js(`${AU}.currentTime = 878; true`);
+  t.ok('the song ends', (await seconds(async () => (await place()) >= 891, 30000)) !== null, `${await place()}`);
+  await wait(4000);
+  t.equal('one song, two waits: 100 sats, once, when it ends', (await paid()) + (await ledger()).owed, 100);
   t.ok('…and they left the (stub) wallet', (await paid()) > 0, `${await paid()}`);
   t.ok('no second play is counted', (await js(`JSON.parse(localStorage.getItem('bmb:play_history') ?? '[]').length`)) <= 1);
   songWindow = false;

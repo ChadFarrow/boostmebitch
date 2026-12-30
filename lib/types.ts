@@ -69,7 +69,9 @@ export interface ValueTimeSplit {
    * lookup missed, failed or was never made. Not `remoteItem.medium`, which is what
    * the HOST declared and which streaming labels read; see `withFeedMediums`. A
    * track favorite falls back to it only when the host declared none
-   * (`trackFavoriteMedium`). **Nothing may pay by it.**
+   * (`trackFavoriteMedium`). **It never picks who is paid.** It is one proof that a
+   * window is a song, which picks between the listener's own two streaming amounts
+   * (`isProvenSong`).
    */
   feedMedium?: string;
   /**
@@ -439,8 +441,8 @@ export interface Boostagram {
   /**
    * EXPERIMENTAL. What the person chose about posting this payment to Nostr, so that a receiver
    * can respect it. `true`: the choice on the screen was to post ("My feed" and "Anonymous", or
-   * the ticked box of somebody signed out). `false`: "Don't post", or the empty box. Absent: no
-   * such choice was on the screen. It records a choice and proves nothing, because nobody signs
+   * the ticked box of somebody signed out). `false`: "Don't post", or the empty box, or "None"
+   * for streamed payments. Absent: no such choice was on the screen. It records a choice and proves nothing, because nobody signs
    * it, and most apps never send it, so a payment without it is treated as always.
    *
    * Not optional, so each record that this app builds has to answer; `undefined` goes on no

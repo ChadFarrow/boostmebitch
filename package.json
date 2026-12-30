@@ -229,6 +229,7 @@
     "e2e:heldsats": "node scripts/e2e-held-sats.mjs",
     "e2e:latesplits": "node --experimental-strip-types scripts/e2e-late-splits.mjs",
     "e2e:streamname": "node scripts/e2e-stream-name.mjs",
+    "e2e:streamboth": "node scripts/e2e-stream-both.mjs",
     "e2e:deadfeed": "node scripts/e2e-dead-feed.mjs",
     "e2e:playlistgone": "node scripts/e2e-playlist-gone.mjs",
     "e2e:nostrchoice": "node scripts/e2e-nostr-choice.mjs",

@@ -2732,11 +2732,15 @@ export function Player() {
     // would skip it.
     if (!early && advancedEarly.current) { logPlayback('advance', { via: 'early.done' }); return; }
     forgetRestoreBaseline();
+    // Before anything moves: the song that ended earns its amount per track, and what the item
+    // owes goes out. The early move says it below, once it moved.
+    const ended = current;
+    const endedAt = (isVideoRef.current ? video.current : audio.current)?.currentTime ?? 0;
+    if (ended && !early) settlePlayedOut(ended, endedAt);
     // In the player for the clip maker only: its end moves no list on and deletes no download.
     if (current && makerHolds(useApp.getState(), current.episode)) {
       if (early) return;
       logPlayback('advance', { via: 'maker' });
-      settlePlayedOut();
       setPlaying(false);
       return;
     }
@@ -2744,7 +2748,6 @@ export function Player() {
     if (current && useApp.getState().previewKey === epKey(current.episode)) {
       if (early) return;
       logPlayback('advance', { via: 'preview' });
-      settlePlayedOut();
       setPlaying(false);
       return;
     }
@@ -2754,7 +2757,6 @@ export function Player() {
     if (clip && current && clipHolds(clip, current.episode)) {
       if (early) return;
       logPlayback('advance', { via: 'clip' });
-      settlePlayedOut();
       // A start past the end lands ON the end when the file is loaded already (`useClipStop` has the other way).
       const el = isVideoRef.current ? video.current : audio.current;
       useApp.getState().setClip({ ...clip, ended: true, past: !!el && clip.startSec >= el.duration });
@@ -2776,9 +2778,8 @@ export function Player() {
     const after = useApp.getState().current?.episode;
     if (early && via && after && (after.id !== before?.id || after.enclosureUrl !== before?.enclosureUrl)) {
       advancedEarly.current = true;
+      if (ended) settlePlayedOut(ended, endedAt);
     }
-    // The end of a list is no pause of the listener: its streamed sats go out now.
-    if (!early && !useApp.getState().isPlaying) settlePlayedOut();
     if (via === 'queue') {
       logPlayback('advance', { via: 'queue', early: early || undefined, playing: useApp.getState().isPlaying });
       return;
@@ -2789,7 +2790,6 @@ export function Player() {
     }
     if (early) return;
     logPlayback('advance', { via: 'none' });
-    settlePlayedOut();
     // Nothing plays next, so the fullscreen player is a screen over a
     // finished episode: collapse it to the mini-bar, which still carries
     // BOOST. Only here — an advance above keeps it open on the next item.
@@ -3043,7 +3043,7 @@ export function Player() {
   function onMediaTime(el: HTMLMediaElement): void {
     // ONLY THE ELEMENT THAT PLAYS NOW MAY SAY WHERE THE ITEM IS. The other one, emptied by
     // a hand-over, reports 0 once: written to the store, that moved the per-song streaming
-    // (`applyTrackCredit`) out of its song and back, and the song could be paid twice
+    // (`streamTick`) out of its song and back, and the song could be paid twice
     // (review of #1030). A <video> with no metadata has no place either.
     if (el !== (isVideoRef.current ? video.current : audio.current)) return;
     if (isVideoRef.current && el.readyState === 0) return;
@@ -3184,7 +3184,9 @@ export function Player() {
               if (came && !mainFileIsVideo(episode) && !episode.duration) { toSound('shorter'); return; }
               if (came && isTrailer(episode, video.current)) { toSound('shorter'); return; }
               if (came || mainFileIsVideo(episode) || hiddenPlays.current === itemKey) { moveOnFromEnd(false); return; }
-              forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false);
+              forgetRestoreBaseline();
+              if (current) settlePlayedOut(current, video.current?.currentTime ?? 0, !isTrailer(episode, video.current));
+              setPlaying(false); setPlayerExpanded(false);
             }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
             // ordinary rebuffer must stay distinguishable from it. `stalled`
