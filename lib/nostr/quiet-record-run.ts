@@ -53,7 +53,7 @@ const refusing = new Set<string>();
 let mayPublish: () => boolean = () => false;
 
 const observable = createObservable();
-/** What stops the records of this account, and how many wait: for `<StreamRecordChoice>`. */
+/** What stops the records of this account, and how many wait: for `useStreamRecords`. */
 export const subscribeQuietRecords = observable.subscribe;
 export const quietWaiting = (npub: string | null): number => storage.streamRecords.list(npub).length;
 export function quietEnd(): Ended | 'relays' | null {
@@ -65,7 +65,7 @@ export function quietEnd(): Ended | 'relays' | null {
 /**
  * Whose record this account wants of what is heard NOW: its own choice, or that of the name on the
  * payments ("Wallet and payments") when that one says less. A payment without a name never gets a
- * record with one, and one that says nothing gets none. "When I boost" is about boosts only.
+ * record with one, and one that says nothing gets none. The choice for boosts is about boosts only.
  */
 export function recordAs(npub: string | null): RecordAs {
   const chosen = IS_ALPHA ? storage.streamRecordAs.get(npub) ?? 'none' : 'none';

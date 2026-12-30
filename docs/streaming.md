@@ -330,7 +330,7 @@ context. It is deliberately **not** persisted with the ledger: a session is one
 uninterrupted listen, and carrying it across a reload would tell a consumer two
 runs were contiguous when an arbitrary gap sits between them.
 
-**The row says when it is withholding** (`<StreamRecordChoice>`, Settings › Nostr): no name on
+**The page says when it is withholding** (`useStreamRecords`, Settings › Nostr): no name on
 streamed payments, Amber, a signer that said no or nothing, relays that refuse. A silent correct decision is indistinguishable from a broken one.
 
 The rest of this section is the PARKED pair of switches (`NEXT_PUBLIC_STREAM_RECEIPTS=1`).

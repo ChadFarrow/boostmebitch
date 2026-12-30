@@ -59,6 +59,7 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  */
 export const TESTS = {
   settings: { profile: 'alphafull', minutes: 10 }, // the page with every switch that a build can have
+  nostrposts: { profile: 'alphafull', also: [{ profile: 'switches', env: { TWO: '1', ONLY: 'first,top,table,keeps' } }] }, // with streamed sats, and without
   queuesync: { profile: 'alpha', minutes: 10 },
   nowsync: { profile: 'alpha' },
   bookmarksync: { profile: 'alphafull' },
