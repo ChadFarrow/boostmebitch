@@ -2215,10 +2215,6 @@ check('a correction asks who plays, at the place that it counted last, and a son
     [engine.match(/^(?!function).*\bnoteRecord\(c, run, results, boostagram, as\);/gm)?.length, engine.match(/^(?!function).*\bnoteRecord\(/gm)?.length,
       /\nfunction recordFor\([^\n]*\n {2}const by = recordBy\(\);\n {2}if \(!by \|\| !run\.heard \|\| as === 'none'\) return null;/.test(engine), /if \(self \? run\.heard\.by !== by \|\| as !== 'name' : /.test(engine),
       /\nfunction noteRecord\([\s\S]*?const record = recordFor\(c, run, as\);[\s\S]*?if \(!record \|\| !run\.heard \|\| msat <= 0\) return;[\s\S]*?keepQuietRecord\(/.test(engine)].join(), '1,1,true,true,true');
-  // A bot that posts automatic boosts reads `nostr`, so the word is left out for no payment whose
-  // record says less than the payment. Behaviour: `e2e:streamrecord`, sections `off` and `private`.
-  check('…and a payment says "do not post" unless its record has the same name, and a place that cannot be private',
-    /const record = quietEnd\(\) \? null : recordFor\(c, run, as\);\s*const place = record\?\.place;\s*return !!place\?\.show && !place\.ask && !place\.episode\?\.ask && \(record\?\.self \|\| as === 'anonymous'\);/.test(engine), true);
   // Which seconds a record may name: the choice before and after each, and the switch.
   check('…nor does time that was not heard under the name: the clock of `markHeard` starts again',
     /const by = recordBy\(\);\s*if \(by !== heardBy\) \{ heardBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);
@@ -2238,11 +2234,11 @@ check('a correction asks who plays, at the place that it counted last, and a son
     /for \(const \[id, meta\] of batch\.ids\) \{\s*if \(!batch\.mayPublish\(\)\) break;/.test(summaries),
     /if \(signal\?\.aborted \|\| !args\.mayPublish\(\)\) return;(\s*\/\/.*)*\s*const note = await signAndPublish\(/.test(summaries),
   ].join(), 'true,true,true');
-  // The record says `nostr: false` with "Don't post" for boosts and with "None" here, and leaves
-  // the field out else, also when a public record (alpha) says all that the payment says.
-  // Behaviour: `e2e:nostrchoice`, `e2e:streamname`, `e2e:streamrecord`.
+  // The payment says `nostr: false` with "Don't post" for boosts and with "None" here, and leaves
+  // the field out else. A public record (alpha) beside it changes nothing: a bot that posts
+  // automatic boosts reads this word. Behaviour: `e2e:nostrchoice`, `e2e:streamname`, `e2e:streamrecord`.
   check('a streamed payment says "Don\'t post" or "None", and never that posting is wanted',
-    /\n    nostr: as === 'none' \|\| \(!storage\.shareNostr\.get\(\) && !recordSaysAll\(c, run, as\)\) \? false : undefined,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
+    /\n    nostr: as === 'none' \|\| !storage\.shareNostr\.get\(\) \? false : undefined,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);

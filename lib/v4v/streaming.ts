@@ -56,7 +56,7 @@ import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { resolvePublishRelays } from '@/lib/nostr/relays';
-import { BY_SITE, keepQuietRecord, quietEnd, recordBy, startQuietRecords } from '@/lib/nostr/quiet-record-run';
+import { BY_SITE, keepQuietRecord, recordBy, startQuietRecords } from '@/lib/nostr/quiet-record-run';
 import { queueSummaryUpdate } from '@/lib/nostr/value-playback';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { sendBoost, pickRail, paidAny } from './boost';
@@ -1261,10 +1261,10 @@ function buildBoostagram(c: StreamContext, run: SettleRun, as: StreamName): Boos
     ...(bucket !== HOST_BUCKET ? c.liveEvents?.get(bucket) ?? {} : {}),
     ...senderFields(as),
     // `false` asks each receiver not to post this payment: with None, and with "Don't post" for
-    // boosts, read when this one goes out. But a listener whose OWN choice for streamed sats makes
-    // all of it public (alpha) did not say that, so then nothing is said. Never `true`: a quiet
-    // record is no wish for a post.
-    nostr: as === 'none' || (!storage.shareNostr.get() && !recordSaysAll(c, run, as)) ? false : undefined,
+    // boosts, read when this one goes out. The listener's own public record (alpha) changes nothing
+    // here: it is quiet, and a receiver's bot would post the payment as a note with their name.
+    // Never `true`: no screen asks to post a streamed payment.
+    nostr: as === 'none' || !storage.shareNostr.get() ? false : undefined,
   };
 }
 
@@ -1420,22 +1420,6 @@ function recordFor(c: StreamContext, run: SettleRun, as: StreamName) {
   if (split && !hasValueRecipients(split.value)) return null;
   const place = paidPlaces(c, paymentIds(c, run.bucket), split, COMMUNITY_FEED_ORIGIN + COMMUNITY_FEED_PATH);
   return place && { self, place, feedTitle: split?.feedTitle ?? c.podcast.title };
-}
-
-/**
- * Does the record make public ALL that the payment says? The payment names the show, and the person
- * when it carries the name. So a site's record beside a payment with a name does not, and nor does
- * one that leaves out, or may leave out (`ask`), a feed that can be private. And while the signer or
- * the relays hold the records back (`quietEnd`), there is none to stand beside it.
- */
-function recordSaysAll(c: StreamContext, run: SettleRun, as: StreamName): boolean {
-  try {
-    const record = quietEnd() ? null : recordFor(c, run, as);
-    const place = record?.place;
-    return !!place?.show && !place.ask && !place.episode?.ask && (record?.self || as === 'anonymous');
-  } catch {
-    return false;
-  }
 }
 
 /**
