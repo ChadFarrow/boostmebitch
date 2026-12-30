@@ -181,8 +181,8 @@ if (process.env.PLAYLISTS) {
   const mark = (id) => ({ id, at: Date.now(), t: 200, feedGuid: '00000000-0000-4000-8000-000000000071', itemGuid: `item-${id}`, enclosureUrl: 'http://127.0.0.1:9/a.mp3', episodeTitle: `Episode ${id}`, showTitle: 'A show', image: 'http://127.0.0.1:9/a.png' });
   const list = (...ids) => JSON.stringify({ marks: ids.map(mark), gone: [] });
   const HEAD = `document.querySelector('#clip-bookmarks h3')`;
-  // The heading under the pinned header, where a person sees it, with the focus.
-  const LANDED = `location.pathname === '/podcasts/clips' && !${MENU} && document.activeElement === ${HEAD} && ${HEAD}.textContent === 'Bookmarks' && (() => { const y = ${HEAD}.getBoundingClientRect().top; return y >= document.querySelector('header').getBoundingClientRect().bottom - 1 && y < innerHeight / 2; })()`;
+  // The heading under the pinned Podcasts bar, where a person sees it, with the focus.
+  const LANDED = `location.pathname === '/podcasts/clips' && !${MENU} && document.activeElement === ${HEAD} && ${HEAD}.textContent === 'Bookmarks' && (() => { const y = ${HEAD}.getBoundingClientRect().top; return y >= document.querySelector('nav[aria-label="Podcasts"]').getBoundingClientRect().bottom && y < innerHeight / 2; })()`;
   const where = () => js(`JSON.stringify([location.pathname + location.hash, Math.round(${HEAD}?.getBoundingClientRect().top), document.activeElement?.outerHTML.slice(0, 90)])`);
   for (const [w, h] of [[390, 844], [320, 568], [1280, 900]]) {
     await P.size(w, h, w < 1000);

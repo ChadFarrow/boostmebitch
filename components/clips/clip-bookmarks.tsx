@@ -126,7 +126,7 @@ function Bookmarks({ npub }: { npub: string | undefined }) {
   ].sort((x, y) => y.b.at - x.b.at);
 
   return (
-    <div id={CLIP_BOOKMARKS_ID} className="mb-6 scroll-mt-[calc(var(--app-header-h)+1rem)]" data-clip-bookmarks>
+    <div id={CLIP_BOOKMARKS_ID} className="mb-6 scroll-mt-[calc(var(--app-header-h)+44px+1rem)]" data-clip-bookmarks>
       <h3 ref={heading} tabIndex={-1} className="font-display text-lg mb-1 outline-none">Bookmarks</h3>
       <p role="status" className="sr-only">{said}</p>
       {rows.length === 0 ? (

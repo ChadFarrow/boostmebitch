@@ -263,7 +263,7 @@ if (process.env.PLAYLISTS) { // a build with community playlists
   // That build has clips too.
   console.log('\n3c. "My bookmarks" closes the player and lands on the heading of the list');
   const HEAD = `document.querySelector('#clip-bookmarks h3')`;
-  const LANDED = `location.pathname === '/podcasts/clips' && !${PLAYER_UP} && document.activeElement === ${HEAD} && (() => { const y = ${HEAD}.getBoundingClientRect().top; return y >= document.querySelector('header').getBoundingClientRect().bottom - 1 && y < innerHeight / 2; })()`;
+  const LANDED = `location.pathname === '/podcasts/clips' && !${PLAYER_UP} && document.activeElement === ${HEAD} && (() => { const y = ${HEAD}.getBoundingClientRect().top; return y >= document.querySelector('nav[aria-label="Podcasts"]').getBoundingClientRect().bottom && y < innerHeight / 2; })()`;
   const where = () => js(`JSON.stringify([location.pathname + location.hash, ${PLAYER_UP}, Math.round(${HEAD}?.getBoundingClientRect().top), document.activeElement?.outerHTML.slice(0, 90)])`);
   await signedInPlayerOpen(() => js(`(() => { document.body.style.minHeight = '3000px'; window.scrollTo(0, 60); return 1; })()`));
   for (const from of ['from another page', 'with the clips page open under the player']) {
