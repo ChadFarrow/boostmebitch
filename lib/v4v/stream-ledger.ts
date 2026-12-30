@@ -818,6 +818,8 @@ function leaps(ledger: StreamLedger, nowMs: number, positionSec: number): boolea
     || posMs > (nowMs - ledger.lastTickMs) * STREAM_TOP_SPEED + STREAM_SEEK_TOLERANCE_MS;
 }
 
+const MAX_TICK_EDGES = 200;
+
 /**
  * The moments to count between the last tick and now: the edges of the song windows in between,
  * then now. A phone can hold the timer back while the sound goes on, and a tick of four
@@ -827,8 +829,10 @@ function leaps(ledger: StreamLedger, nowMs: number, positionSec: number): boolea
 export function tickSteps(ledger: StreamLedger, nowMs: number, positionSec: number, edges: readonly number[]): Array<{ nowMs: number; positionSec: number }> {
   const { lastTickMs, lastPositionSec: from } = ledger;
   const wall = nowMs - lastTickMs;
-  const inside = wall <= STREAM_LONG_TICK_MS || leaps(ledger, nowMs, positionSec) ? []
+  const all = wall <= STREAM_LONG_TICK_MS || leaps(ledger, nowMs, positionSec) ? []
     : [...new Set(edges)].filter((e) => e > from && e < positionSec).sort((a, b) => a - b);
+  // Each step reads all windows again, so the thousands that a hostile feed can name would hold the page.
+  const inside = all.length > MAX_TICK_EDGES ? [] : all;
   return [
     // A hair before the edge, so the time up to it goes to what played until there.
     ...inside.map((e) => ({ nowMs: Math.round(lastTickMs + wall * ((e - from) / (positionSec - from))), positionSec: e - 0.001 })),

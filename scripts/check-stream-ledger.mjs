@@ -864,7 +864,8 @@ console.log('\nper-track guard constants');
   // The ordering is the contract: the debounce must outlast the minimum, or a
   // socket flap could restart a run AND clear the debounce, paying one song
   // twice. Assert the relationship rather than just the two numbers.
-  check('the debounce outlasts the minimum, so a flap cannot double-pay',
+  // For talk it is the seconds of a flap: a second talk is one of its own, and the watcher holds a drop (`dropHolds`).
+  check('for a song the debounce outlasts the minimum, so a flap cannot double-pay',
     STREAM_TRACK_CREDIT_DEBOUNCE_MS > STREAM_TRACK_MIN_PLAY_MS, true);
 }
 
@@ -1801,6 +1802,8 @@ console.log('\nstreamTick — each value block pays once, when it was heard to i
     check('…per minute, each second goes to who played', near(long(from60, 240, RATE)), 'show=60 t:a=120 t:b=60');
     check('no time is lost or made in the steps, but the hair before an edge', 240_000 - long(from60, 240, TRACK).billedMs <= 3 && long(from60, 240, TRACK).billedMs <= 240_000, true);
     const from90 = { ...from60, lastPositionSec: 90 };
+    // A real tick of some minutes holds a few edges. A feed that names thousands must not hold the page.
+    check('4000 windows of a hostile feed in one tick: one step', tickSteps(from90, T0 + 240_000, 330, Array.from({ length: 4000 }, (_, i) => 100 + i / 20)).length, 1);
     check('an ordinary tick is one step, also over an edge', tickSteps({ ...from90, lastPositionSec: 99.5 }, T0 + 1000, 100.5, [100]).length, 1);
     check('a jump is one step', tickSteps(from90, T0 + 3000, 290, [100, 220]).length, 1);
     check('a sleep of the laptop is one step: the place did not move', tickSteps(from90, T0 + 3_600_000, 91, [100]).length, 1);
@@ -2159,6 +2162,9 @@ check('a correction asks who plays, at the place that it counted last, and a son
   const watcher = readFileSync(new URL('../lib/v4v/live-value.ts', import.meta.url), 'utf8');
   check('the watcher tells silence from an answer',
     [/const noTalk = !w\.closeSocket \|\| w\.noPayee === 'default' \? undefined : w\.noPayee;/, /\(same \? \{\} : \{ noTalk: 'silent' \}\)/, /w\.noPayee = block \? 'silent' : why;/, /noPayee: 'silent',/].map((re) => re.test(watcher)).join(), 'true,true,true,true');
+  check('…and a drop holds what plays, before each target that the feed names',
+    [/if \(why === 'silent' && w\.socketOwns\) w\.droppedMs = Date\.now\(\);\s*w\.noPayee = block/.test(watcher),
+      (watcher.match(/if \(dropHolds\(w\.droppedMs, Date\.now\(\), bucketKey, target\?\.bucketKey\)\) return;\s*setTarget\(/g) ?? []).length].join(), 'true,2');
   check('streaming.ts never REPLACES a context\'s splits map', /\b(?:ctx|c)\.splits\s*=[^=]/.test(engine), false);
   check('the /api/value-splits fetch carries a timeout signal',
     /fetch\(`\/api\/value-splits[^`]*`,\s*\{\s*signal: AbortSignal\.timeout\(/.test(engine), true);

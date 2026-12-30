@@ -121,7 +121,9 @@ const TRACKS = [7, 8, 9].map((k) => ({
 }));
 const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: listed(WINDOWS) }), item(SHOW, 1, 'Both item 1'), item(SHOW, 2, 'Both item 2', { valueTimeSplits: listed(LAST) }), item(SHOW, 3, 'Both item 3', { valueTimeSplits: listed(GAP) }),
   // A broadcast whose push channel cannot connect: the test browser refuses each outside socket.
-  item(SHOW, 4, 'Both item 4', { liveStatus: 'live', liveStartTime: Math.floor(Date.now() / 1000) - 600, liveValue: { uri: 'https://channel.example.invalid/event?event_id=e2e', protocol: 'socket.io' } })];
+  item(SHOW, 4, 'Both item 4', { liveStatus: 'live', liveStartTime: Math.floor(Date.now() / 1000) - 600, liveValue: { uri: 'https://channel.example.invalid/event?event_id=e2e', protocol: 'socket.io' } }),
+  // …and one with no such channel: its feed is all it says.
+  item(SHOW, 16, 'Both item 16', { liveStatus: 'live', liveStartTime: Math.floor(Date.now() / 1000) - 600 })];
 /** An album of six files of three seconds. */
 const BITS = { id: 900964, podcastGuid: 'bada5500-0000-4000-8000-000000000004', title: 'E2E Bit Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/b4.xml', value: pays('Bits', 60) };
 const BIT_SONGS = [10, 11, 12, 13, 14, 15].map((k) => ({ ...item(BITS, k, `Both bit ${k}`), duration: 3, enclosureUrl: `${HOST}/bit.wav?k=${k}` }));
@@ -140,6 +142,8 @@ const { send, js, until, tap } = page;
 const skip = (ms) => page.skip(ms, { slice: 1000, settle: 5 });
 const legs = [];
 let splitsLate = 0;
+/** The feed says that the live show is over. */
+let liveOver = false;
 page.on(async (m) => {
   if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') { legs.push(JSON.parse(m.params.payload)); return; }
   if (m.method === 'Runtime.exceptionThrown') { pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
@@ -159,8 +163,8 @@ page.on(async (m) => {
       '/api/by-guid': { podcast: feed.podcast }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
       '/api/value-splits': { splits: ep === EPISODES[0] ? WINDOWS : ep === EPISODES[2] ? LAST : ep === EPISODES[3] ? GAP : [] },
       '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
-      '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [{ guid: EPISODES[4].guid, status: 'live' }] },
-      '/api/live-value': { split: null, signal: 'none', value: SHOW.value, liveStatus: 'live' },
+      '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: EPISODES.slice(4).map((e) => ({ guid: e.guid, status: 'live' })) },
+      '/api/live-value': { split: null, signal: 'none', value: SHOW.value, liveStatus: liveOver ? 'ended' : 'live' },
       '/api/btc-usd': { usd: 90_000 },
       '/api/playlist': { podcast: LIST, episodes: TRACKS, total: TRACKS.length, offset: 0, nextOffset: null, notFound: 0, couldNotAsk: 0, sourceShow: null },
     };
@@ -480,6 +484,17 @@ const SECTIONS = {
     const lines = [await says() ?? '', await meter('meter-channel')];
     t.ok('per track the player says that it waits for that channel, and names no time of a payment', lines.every((x) => / · waiting for the show's live channel, nothing is counted yet$/.test(x)), JSON.stringify(lines));
     t.equal('...and nothing is paid, and nothing waits', [paid(), await waiting()], [{}, 0]);
+    await fresh(PER_TRACK());
+    await tapRow('Both item 16');
+    t.ok('a live show with no such channel plays', await plays());
+    await skip(40_000); await wait(300);
+    t.ok('it is one block: the player says that the end of the show sends the amount', / · 300 sats when the show ends$/.test(await says() ?? ''), await says());
+    t.equal('...and before that nothing is paid', paid(), {});
+    liveOver = true;
+    for (let i = 0; i < 12 && !legs.length; i += 1) { await skip(10_000); await wait(200); }
+    await skip(3000); await wait(300);
+    t.equal('the feed says that the show is over while it plays: the amount, once', [paid(), await waiting()], [{ Show: 300 }, 0]);
+    liveOver = false;
   },
   /** A feed says how long its songs are, so it must not say how often the listener pays. */
   async bits(t) {
@@ -754,6 +769,8 @@ const SECTIONS = {
     await flip('rate');
     t.equal('both off', [(await stored()).stream_mode, await said()], ['none', 'Both amounts are off, so nothing streams.']);
     t.ok('...and the line says that nothing streams', /Both amounts are off, so nothing streams\./.test(await words()), await words());
+    t.equal('...so the ON of the main switch is grey, with a dashed edge', await js(`(() => { const b = ${TOP}.querySelector('[data-menu-row="streaming"] [data-row-onoff]'), c = getComputedStyle(b);
+      return [b.textContent, c.borderTopStyle, c.color === getComputedStyle(${ROW('rate')}.querySelector('[data-row-onoff]')).color]; })()`), ['On', 'dashed', true]);
     await shots('settings-none');
     await js(`${SWITCH('rate')}.focus()`);
     for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, ...(type === 'keyDown' ? { text: ' ' } : {}) });

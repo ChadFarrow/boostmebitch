@@ -136,6 +136,19 @@ export function noPayee(data: unknown): NoPayee {
   return Object.keys(data).length === 0 ? 'default' : 'nobody';
 }
 
+export const LIVE_DROP_HOLD_MS = 60_000;
+
+/**
+ * The channel dropped at `droppedMs` (0 = it did not), and the feed names another block than the
+ * one that plays. A channel is back in seconds as a rule, and the feed of a show that has one can
+ * name an old song for hours: that song ended the talk and paid it, and the talk paid AGAIN once
+ * the channel was back (security review of #1142). So for a minute what plays goes on. After it
+ * the feed is all there is.
+ */
+export function dropHolds(droppedMs: number, nowMs: number, feedKey: string, playsKey: string | undefined): boolean {
+  return nowMs - droppedMs < LIVE_DROP_HOLD_MS && feedKey !== playsKey;
+}
+
 /**
  * Connect to a show's live-value channel. Returns a disposer.
  *

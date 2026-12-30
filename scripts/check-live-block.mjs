@@ -23,7 +23,7 @@
 // importable by plain Node because its only import is `import type` — keep it
 // that way.
 
-import { noPayee, parseLiveBlock } from '../lib/v4v/live-block.ts';
+import { LIVE_DROP_HOLD_MS, dropHolds, noPayee, parseLiveBlock } from '../lib/v4v/live-block.ts';
 
 let failures = 0;
 
@@ -199,6 +199,14 @@ console.log('noPayee — why a message names nobody to pay: silence is no answer
 check('an empty object: back to the show\'s own block', [noPayee({}), parseLiveBlock({})], ['default', null]);
 check('a block with nobody to pay', [noPayee({ title: 'Photo', type: 'chapter' }), parseLiveBlock({ title: 'Photo', type: 'chapter' })], ['nobody', null]);
 for (const [name, data] of [['nothing', undefined], ['null', null], ['a list', []], ['text', '']]) check(`${name} is silence`, noPayee(data), 'silent');
+
+console.log('dropHolds — a channel that drops is back in seconds, and the feed can still name an old song');
+// With that song the talk that plays ended and was paid, and was paid again once the channel was back.
+check('the feed names another block 5 seconds after the drop: what plays goes on', dropHolds(1_000, 6_000, 'track:old', ''), true);
+check('…also 59 seconds after it, and in a song', dropHolds(1_000, 60_000, 'track:old', 'track:now'), true);
+check('the block that plays is the one that the feed names: it is taken', dropHolds(1_000, 6_000, 'track:now', 'track:now'), false);
+check('a minute later the feed is all there is', dropHolds(1_000, 1_000 + LIVE_DROP_HOLD_MS, 'track:old', ''), false);
+check('a channel that never said a word holds nothing', dropHolds(0, Date.now(), 'track:old', ''), false);
 
 if (failures) {
   console.error(`\n${failures} live-block check(s) FAILED.`);

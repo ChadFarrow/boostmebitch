@@ -711,7 +711,8 @@ export function StreamRate({
           label="Streaming sats"
           value={description}
           note={DEVICE_ONLY ? <span data-device-only>This switch: this device only</span> : undefined}
-          trailing={<OnOffBox on={on} tone="bolt" />}
+          // On with both amounts off sends nothing, so it is not lit either.
+          trailing={<OnOffBox on={on} tone="bolt" idleWord={on && s.mode === 'none' ? 'On' : undefined} />}
         />
         {amounts}
         <div className="pl-8"><AmountSyncs ownAmount={false} /></div>
@@ -742,7 +743,7 @@ export function StreamRate({
         >
           Use default
         </button>
-        <StreamSwitch on={on} onChange={setOn} dimmed={following} />
+        <StreamSwitch on={on} onChange={setOn} dimmed={following || (on && s.mode === 'none')} />
         {/* The amounts sync, this switch never does; for one show nothing does. */}
         <DeviceOnly />
       </div>
@@ -893,7 +894,7 @@ function amountNow(s: StreamingStatus): { unit: 'rate' | 'track'; sats: number; 
     : { unit: 'rate', sats: s.ratePerMin, label: `${s.ratePerMin.toLocaleString()} sats/min` };
 }
 
-const ENDS = { track: 'the track ends', part: 'this part ends', episode: 'the episode ends' };
+const ENDS = { track: 'the track ends', part: 'this part ends', episode: 'the episode ends', show: 'the show ends' };
 /** Per track, why no amount is named: "0 sats accrued · next in 10m" promised a payment that never came. */
 const IDLE: Record<StreamIdle, string> = {
   channel: "waiting for the show's live channel, nothing is counted yet",
@@ -983,6 +984,9 @@ export function StreamMeter({ className = '' }: { className?: string }) {
                never the answer. Name the edge instead. */
             : status.settlesOnBlockChange
               ? ' · sends when the block changes'
+              // Per track, nothing goes out while nothing is owed.
+              : status.mode === 'track' && !status.accruedSats
+              ? null
               : status.msUntilSettle > 0
                 ? ` · next in ${mins}m`
                 : ' · due'}

@@ -690,7 +690,7 @@ export interface StreamingStatus {
    *  no fixed amount. With one, no countdown is shown. */
   endSats: number;
   /** What ends then. A part = no song that the app can prove: the show's own part, or a live segment. */
-  ends: 'track' | 'part' | 'episode';
+  ends: 'track' | 'part' | 'episode' | 'show';
   /** Set while there is no amount and no countdown to name. */
   idle: StreamIdle | null;
   accruedSats: number;
@@ -739,13 +739,13 @@ export interface StreamingStatus {
   lastErrorIndeterminate: boolean;
 }
 
-/** The seconds between two songs, too few to pay (`STREAM_TRACK_MIN_PLAY_MS`): name no amount for them. */
+/** The show's own part ends before enough of it has played to pay (`STREAM_TRACK_MIN_PLAY_MS`), as
+ *  the seconds between two songs do: name no amount for it. */
 function inGap(c: StreamContext, l: StreamLedger): boolean {
-  if (!isShowPart(l.run?.target) || c.episode.liveStatus === 'live') return false;
-  const from = partStart(windowsOf(c), l.lastPositionSec) ?? 0;
+  if (!l.run || !isShowPart(l.run.target) || c.episode.liveStatus === 'live') return false;
   let next = Infinity;
   for (const w of windowsOf(c) ?? []) if (w.startTime > l.lastPositionSec && w.startTime < next) next = w.startTime;
-  return (next - from) * 1000 < STREAM_TRACK_MIN_PLAY_MS;
+  return l.run.playedMs + (next - l.lastPositionSec) * 1000 < STREAM_TRACK_MIN_PLAY_MS;
 }
 
 function idleNow(c: StreamContext, l: StreamLedger): StreamIdle | null {
@@ -753,7 +753,16 @@ function idleNow(c: StreamContext, l: StreamLedger): StreamIdle | null {
   // No run: whether the block before is over says nothing of the payee of this one.
   if (!targetKnown(c, liveTargetSnapshot(), l.lastPositionSec, undefined)) return c.episode.liveStatus === 'live' ? 'channel' : 'payee';
   if (l.run?.again) return 'paid';
-  return l.billedMs > 0 ? 'nothing' : null; // before its first second an item has said nothing yet
+  // Null before the first second of an item, and of an amount that was changed in a pause.
+  return (l.run ? inGap(c, l) : l.billedMs > 0) ? 'nothing' : null;
+}
+
+/** What ends when the block that plays ends. */
+function endsNow(c: StreamContext, l: StreamLedger): StreamingStatus['ends'] {
+  if (!l.run || l.run.song) return 'track';
+  // No channel, and its feed has named no song: one block.
+  if (c.episode.liveStatus === 'live') return c.episode.liveValue || c.splits.size ? 'part' : 'show';
+  return windowsOf(c)?.length ? 'part' : 'episode';
 }
 
 export function streamingStatus(): StreamingStatus {
@@ -783,7 +792,7 @@ export function streamingStatus(): StreamingStatus {
     mode: ctx?.mode ?? plan?.mode ?? 'rate',
     amountPerTrack: ctx?.amountPerTrack ?? plan?.amountPerTrack ?? 0,
     endSats,
-    ends: !ctx || !ledger?.run || ledger.run.song ? 'track' : ctx.episode.liveStatus === 'live' || windowsOf(ctx)?.length ? 'part' : 'episode',
+    ends: ctx && ledger ? endsNow(ctx, ledger) : 'track',
     idle: ctx && ledger && !endSats && !owed ? idleNow(ctx, ledger) : null,
     accruedSats: owed,
     msUntilSettle: ledger && !due ? msUntilSettle(ledger) : 0,

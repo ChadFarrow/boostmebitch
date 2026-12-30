@@ -30,7 +30,7 @@ import { createObservable } from '../pubsub';
 import { hasValueRecipients, fnvHash } from '../util';
 import { recordLivePlay, livePlayedSnapshot } from '../live-played';
 import { endedVerdict, STREAM_ENDED_OBSERVATIONS, trackBucket } from './stream-ledger';
-import { connectLiveValue, type LiveBlock, type NoPayee } from './live-block';
+import { connectLiveValue, dropHolds, type LiveBlock, type NoPayee } from './live-block';
 
 const POLL_MS = 20_000;
 /** Overlapping triggers (interval + focus + visibilitychange) debounce to this. */
@@ -187,6 +187,8 @@ let watching: {
   socketOwns: boolean;
   /** The channel's last word, when it named nobody to pay. */
   noPayee: NoPayee;
+  /** When a channel that named a block dropped, or 0. See `dropHolds`. */
+  droppedMs: number;
 } | null = null;
 
 export function liveTargetSnapshot(): LiveTarget | null {
@@ -321,6 +323,7 @@ function detach() {
  */
 function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null, why: NoPayee) {
   if (watching !== w) return;
+  if (why === 'silent' && w.socketOwns) w.droppedMs = Date.now();
   w.noPayee = block ? 'silent' : why;
   if (!block) {
     // Not "pay the host": a dropped socket is not evidence the set ended. Let
@@ -330,6 +333,7 @@ function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null, w
     return;
   }
   w.socketOwns = true;
+  w.droppedMs = 0;
   const split: ValueTimeSplit = {
     startTime: 0,
     duration: 0,
@@ -401,6 +405,7 @@ async function poll(force = false) {
       endedSeen: 0,
       socketOwns: false,
       noPayee: 'silent',
+      droppedMs: 0,
     };
   }
   const w = watching;
@@ -472,13 +477,9 @@ async function poll(force = false) {
     if (data.split && hasValueRecipients(data.split.value)) {
       // A resolved RSS signal always names a real remote item, so the fallback
       // id is only ever a belt-and-braces guard against a malformed one.
-      setTarget({
-        guid,
-        split: data.split,
-        signal: data.signal,
-        hostValue: w.baseValue,
-        bucketKey: trackBucket(data.split, `live:${payeesOf(data.split.value)}`),
-      });
+      const bucketKey = trackBucket(data.split, `live:${payeesOf(data.split.value)}`);
+      if (dropHolds(w.droppedMs, Date.now(), bucketKey, target?.bucketKey)) return;
+      setTarget({ guid, split: data.split, signal: data.signal, hostValue: w.baseValue, bucketKey });
       applyToStore(guid, data.split.value!);
       return;
     }
@@ -497,17 +498,13 @@ async function poll(force = false) {
     else if (sig && sig !== w.baselineSig) w.valueIsLive = true;
 
     if (w.valueIsLive && hasValueRecipients(data.value)) {
-      setTarget({
-        guid,
-        signal: 'value',
-        hostValue: w.baseValue,
-        split: { startTime: 0, duration: 0, value: data.value },
-        // No remote item to name — and none is invented, because that field
-        // ships as `remote_feed_guid`. The bucket is derived from the payees
-        // themselves: it turns over exactly when they do, which is the settle
-        // edge we need, and is stable across a replay of the same set.
-        bucketKey: `live:${sig}`,
-      });
+      // No remote item to name — and none is invented, because that field
+      // ships as `remote_feed_guid`. The bucket is derived from the payees
+      // themselves: it turns over exactly when they do, which is the settle
+      // edge we need, and is stable across a replay of the same set.
+      const bucketKey = `live:${sig}`;
+      if (dropHolds(w.droppedMs, Date.now(), bucketKey, target?.bucketKey)) return;
+      setTarget({ guid, signal: 'value', hostValue: w.baseValue, split: { startTime: 0, duration: 0, value: data.value }, bucketKey });
       applyToStore(guid, data.value);
       return;
     }
