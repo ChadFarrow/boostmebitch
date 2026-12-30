@@ -506,6 +506,9 @@ function MoreAboutThis() {
           </p>
         </>
       )}
+      {NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => (
+        <p key={x.id} className={p}>With My feed for {x.label.toLowerCase()}, {x.sends}</p>
+      ))}
       <p className={p}>
         Likes, replies, reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and
         profile edits go out only when you press them, and are public.

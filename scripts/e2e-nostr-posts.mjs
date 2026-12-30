@@ -61,6 +61,7 @@ const sections = {
     t.equal('...boosts on My feed, the rest on None', await now(), ['', ...kinds('My feed', 'None', 'None')]);
     t.equal('to look at the page writes nothing', await stored(), TWO ? [null, null, null] : [null, null, null, null]);
     t.ok('the old rows are gone', await js(`!document.querySelector('[data-nostr-send]') && !/When I boost|When I stream sats/.test(document.querySelector('main').textContent)`));
+    t.ok('"More about what is sent" tells what a SAVE sends', /With My feed for playlists, PUBLISH and SAVE also (send a public copy|tell Nostr apps)/.test(await js(`document.querySelector('[data-nostr-more]').textContent`)));
     await js('history.back()'); await until(`location.pathname === '/settings'`, 8000);
     t.equal('the list says it too', await P.value('group-nostr'), 'Posts: not picked yet');
   },
