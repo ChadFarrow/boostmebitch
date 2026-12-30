@@ -133,6 +133,10 @@ load 10 it still starts when 30% of the processor was free for the last 10 secon
 spike put the load at 71 with 65 to 71% of the processor free, and it stayed above 10 for minutes. On Linux
 a new test needs 1.5 GB of free memory and room for its processes and threads.
 
+**`streamusd` red with `price: undefined` in the first line of its log is the machine's line, not the app.** Node gives
+each address 250 ms to connect, and the laptop once needed 255 ms to the price service (2026-12-30), while `curl` got the
+price. Run it again with `NODE_OPTIONS=--network-family-autoselection-attempt-timeout=3000`.
+
 **A test space limits the processes and threads of its user** (1,650 on the laptop), and each Chrome
 takes about 170. At that limit Chrome does not fail: it opens, offers a tab, and the tab never
 answers, so a test waited until its time limit and was called slow or flaky (2026-12-26: of 8
