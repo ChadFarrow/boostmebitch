@@ -105,6 +105,7 @@ export const TESTS = {
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
   clippost: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }] },
   clipread: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg', 'webkit'] }, // Playwright's WebKit, not Chrome
+  clipsound: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg', 'webkit'] },
   clipbookmarks: { // its last part is in WebKit, where there is one
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,9', '2,8', '4', '6,7', '10'] },
