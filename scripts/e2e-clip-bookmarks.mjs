@@ -235,7 +235,7 @@ try {
     await js(`${q('[data-bookmark]')}.click()`);
     t.ok('a tap at the same place says that it is there', await until(`/^(Already b|B)ookmarked at /.test(${LINE})`, 3000), await js(LINE));
     await click('[data-bookmark-list]');
-    t.ok('LIST opens My clips on the bookmarks, with the player away', await until(`location.pathname === '/podcasts/clips' && !!${q('[data-clip-bookmark]')} && (() => { const r = ${q('[data-clip-bookmarks]')}.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight / 2; })()`, 20000), await js(`JSON.stringify([location.pathname, ${q('[data-clip-bookmarks]')}?.getBoundingClientRect().top])`));
+    t.ok('LIST opens My clips on the bookmarks, under the pinned bar, with the player away', await until(`location.pathname === '/podcasts/clips' && !!${q('[data-clip-bookmark]')} && (() => { const r = ${q('[data-clip-bookmarks]')}.getBoundingClientRect(); return r.top >= document.querySelector('nav[aria-label="Podcasts"]').getBoundingClientRect().bottom && r.top < innerHeight / 2; })()`, 20000), await js(`JSON.stringify([location.pathname, ${q('[data-clip-bookmarks]')}?.getBoundingClientRect().top])`));
     t.ok('...the focus is on its heading', await until(`document.activeElement?.innerText === 'Bookmarks'`, 5000));
   }
   if (runs(4)) {
