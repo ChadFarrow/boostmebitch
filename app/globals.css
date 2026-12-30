@@ -265,10 +265,11 @@ body::before {
            active:translate-y-px;
   }
   /* THE ACCOUNT MENU on a low screen (375 x 667, with the mini-player over the dock): its rows
-     are 44px and Settings names no groups, so all of it shows without a scroll. */
+     are 44px, Settings names no groups and the box has 12px over and under them, so all of it shows without a scroll. */
   @media (max-height: 700px) {
     .menu-rows [data-menu-row] { min-height: 2.75rem; padding-top: 0.25rem; padding-bottom: 0.25rem; }
     .menu-rows [data-menu-row="settings"] [data-row-value] { display: none; }
+    .card:has(> .menu-rows) { padding-top: 0.75rem; padding-bottom: 0.75rem; }
   }
   /* THE SETTINGS PAGE (`<SettingsPage>`): shared controls, at page size. The parts it holds
      also stand in a window or a menu, where small print is 11px and a button 27 to 38px. On a

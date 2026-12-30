@@ -21,7 +21,7 @@
 //   8. PLAYLISTS=1 is a build with clips too: "My bookmarks" stands under "My clips" with the number
 //      of the list that this person sees, and lands on its heading, with the focus there.
 //   6. 320 x 568 and 390: no horizontal overflow, and the last row is in reach above the dock.
-//      375 x 667 with something playing: all of it, with no scroll.
+//      375 x 667 and 390 x 844 with something playing: all of it, with no scroll.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { checker, exit, wait } from './cdp.mjs';
 import { openSignedInPage } from './signed-in-page.mjs';
@@ -139,11 +139,14 @@ for (const signedIn of [true, false]) {
 
 // The normal case on the smallest iPhone of today: the mini-player over the dock, nothing cut and no scroll.
 const PLAYING = { 'bmb:now_playing': JSON.stringify({ episode: { id: 7001, guid: 'menu-1', title: 'An episode', feedId: 71, feedTitle: 'A show', enclosureUrl: 'http://127.0.0.1:9/a.mp3', enclosureType: 'audio/mpeg', duration: 600 }, podcast: { id: 71, title: 'A show', url: 'http://127.0.0.1:9/feed.xml', podcastGuid: '00000000-0000-4000-8000-000000000071', medium: 'podcast' } }) };
-await P.size(375, 667); await P.start({ extra: PLAYING }); await until(`!!document.querySelector('[data-mini-player]')`, 15000);
-await P.openMenu(); await wait(500);
-const small = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(); return { need: m.scrollHeight, room: m.clientHeight, top: Math.round(b.top), bottom: Math.round(b.bottom), mini: Math.round(document.querySelector('[data-mini-player]').getBoundingClientRect().top), low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
-t.ok('375 x 667, something playing: the whole menu, no scroll, rows of 44 px', small.need <= small.room && small.bottom <= small.mini && small.low >= 44, JSON.stringify(small));
-if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/menu-small.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
+const shoot = async (name) => { if (!process.env.SHOTS) return; mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); };
+for (const [w, h] of [[375, 667], [390, 844]]) {
+  await P.size(w, h); await P.start({ extra: PLAYING }); await until(`!!document.querySelector('[data-mini-player]')`, 15000);
+  await P.openMenu(); await wait(500);
+  const small = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(); return { need: m.scrollHeight, room: m.clientHeight, top: Math.round(b.top), bottom: Math.round(b.bottom), mini: Math.round(document.querySelector('[data-mini-player]').getBoundingClientRect().top), low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
+  t.ok(`${w} x ${h}, something playing: the whole menu, no scroll, rows of 44 px`, small.need <= small.room && small.bottom <= small.mini && small.low >= 44, JSON.stringify(small));
+  await shoot(`menu-playing-${w}`);
+}
 
 if (process.env.PLAYLISTS) {
   console.log('\n7. My playlists');
@@ -185,11 +188,13 @@ if (process.env.PLAYLISTS) {
     await P.size(w, h, w < 1000);
     await P.start({ extra: { 'bmb:clip_bookmarks': list('a', 'b', 'c') } }); await P.openMenu();
     t.equal(`${w}: the number of this device's list`, await P.value('my-bookmarks'), '3');
+    await shoot(`bookmarks-menu-${w}`);
     await press(row('my-bookmarks'));
     t.ok(`${w}: it lands on the heading, with the focus, the menu closed`, await until(LANDED, 20000), await where());
     t.equal(`${w}: ...and the list has that many`, await js(`document.querySelectorAll('[data-clip-bookmark]').length`), 3);
     await wait(1500);
     t.ok(`${w}: ...and it stays there`, await js(LANDED), await where());
+    await shoot(`bookmarks-landed-${w}`);
     await js('window.scrollTo(0, 0)'); await wait(200);
     await P.openMenu(); await press(row('my-bookmarks'));
     t.ok(`${w}: a press on the page itself goes there again`, await until(LANDED, 5000), await where());

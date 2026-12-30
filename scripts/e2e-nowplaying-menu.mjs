@@ -31,6 +31,7 @@
 // does it; the album and its audio are answered here. NOTHING reaches a public
 // relay or Podcast Index.
 
+import { writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
@@ -269,6 +270,7 @@ if (process.env.PLAYLISTS) { // a build with community playlists
     await js(`${TRIGGER}.click()`);
     await until(`!!${MENU}`, 5000);
     t.ok(`${from}: the row is right under "My clips"`, await js(`${MENU}.querySelector('[data-menu-row="my-clips"]').nextElementSibling?.dataset.menuRow === 'my-bookmarks'`));
+    if (process.env.SHOTS) { await wait(400); writeFileSync(`${process.env.SHOTS}/bookmarks-over-player.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
     await js(`${MENU}.querySelector('[data-menu-row="my-bookmarks"]').click()`);
     t.ok('...the player is closed, and the focus is on "Bookmarks", in sight', await until(LANDED, 20000), await where());
     await wait(1200); // past the slide, and the scroll that the player's lock puts back
