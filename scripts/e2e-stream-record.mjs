@@ -269,6 +269,7 @@ async function shot(name) {
   const r = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(join(SHOTS, `${name}.png`), Buffer.from((r.result ?? r).data, 'base64'));
 }
+const shotRow = async (name) => { if (!SHOTS) return; await js(`${ROW}.scrollIntoView({ block: 'center' })`); await wait(200); await shot(name); };
 const of = (e) => ids(e).join(' ');
 const SONG = (n) => `guid:${uuid(20 + n)} item:guid:${uuid(200 + n)}`;
 const IN = (k) => `guid:${SHOW.podcastGuid} item:guid:${uuid(100 + k)}`;
@@ -484,6 +485,7 @@ const SECTIONS = {
     t.equal('...and nothing more is asked in this session, while the sats go out', [payments().length > paid, asks(), records().length, (await waits()).length], [true, 1, 0, 0]);
     await openRow();
     t.ok('the switch says so', /your signer said no/.test(await rowText()), await rowText());
+    await shotRow('row-no-phone');
     await tap(TOGGLE); await wait(200); await tap(TOGGLE); await wait(200);
     await leaveSettings(js);
     await hearAndPay();
@@ -497,6 +499,9 @@ const SECTIONS = {
     await skip(66_000); await rest();
     await hearAndPay();
     t.equal('...and is not asked again in this session: later records wait', [asks(), records().length, (await waits()).length > 0], [1, 0, true]);
+    await openRow();
+    t.ok('...and the row says it, with how many wait', /did not answer.*[1-9] not sent yet/.test(await rowText()), await rowText());
+    await shotRow('row-silent-phone');
     signerSays = 'yes';
     await open(SHOW);
     await skip(3000); await rest();
@@ -510,6 +515,7 @@ const SECTIONS = {
     t.equal('a signer that answers with another account: no record, and it is asked once', [asks(), records().length, second.events.size], [1, 0, 0]);
     await openRow();
     t.ok('...and the switch says what is wrong', /answered with another account/.test(await rowText()), await rowText());
+    await shotRow('row-other-phone');
     signerOf = ME;
 
     // The switch goes off with records that wait.
@@ -550,12 +556,19 @@ const SECTIONS = {
     refusal = 'invalid: bad event id';
     await hearAndPay();
     t.equal('the only relay says no to a record for good: it does not wait', [asks(), records().length, (await waits()).length], [1, 0, 0]);
-    await hearAndPay();
     refusal = null;
-    const behind = (await waits()).length;
-    await open(SHOW);
-    await rest(); await rest();
-    t.equal('...and the ones behind it go out at the next open', [behind > 0, records().length, (await waits()).length], [true, behind, 0]);
+    await hearAndPay();
+    t.equal('...and the next one goes out, on the same relay', [asks(), records().length, (await waits()).length], [2, 1, 0]);
+
+    // The only relay refuses the kind: it is not asked again now, and the row says so.
+    await begin(signedIn(ME), SHOW, 'Record item 1');
+    refusal = 'blocked: kinds not supported';
+    await hearAndPay();
+    await hearAndPay();
+    t.equal('no relay takes the kind: the second record waits', [asks(), records().length, (await waits()).length], [1, 0, 1]);
+    await openRow();
+    t.ok('...and the row says so', /Your relays refused these records.*1 not sent yet/.test(await rowText()), await rowText());
+    await shotRow('row-relays-phone');
   },
   /** The switch on the settings page. */
   async row(t) {
@@ -575,7 +588,7 @@ const SECTIONS = {
     await shot('row-on-phone');
     const nostr = (label) => tap(`[...document.querySelectorAll('[data-menu-screen="posting"] button[aria-pressed]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`);
     await nostr('Anonymous'); await wait(200);
-    t.ok('boosts on Anonymous: the row says that nothing goes out', /Nothing goes out now.*Anonymous/.test(await rowText()), await rowText());
+    t.ok('boosts on Anonymous: the row says that nothing goes out', /Nothing goes out, and nothing is kept for later.*Anonymous/.test(await rowText()), await rowText());
     await shot('row-held-phone');
     await nostr('My feed'); await wait(200);
     await width(1280, 800); await wait(300);
@@ -584,6 +597,33 @@ const SECTIONS = {
     await width(375);
     await tap(TOGGLE); await wait(200);
     t.equal('...and off again', await state(), 'false');
+    // The other states of the row, as pictures and at the same width.
+    const looks = async (name, seed, says) => {
+      await fresh(seed);
+      await openRow();
+      const said = await rowText();
+      t.ok(`375 wide, ${name}: the row says why, with no sideways scroll`, says.test(said) && await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), said);
+      await shotRow(`row-${name}-phone`);
+    };
+    await looks('dont-post', signedIn(ME, { 'bmb:share_nostr': '0' }), /Nothing goes out.*Don’t post/);
+    await looks('name', signedIn(ME, { 'bmb:stream_name': 'anonymous' }), /Nothing goes out.*My name/);
+    await looks('amber', signedIn(ME, { 'bmb:signer': 'amber' }), /No public record with Amber.*Your sats still stream/);
+    await looks('light', signedIn(ME, { 'bmb:theme': 'light' }), /public record/);
+    await tap(`document.querySelector('[data-nostr-more] summary')`); await wait(300);
+    await js(`document.querySelector('[data-nostr-more]').scrollIntoView({ block: 'center' })`); await wait(200);
+    await shot('more-light-phone');
+    const privacy = async (name, w, h) => {
+      await width(w, h);
+      await send('Page.navigate', { url: `${APP}/privacy` });
+      const P = `[...document.querySelectorAll('p')].find((p) => p.textContent.includes('When I stream sats'))`;
+      t.ok(`the privacy page names the record, ${w} wide, with no sideways scroll`, await until(`!!${P}`, 10000) && await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
+      await js(`${P}?.scrollIntoView({ block: 'center' })`); await wait(400);
+      await shot(name);
+    };
+    await fresh(signedIn(ME));
+    await privacy('privacy-phone', 375);
+    await privacy('privacy-desktop', 1280, 800);
+    await width(375);
   },
 };
 const ROW = `document.querySelector('[data-nostr-send="streamed"]')`;

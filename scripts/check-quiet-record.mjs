@@ -18,7 +18,7 @@
 // types). The parts between them (the engine, the disk, the signer, the relays) are `e2e:streamrecord`.
 import { readFileSync } from 'node:fs';
 import {
-  maySignNow, NOT_THESE_RELAYS, quietRecord, readWaitingRecord, relayRefused, tooMany, WAITING_MAX, WAITING_MAX_AGE_SEC,
+  maySignNow, NOT_THESE_RELAYS, quietRecord, readWaitingRecord, relayRefused, relayRefusesKind, tooMany, WAITING_MAX, WAITING_MAX_AGE_SEC,
 } from '../lib/nostr/quiet-record.ts';
 import { boostSentence, paidPlaces, streamSentence } from '../lib/util.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
@@ -154,6 +154,7 @@ for (const [said, no] of [['blocked: kinds not supported', true], ['kinds not su
   ['rate-limited: slow down', false], ['error: database', false], ['publish timed out', false], ['connection timed out', false], ['websocket error', false], ['relay connection closed', false], ['duplicate url', false], ['', false]]) {
   check(`"${said}": ${no ? 'not asked again in this session' : 'no refusal'}`, relayRefused(said), no);
 }
+check('one bad event is no refusal of the kind', ['invalid: bad event id', 'invalid: created_at is too old', 'invalid: unknown kind', 'blocked: kinds not supported', 'kinds not supported', 'rate-limited: slow down', ''].map(relayRefusesKind), [false, false, true, true, true, false, false]);
 check('two relays never get one', NOT_THESE_RELAYS, ['relay.onlyboosts.social', 'relay.wavlake.com']);
 const many = Array.from({ length: WAITING_MAX + 2 }, (_, i) => ({ id: `r${i}`, at: 1000 + i }));
 check('too many wait: the oldest go', tooMany(many, 1200), ['r1', 'r0']);

@@ -151,13 +151,16 @@ export function maySignNow(signer: 'local' | 'extension' | 'bunker' | 'amber', o
 }
 
 /**
- * Did the relay ANSWER that it does not take this? Then it is not asked again in this session:
- * `relay.fountain.fm` closes with "kinds not supported", and a payment comes every few minutes.
- * No answer, or a relay that is busy, is no such thing.
+ * Did the relay ANSWER that it does not take this? No answer, or a relay that is busy, is no such
+ * thing. One that refuses the KIND (below) is not asked again in this session: `relay.fountain.fm`
+ * closes with "kinds not supported", and a payment comes every few minutes.
  */
 export function relayRefused(reason: string): boolean {
   return !!reason && !/^(rate-limited|error):|timed out|websocket|connection|invalid url|duplicate|failed to|network/i.test(reason);
 }
+
+/** `invalid:` is about THIS event (its id, its date), unless it names the kind: the next one can be fine. */
+export const relayRefusesKind = (reason: string): boolean => relayRefused(reason) && !/^invalid:(?!.*\bkind)/i.test(reason);
 
 /** Relays that never get one: they are for boost notes, and what reads them shows each event as a boost. */
 export const NOT_THESE_RELAYS = ['relay.onlyboosts.social', 'relay.wavlake.com'];

@@ -77,8 +77,10 @@ version was switched off that day.
   only. It leaves the disk BEFORE the signer sees it, so a page that dies cannot ask twice.
 - One "no" drops all that wait and asks nothing more in this session. Silence asks nothing more
   either, but keeps what waits for the next open, and so does an answer with another account's
-  key. The switch off and on again clears all three, and so does another account.
-- A record that each relay ANSWERED no to is dropped: it must not stop the ones behind it.
+  key. The switch off and on again clears all three. Each account has its own.
+- A record that each relay ANSWERED no to is dropped: it must not stop the ones behind it. A relay
+  that refuses the KIND is not asked again in this session; `invalid:` is about one event.
+- The switch's row says what holds the records back, and how many wait.
 - The switch off, "Don't post", "Anonymous" or "None" drops what waits for that account: a record goes
   out only under a choice that still holds.
 - `created_at` is the moment the payment settled, also when it is signed a day later.

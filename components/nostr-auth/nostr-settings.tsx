@@ -1,7 +1,7 @@
 'use client';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { removeBookmarkList, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
-import { quietEnd, subscribeQuietRecords } from '@/lib/nostr/quiet-record-run';
+import { quietEnd, quietWaiting, subscribeQuietRecords } from '@/lib/nostr/quiet-record-run';
 import { signerKind } from '@/lib/nostr/quiet-signer';
 import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings, subscribeStreamName } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
@@ -107,6 +107,7 @@ function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTyp
 function StreamRecordRow({ type, npub, boosts }: { type: NostrSendType & { id: 'streamed' }; npub: string; boosts: 'self' | 'site' | 'off' }) {
   const [on, setOn, visitOnly] = useNostrSend('streamed', npub);
   const end = useSyncExternalStore(subscribeQuietRecords, quietEnd, () => null);
+  const waiting = useSyncExternalStore(subscribeQuietRecords, () => quietWaiting(npub), () => 0);
   const name = useSyncExternalStore(subscribeStreamName, () => storage.streamName.get(), () => 'name');
   const signer = signerKind();
   const frame = { id: 'send-streamed', data: { 'data-nostr-send': 'streamed' }, glyph: type.glyph, label: SEND_LABELS.streamed };
@@ -114,11 +115,12 @@ function StreamRecordRow({ type, npub, boosts }: { type: NostrSendType & { id: '
   if (signer === 'amber' && !on) return <MenuRowFrame {...frame} value={amber} />;
   const held = !on ? null
     : signer === 'amber' ? amber
-      : boosts !== 'self' ? `Nothing goes out now: “When I boost” is on ${boosts === 'off' ? '“Don’t post”' : '“Anonymous”'}.`
-        : name !== 'name' ? 'Nothing goes out now: the name on streamed payments is not “My name” (Wallet and payments).'
+      : boosts !== 'self' ? `Nothing goes out, and nothing is kept for later: “When I boost” is on ${boosts === 'off' ? '“Don’t post”' : '“Anonymous”'}.`
+        : name !== 'name' ? 'Nothing goes out, and nothing is kept for later: the name on streamed payments is not “My name” (Wallet and payments).'
           : end === 'no' ? 'Stopped: your signer said no. Turn this off and on to try again.'
             : end === 'other' ? 'Your signer answered with another account. Change the account there. The app asks again the next time you open the app.'
-              : end === 'silent' ? 'Your signer did not answer. The app asks it again the next time you open the app.' : null;
+              : end === 'silent' ? 'Your signer did not answer. The app asks it again the next time you open the app.'
+                : end === 'relays' ? 'Your relays refused these records. The app tries again the next time you open the app.' : null;
   return (
     <SwitchRow
       {...frame}
@@ -127,7 +129,7 @@ function StreamRecordRow({ type, npub, boosts }: { type: NostrSendType & { id: '
       text={held ?? `${type.sends}${signer === 'local' ? '' : ' If your signer asks each time, choose “always allow” there for kind 3369.'}`}
       warn={!!held}
       visitOnly={visitOnly}
-      note={DEVICE_ONLY ? 'This device only' : undefined}
+      note={[on && waiting && `${waiting} not sent yet`, DEVICE_ONLY && 'This device only'].filter(Boolean).join(' · ') || undefined}
     />
   );
 }
