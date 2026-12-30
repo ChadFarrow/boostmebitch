@@ -40,7 +40,8 @@ const wav = (seconds, rate = 8000, bits = 8) => {
   return b;
 };
 const LONG = wav(1800);
-const SHORT = wav(6);
+const SHORT_SEC = 10;
+const SHORT = wav(SHORT_SEC);
 // 48 KB/s, because Chrome reads blocks of 32 KB and a paced 8 KB/s never starts.
 const LIVE_BYTES = 48_000;
 const LIVE = wav(600, LIVE_BYTES / 2, 16);
@@ -97,7 +98,7 @@ const item = (k, file, extra = {}) => ({
   duration: 1800, enclosureUrl: `${HOST}/${file}?k=${k}`, enclosureType: 'audio/wav', value: pays(`Host ${k}`, k + 1), ...extra,
 });
 const EPISODES = [
-  item(0, 'long.wav'), item(1, 'long.wav'), item(2, 'short.wav', { duration: 6 }),
+  item(0, 'long.wav'), item(1, 'long.wav'), item(2, 'short.wav', { duration: SHORT_SEC }),
   item(3, 'live.wav', { liveStatus: 'live', duration: 0 }),
   item(4, 'long.wav', { valueTimeSplits: WINDOWS.map(({ value: _, ...w }) => w) }),
 ];
@@ -190,9 +191,11 @@ async function listener(t) {
   async function domains({ send }) {
     await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
     await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
-    await send('Runtime.addBinding', { name: '__leg' });
+    await send('Runtime.addBinding', { name: '__leg' }); await send('Inspector.enable');
   }
   const one = await prepare(await space.openTab(), 'one');
+  let crashed = false;
+  one.on((m) => { if (m.method === 'Inspector.targetCrashed') crashed = true; });
 
   // --- what a page says and does -----------------------------------------------------------------
   const nowK = (tab = one) => tab.js(`Number((/Held item (\\d+)/.exec(${BAR}) ?? [])[1] ?? -1)`);
@@ -231,7 +234,14 @@ async function listener(t) {
   /** The phone ends the page (no event reaches it), or the listener closes it (`closed`: it
    *  gets its `pagehide`), and the listener opens the app again. */
   async function reopen({ edit = null, closed = false } = {}) {
-    if (!closed) await Promise.race([one.send('Page.crash').catch(() => {}), wait(1000)]);
+    if (!closed) {
+      // Chrome says when the page is gone. After a fixed second, on a busy machine, the next
+      // command went to the page that was going, and no answer ever came: the section hung.
+      crashed = false;
+      void one.send('Page.crash').catch(() => {});
+      for (let i = 0; i < 300 && !crashed; i++) await wait(50);
+      if (!crashed) throw new Error('the page did not end after Page.crash');
+    }
     await one.send('Page.navigate', { url: `${APP}/llms.txt` });
     await domains(one);
     await one.until('document.readyState === "complete"');
@@ -331,9 +341,12 @@ section(2, 'After a cold start, paused: not by the timer, not when the page come
   paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
 });
 
-section(3, 'A show with songs, after a cold start: the songs load late, and each artist gets their own', async (t, { legs, press, records, owed, fresh, reopen, hear, payments, paidOnce, setSplitsLate }) => {
+section(3, 'A show with songs, after a cold start: the songs load late, and each artist gets their own', async (t, { one, legs, press, records, owed, fresh, reopen, hear, payments, paidOnce, setSplitsLate }) => {
   await fresh();
   await hear(4);
+  // Counted from the moment the songs are read: what is heard before that is the show's.
+  t.ok('song 1 has its first sats', await one.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && /"t:/.test(localStorage.getItem(k)))`, 15000));
+  await wait(3300); // three ticks more
   const mark = legs.length;
   setSplitsLate(2500);
   await reopen({ closed: true });
@@ -576,11 +589,14 @@ section(11, 'The last item plays to its end: paid at the end, not at a press tha
   const mark = legs.length;
   await tapRow(2);
   await plays();
-  t.ok('it ends', await one.until(`${AU}.ended`, 12000));
+  t.ok('it ends', await one.until(`${AU}.ended`, 20000));
   await settle();
   const got = payments(mark);
   t.equal('one payment, to the item\'s receivers', got.map((p) => Object.keys(p.to)), [['Host 2', 'Host 2 helper']]);
-  t.ok('…for what was heard', got[0]?.sats >= 40, `${got[0]?.sats}`);
+  // The engine counts whole ticks of 1 s: the part of a second before the first one and after the
+  // last one stays with the listener, and a start costs up to two of them. So 3 s of the item at most.
+  const heard = SHORT_SEC * 10;
+  t.ok('…for what was heard, and no more', got[0]?.sats >= heard - 30 && got[0]?.sats <= heard, `${got[0]?.sats} of ${heard}`);
   const after = legs.length;
   await reopen();
   await press();
@@ -647,12 +663,15 @@ section(13, 'The wallet is not back yet at the press: the sats go when it is', a
   t.ok('…with all that waited', p[0]?.sats >= waits, `${p[0]?.sats} of ${waits}`);
 });
 
-section(14, 'The app was killed while it played: its sats go out once, when nobody else can be playing them', async (t, { legs, plays, press, tapRow, owed, fresh, reopen, payments, settle, paidOnce }) => {
+section(14, 'The app was killed while it played: its sats go out once, when nobody else can be playing them', async (t, { legs, plays, press, tapRow, records, owed, fresh, reopen, payments, settle, paidOnce }) => {
   await fresh();
   await tapRow(0);
   await plays();
   await wait(5000);
-  t.ok('the first seconds heard are on the disk at once', (await owed(0)) > 0, `${await owed(0)}`);
+  // Any part of a sat counts: the first tick that hears sound writes what it has, and that can be
+  // 0.07 sats. The next write is 10 s later, so whole sats here are a matter of luck.
+  const first = (await records()).filter((r) => r.key.endsWith(guid(0)));
+  t.ok('the first seconds heard are on the disk at once', first.length === 1 && first[0].open === true && first[0].buckets[''] > 0, JSON.stringify(first.map(({ buckets, open }) => ({ buckets, open }))));
   await wait(8000); // one more write of the running balance (every 10 s)
   const mark = legs.length;
   // Two minutes later: a page that plays writes at least once a minute.

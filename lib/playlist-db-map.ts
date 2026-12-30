@@ -31,6 +31,9 @@ export interface DbTrackRow {
   image: unknown;
   publishedAt: unknown;
   chaptersUrl: unknown;
+  /** These two become `Episode.searchText` and nothing else. */
+  album?: unknown;
+  artist?: unknown;
   /** Read only to REFUSE the row — see `dbRowToEpisode`. Never mapped. */
   valueTimeSplits: unknown;
   /** Read only to REFUSE the row — see `dbRowToEpisode`. Never mapped. */
@@ -108,6 +111,8 @@ export function dbRowToEpisode(
   if (typeof row.chaptersUrl === 'string' && /^https?:\/\//i.test(row.chaptersUrl)) {
     ep.chaptersUrl = row.chaptersUrl;
   }
+  const searchText = [row.album, row.artist].filter((x): x is string => typeof x === 'string' && !!x.trim()).join(' ');
+  if (searchText) ep.searchText = searchText.slice(0, 300);
   const published = pubDate(row.publishedAt);
   if (published) ep.datePublished = published;
   if (opts.playlistGroup) ep.playlistGroup = opts.playlistGroup;

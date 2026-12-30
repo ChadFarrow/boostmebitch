@@ -488,7 +488,7 @@ async function openedAtSignIn(acct, backup, extra) {
   t.ok('...from the backup put there', decrypted.includes(backup.content));
   return up;
 }
-// Disconnect is on the "Wallet settings" screen (#806), as a person reaches it:
+// Disconnect is on the "Backup and disconnect" screen (#806), as a person reaches it:
 // the row first, then the button.
 const SETTINGS_ROW = `document.querySelector('[role="dialog"] [data-wallet-row="settings"]')`;
 async function pressDisconnect() {

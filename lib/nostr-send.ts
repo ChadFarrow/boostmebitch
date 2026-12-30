@@ -10,23 +10,28 @@
 //   - Each type has ONE choice per account (`storage.nostrSend`), OFF until the person ticks
 //     it. Once ticked it stays ticked for every next save, also after a reload, until they
 //     untick it. No second question, no reminder.
-//   - The box beside the type's SAVE and the switch on "Nostr settings" (the account menu)
+//   - The box beside the type's SAVE and the switch on "Nostr settings" (Settings › Nostr)
 //     show and change that one value (`useNostrSend`, lib/use-nostr-send.ts).
 //   - A type is OFFERED only where it can do something: its feature is on in this build and
 //     this build writes its Nostr event. Signed out, and under the browser's own key for
 //     playlists, there is no account to send as, so there is no box and no switch.
 //
 // A NEW TYPE IS ONE LINE in `NOSTR_SEND_TYPES`, then one `maySendToNostr(type, npub)` (or
-// `useNostrSend`) before its publish. Nothing else reads the storage key. Clips came here from
-// their own key, `bmb:clip_nostr:<npub>` (#987): `storage.nostrSend` still reads an account's
-// saved choice there until the first change writes the new key, so a person who ticked it
-// before the move finds it ticked.
+// `useNostrSend`) before its publish. Nothing else reads the storage key.
+//
+// THE PUBLIC RECORD OF A STREAMED PAYMENT IS NOT HERE (kind 3369, alpha only): it is a choice of
+// three, `storage.streamRecordAs` and `<StreamRecordChoice>` (docs/value-playback.md).
+//
+// A YES IS FOR WHAT THE WORDS SAID. When a type begins to send something that more people see,
+// it gets a NEW id, so that nobody's old yes covers it.
+//
+// CLIPS ARE NOT HERE since 2026-12-29: a clip is posted by a button once its video is made, and SAVE
+// sends nothing. Their old ids (`clips`, `clipposts`, `clipvideos`) are read by nothing. Never use one again.
 // docs/nostr.md, "What this app signs, and who asked".
 
 import { storage } from './storage';
 import { COMMUNITY_PLAYLISTS_ON } from './curated-playlists';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from './nostr-playlists-flag';
-import { CLIP_EVENTS_ON } from './clips-flag';
 
 export interface NostrSendType {
   /** The storage key's part, and `data-nostr-send` on the switch. Never renamed: a saved yes lives under it. */
@@ -50,13 +55,6 @@ export const NOSTR_SEND_TYPES = [
       ? 'PUBLISH and SAVE also tell Nostr apps about the playlist: a short public note, signed with your key, that points to its feed.'
       : 'PUBLISH and SAVE also send a public copy of the playlist, signed with your key. Each SAVE replaces it, also a change made to it in another app.',
     offered: COMMUNITY_PLAYLISTS_ON && (NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON),
-  },
-  {
-    id: 'clips',
-    label: 'Clips',
-    glyph: '✂', // the menu draws ScissorsIcon instead (SEND_ICONS in account-menu.tsx)
-    sends: 'SAVE also sends the clip to your relays with your Nostr name. A clip with a hidden name is never sent.',
-    offered: CLIP_EVENTS_ON,
   },
 ] as const satisfies readonly NostrSendType[];
 

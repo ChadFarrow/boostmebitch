@@ -46,8 +46,8 @@ export function DefaultAmountControl({
   // The write reached memory only (full or blocked storage): it works for this
   // visit, and the next one opens without it. docs/storage.md, `safeSet`.
   const [visitOnly, setVisitOnly] = useState(() => storage.amountDefault.isEphemeral(kind));
-  // The wallet modal's Default amounts section opens ON TOP of this modal and
-  // writes the same key. Without this the control kept the value it mounted
+  // Another surface can write the same key while this one is mounted (Settings ›
+  // Wallet and payments, another tab). Without this the control kept the value it mounted
   // with, so the amount just saved there read as "set as default" here.
   useEffect(() => subscribeAmountDefaults(() => {
     setSaved(readAmountDefault(kind));

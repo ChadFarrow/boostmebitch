@@ -66,6 +66,13 @@ vec('a full row becomes an Episode', 'row',
     datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
     playlistGroup: 'Cycles', playlistPlays: 24,
   }, { alsoNaive: true });
+vec('album and artist become searchText, never feedTitle', 'row',
+  [{ ...ROW, album: 'Red-Nose Rendezvous EP', artist: 'Ainsley Costello' }, { id: ID }], {
+    id: ID, guid: ROW.itemGuid, title: 'Red-Nose Rendezvous', enclosureUrl: ROW.audioUrl,
+    feedId: 0, podcastGuid: ROW.feedGuid, duration: 264,
+    datePublished: Math.round(Date.parse(ROW.publishedAt) / 1000),
+    searchText: 'Red-Nose Rendezvous EP Ainsley Costello',
+  });
 vec('no audio url is not a playable row', 'row',
   [{ ...ROW, audioUrl: '' }, { id: ID }], null);
 vec('whitespace-only audio url is not a playable row', 'row',

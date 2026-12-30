@@ -60,7 +60,7 @@ const SECTIONS: readonly { url: string; heading: string; blurb: string }[] = [
     url: MUSICL_PUBLISHER_URL,
     // Named for what it holds, never for its curator: "ChadF's music playlists"
     // read as a personal section of the owner's that every visitor sees (Chad,
-    // 2026-12-14). The visitor's OWN playlists are "Your music playlists" at the
+    // 2026-12-14). The visitor's OWN playlists are "My music playlists" at the
     // top; the credit for this list is in the blurb.
     heading: 'Curated music playlists',
     blurb: 'Songs played on Podcasting 2.0 music shows, a playlist per show, plus a few more. Picked by ChadF, and the list updates itself.',
@@ -135,11 +135,11 @@ export function PlaylistsPage() {
   /**
    * feed URL -> the keys its `<podcast:txt purpose="npub">` names as its maker,
    * from the same `/api/playlist-counts` answers as `counts`. A curated row that
-   * names the signed-in key is listed under "Your music playlists" too (Chad,
+   * names the signed-in key is listed under "My music playlists" too (Chad,
    * 2026-12-14: the Nate Johnivan playlist, made by a script, is his).
    */
   const [makers, setMakers] = useState<Record<string, string[]>>({});
-  /** Count requests still out: "Your music playlists" says "none yet" only after them. */
+  /** Count requests still out: "My music playlists" says "none yet" only after them. */
   const [countsOut, setCountsOut] = useState(0);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const setShowOrigin = useApp((s) => s.setShowOrigin);

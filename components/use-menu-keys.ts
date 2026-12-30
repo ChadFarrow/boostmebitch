@@ -14,7 +14,7 @@ import { useEffect, type RefObject } from 'react';
  * finds the arrows inert. One hook, four sites, so the four cannot drift.
  *
  * What it does while `open`:
- *   - moves focus onto the checked item, else the first enabled one;
+ *   - moves focus onto the chosen item of a radio menu, else the first enabled one;
  *   - ArrowDown/ArrowUp cycle, Home/End jump, all skipping disabled items;
  *   - Escape and Tab close (the caller's `close`), and focus goes back to the
  *     trigger — but ONLY when focus was inside the menu or on `<body>`. An
@@ -52,8 +52,9 @@ export function useMenuKeys({
     const items = (): HTMLElement[] =>
       Array.from(menuRef.current?.querySelectorAll<HTMLElement>(ITEM_SELECTOR) ?? []);
 
-    // Initial focus: the checked item (a radio menu remembers its choice) else
-    // the first. `preventScroll` so a `fixed` portalled menu does not yank the
+    // Initial focus: the checked item of a RADIO menu (it remembers its choice)
+    // else the first. Never a switch that is on: in the account menu that is
+    // "Streaming sats", and a second Enter would change what is paid. `preventScroll` so a `fixed` portalled menu does not yank the
     // page under it. The menu may mount a frame AFTER `open` flips — the
     // portalled ones measure the trigger in an effect and render once they
     // have a position — so this waits for the element rather than assuming it.
@@ -65,7 +66,7 @@ export function useMenuKeys({
         if (tries++ < 10) raf = requestAnimationFrame(focusInitial);
         return;
       }
-      const checked = list.find((el) => el.getAttribute('aria-checked') === 'true');
+      const checked = list.find((el) => el.matches('[role="menuitemradio"][aria-checked="true"]'));
       (checked ?? list[0])?.focus({ preventScroll: true });
     };
     focusInitial();
