@@ -620,12 +620,13 @@ section(17, 'None: no name, no key, and "keep off Nostr", also for sats that wai
   t.equal('…those go out as None', await L.press(), [NONE]);
   await L.nameComesBack(NONE);
 
+  // What the last press left was heard under My name: a part of a sat, or one second more.
+  const named = await L.owed();
   await goNone(L);
   await L.hear();
-  // All of it but the part of a sat that stayed behind when the name was back.
   const marked = await L.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).noneMsat ?? {})).reduce((a, b) => a + b, 0) / 1000`);
   const waits = await L.owed();
-  t.ok('the mark is on the disk with the sats', waits >= 10 && waits - marked < 1, `${marked} of ${waits} sats`);
+  t.ok('the mark is on the disk with the sats', marked >= 10 && Math.abs(waits - named - marked) < 1, `${marked} of ${waits} sats, ${named} from before`);
   await L.js('window.__refuse = true');
   t.equal('heard under None, and refused by the wallet', await L.press(), [NONE]);
   await L.js('window.__refuse = false');

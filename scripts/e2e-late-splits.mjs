@@ -772,7 +772,8 @@ for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) sec
   };
   // `earns` stops at the song's own leg. The show's leg of the same payment goes out after it, so
   // look once more: that also shows a payment that would go out twice.
-  const earned = async (k) => { await L.earns(k); await wait(1500); return Object.fromEntries(Object.entries(await L.streamed()).sort()); };
+  const all = async () => Object.fromEntries(Object.entries(await L.streamed()).sort());
+  const earned = async (k) => { await L.earns(k); await wait(1500); return all(); };
   if (mode === 'both') {
     await hears();
     t.ok('nothing is owed to Song A while it plays', !(await L.streamed()).A, JSON.stringify(await L.streamed()));
@@ -793,7 +794,7 @@ for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) sec
   await L.later(6 * MIN);
   t.ok('the correction comes: Song B plays later, at 330', await L.until(`!(${songOnScreen('B')})`, 12000, 100));
   await wait(2500);
-  t.equal('...and that is no end of it: nothing is paid for it', sorted(await L.streamed()), { A: 180, show: 20 });
+  t.equal('...and that is no end of it: nothing is paid for it', await all(), { A: 180, show: 20 });
   await hears();
   t.ok('Song B plays', await L.sees('B'));
   await jump(595);
