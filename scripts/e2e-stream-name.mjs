@@ -25,7 +25,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'no
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { localAppUrl } from './local-target.mjs';
-import { goSettings, leaveSettings } from './settings-nav.mjs';
+import { POSTS, goSettings, leaveSettings, openFineTune, postCell } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4010');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
@@ -277,7 +277,9 @@ async function listener(t, n) {
   const openNostrSettings = () => goSettings(js, 'nostr');
   async function setBoosts(label) {
     t.ok(`Nostr settings opens, for "${label}"`, await openNostrSettings());
-    await tap(pick(label, `document.querySelector('[data-menu-screen="posting"]')`));
+    // On a site that offers more than boosts, the button on top sets all of it: boosts alone are a row.
+    if (await openFineTune(js) && await js(`!!${POSTS}`)) await tap(postCell('boosts', label === "Don't post" ? 'None' : label));
+    else await tap(pick(label, `document.querySelector('[data-menu-screen="posting"]')`));
     await wait(200);
     await leaveSettings(js);
   }

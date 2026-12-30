@@ -11,7 +11,7 @@
 export const QUIET_RECORD_KIND = 3369;
 
 /**
- * The listener's choice for "When I stream sats" (Chad, 2026-12-30: "these should have the same
+ * The listener's choice for streamed sats, on Settings › Nostr (Chad, 2026-12-30: "these should have the same
  * setting as boosts do with my feed, anon or none for auto boosts"). `self`: their own key signs,
  * with the name on their boosts. `site`: the site's key signs, and nothing in it is about them.
  */

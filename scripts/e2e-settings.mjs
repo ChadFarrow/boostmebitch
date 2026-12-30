@@ -9,8 +9,8 @@
 // WHAT IT PINS:
 //   steps      phone: list, group, Back to the row that was pressed, Back to the page before.
 //              Desktop: the list beside the group, and ONE Back leaves, after any number of groups.
-//   nostr      the boost choice writes the keys that the boost window reads; the parked streaming
-//              record is gone and a stored opt-in is KEPT, unread (Chad, 2026-12-12); the copies on
+//   nostr      the choice for all posts writes the keys that the boost window reads (all of it is
+//              `e2e:nostrposts`); the parked streaming record is gone and a stored opt-in is KEPT, unread (Chad, 2026-12-12); the copies on
 //              Nostr are behind one row; the page says Mute, never Block.
 //   favorites  the mode, the backup tools and the import; Escape at the question changes nothing.
 //   general    the mutes: the count, the list, an unmute.
@@ -30,7 +30,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { checker, exit, wait } from './cdp.mjs';
-import { FAV_MODE_SAYS, favModeButton, goSettings } from './settings-nav.mjs';
+import { FAV_MODE_SAYS, POSTS_SAY, favModeButton, goSettings, openFineTune, postAll, postCell } from './settings-nav.mjs';
 import { openSignedInPage } from './signed-in-page.mjs';
 
 const P = await openSignedInPage('settings');
@@ -43,7 +43,6 @@ const path = () => js('location.pathname');
 const back = () => js('history.back()');
 const open = (group) => until(`location.pathname === '/settings/${group}' && !!document.querySelector('[data-settings-group="${group}"] [data-menu-row], [data-settings-group="${group}"] [data-settings-sign-in]')`, 10000);
 const listed = () => js(`[...document.querySelectorAll('nav[aria-label="Settings"] [data-menu-row]')].map((b) => b.dataset.menuRow.replace('group-', ''))`);
-const pick = (choice, label) => `[...document.querySelectorAll('[data-choice="${choice}"] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].at(-1)`;
 
 const sections = {
@@ -79,15 +78,15 @@ const sections = {
   async nostr() {
     await P.size(390, 844); await P.start({ extra: { 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' } });
     await goSettings(js, 'nostr');
-    t.equal('three choices for a boost, My feed first', await js(`[...document.querySelectorAll('[data-choice="boosts"] button')].map((b) => b.textContent.trim() + ':' + b.getAttribute('aria-pressed'))`), ['My feed:true', 'Anonymous:false', "Don't post:false"]);
-    await press(pick('boosts', 'Anonymous'));
+    t.equal('one choice for all posts, My feed first, and none is pressed yet', await js(`[...document.querySelectorAll('[data-posts] [role="group"] button')].map((b) => b.textContent.trim() + ':' + b.getAttribute('aria-pressed'))`), ['My feed:false', 'Anonymous:false', 'None:false']);
+    await press(postAll('Anonymous'));
     t.ok('Anonymous writes the keys the boost window reads', await until(`localStorage.getItem('bmb:share_nostr') === '1' && localStorage.getItem('bmb:share_nostr_as') === 'site'`, 3000));
-    await press(pick('boosts', "Don't post"));
-    t.ok("Don't post too", await until(`localStorage.getItem('bmb:share_nostr') === '0'`, 3000));
+    await press(postAll('None'));
+    t.ok('None too', await until(`localStorage.getItem('bmb:share_nostr') === '0'`, 3000));
     await back(); await until(`location.pathname === '/settings'`, 8000);
-    t.ok('the list says it', /not posted/.test(await P.value('group-nostr') ?? ''), await P.value('group-nostr'));
+    t.ok('the list says it', /^Posts: none$/.test(await P.value('group-nostr') ?? ''), await P.value('group-nostr'));
     await press(row('group-nostr')); await open('nostr');
-    await press(pick('boosts', 'My feed'));
+    await press(postAll('My feed'));
     t.ok('My feed again', await until(`localStorage.getItem('bmb:share_nostr') === '1' && localStorage.getItem('bmb:share_nostr_as') === 'self'`, 3000));
     t.ok('no record of streaming payments is offered', !(await js(`!!document.querySelector('[data-receipts-switch]') || /Public record of my streaming/.test(document.body.textContent)`)));
     t.equal('...and an opt-in from before is kept', [await ls('bmb:stream_receipts'), await ls('bmb:stream_summaries')], ['1', '1']);
@@ -98,7 +97,7 @@ const sections = {
     t.equal('"Sync my bookmarks" is in the group of what is the same on all devices, and off', await js(`(() => { const r = ${row('sync-bookmarks')};
       return [r?.closest('section')?.querySelector('h3').textContent, r?.getAttribute('aria-checked')]; })()`), ['The same on all my devices', 'false']);
     t.ok('no REMOVE button before its row is open', !(await js(`/remove from nostr/i.test([...document.querySelectorAll('button')].map((b) => b.textContent).join(' '))`)));
-    t.ok('the reset says what a press turns on, and where boosts go', await js(`/Boosts go to My feed, and “When I stream sats” to None\\. My mutes.*go\\s+on\\./.test(document.querySelector('[data-nostr-reset]').parentElement.textContent)`));
+    t.ok('the reset says what a press turns on, and where boosts go', await js(`/Boosts go to My feed, and nothing else is posted\\. My mutes.*go\\s+on\\./.test(document.querySelector('[data-nostr-reset]').parentElement.textContent)`));
     await press(row('sync-settings')); await press(row('copies'));
     t.ok('"Copies on Nostr": what is on says to turn it off first, what is off has its button', await until(`!!document.querySelector('[data-settings-remove] button')`, 3000) && await js(`${row('copies')}.getAttribute('aria-expanded') === 'true'`));
     await press(`document.querySelector('[data-nostr-more] summary')`);
@@ -120,12 +119,13 @@ const sections = {
     t.ok('...which goes off before any Spark wallet is here', await until(`${row('spark-backup')}?.getAttribute('aria-checked') === 'false' && localStorage.getItem('bmb:nostr_sync:spark:${npub}') === '0'`, 3000));
 
     await P.size(1280, 900, false); await P.start(); await goSettings(js, 'nostr');
-    const says = (w) => until(`${row('group-nostr')}?.querySelector('[data-row-value]')?.textContent === 'Boosts: ${w}'`, 3000);
-    const seen = [await says('my feed')];
-    await press(pick('boosts', 'Anonymous')); seen.push(await says('anonymous'));
-    await press(pick('boosts', "Don't post")); seen.push(await says('not posted'));
-    await press(`document.querySelector('[data-nostr-reset]')`); seen.push(await says('my feed'));
-    t.equal('desktop: the list beside it says each choice at once, and the reset', seen, [true, true, true, true]);
+    const says = (w) => until(`${row('group-nostr')}?.querySelector('[data-row-value]')?.textContent === 'Posts: ${w}'`, 3000);
+    const seen = [await says('not picked yet')];
+    for (const [label, w] of [['My feed', 'my feed'], ['Anonymous', 'anonymous'], ['None', 'none']]) { await press(postAll(label)); seen.push(await says(w)); }
+    await openFineTune(js);
+    await press(postCell('boosts', 'My feed')); seen.push(await says('your own mix'));
+    await press(`document.querySelector('[data-nostr-reset]')`); seen.push(await says('not picked yet'));
+    t.equal('desktop: the list beside it says each choice at once, and the reset', seen, [true, true, true, true, true, true]);
   },
 
   async favorites() {
@@ -306,7 +306,9 @@ const sections = {
       await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', 'rate 25 false,track 250 true', '21000,2100']);
     t.ok('...streamed payments without a name', await js(`[...document.querySelectorAll('[data-stream-settings] button[aria-pressed="true"]')].some((b) => b.textContent.trim() === 'Anonymous')`));
     await goSettings(js, 'nostr'); await wait(500);
-    t.equal('Nostr: boosts anonymous; mutes, settings and Spark backup off', [await js(`document.querySelector('[data-choice="boosts"] [aria-pressed="true"]').textContent.trim()`), await on('sync-mutes'), await on('sync-settings'), await on('spark-backup')], ['Anonymous', 'false', 'false', 'false']);
+    await openFineTune(js);
+    t.equal('Nostr: boosts anonymous and playlists on, so no button on top; streamed sats on None', await js(POSTS_SAY), { top: '', boosts: 'Anonymous', streamed: 'None', playlists: 'My feed' });
+    t.equal('...mutes, settings and Spark backup off', [await on('sync-mutes'), await on('sync-settings'), await on('spark-backup')], ['false', 'false', 'false']);
     await goSettings(js, 'favorites'); await wait(500);
     t.equal('Favorites: not on Nostr', await js(FAV_MODE_SAYS), 'Not on Nostr');
     await goSettings(js, 'account'); await wait(500);
@@ -336,7 +338,7 @@ const sections = {
       for (const g of [null, ...GROUPS]) {
         if (g) await goSettings(js, g); else { await P.openMenu(); await press(row('settings')); await until(`!!${row('group-help')}`, 8000); }
         if (big) await js(`(() => { document.documentElement.style.fontSize = '200%'; return 1; })()`);
-        if (g === 'nostr') { await press(row('copies')); await press(`document.querySelector('[data-nostr-more] summary')`); }
+        if (g === 'nostr') { await openFineTune(js); await press(row('copies')); await press(`document.querySelector('[data-nostr-more] summary')`); }
         await wait(250);
         const p = await problems(isPhone ? 44 : 24); if (p.length) bad[g ?? 'list'] = p;
         if (isPhone && g) { await back(); await until(`location.pathname === '/settings'`, 8000); }

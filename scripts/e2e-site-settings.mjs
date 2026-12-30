@@ -18,7 +18,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome } from './cdp.mjs';
 import { AU, SHOTS, TRIGGER, closeHost, item, makeSigner, openDevice, own, person, runWorlds, show, worldTime } from './two-devices.mjs';
 import { finalizeEvent, nip44 } from 'nostr-tools';
-import { goSettings } from './settings-nav.mjs';
+import { goSettings, openFineTune, postCell } from './settings-nav.mjs';
 
 const print = (l) => console.log(l);
 const browser = await launchChrome({ name: 'sitesettings', args: ['--disable-gpu'], autoplay: true, clock: true });
@@ -127,10 +127,10 @@ async function world(section) {
       await wait(8000);
       t.equal('then it is quiet: no answer from the computer', [notes().length, phone.s.calls.length, mac.s.calls.length], [1, 2, 1]);
       await mac.settings();
-      await mac.press(mac.button('Anonymous')); await mac.press(`document.querySelector('[data-nostr-send="playlists"]')`);
+      await openFineTune(mac.js); await mac.press(postCell('boosts', 'Anonymous')); await mac.press(postCell('playlists', 'My feed'));
       t.ok('the choices of "Nostr settings" too', await till(() => val(me, 'postAs') === 'site' && val(me, 'sendPlaylists') === true, 15000), await mac.said());
-      await phone.settings(); await phone.front();
-      t.ok('a screen that is open shows them', await till(() => phone.js(`document.querySelector('[data-nostr-send="playlists"]')?.getAttribute('aria-checked') === 'true'`), 15000), await phone.said());
+      await phone.settings(); await phone.front(); await openFineTune(phone.js);
+      t.ok('a screen that is open shows them', await till(() => phone.js(`!!${postCell('playlists', 'My feed')}?.querySelector(':checked') && !!${postCell('boosts', 'Anonymous')}?.querySelector(':checked')`), 15000), await phone.said());
       t.equal('the shared note was never touched', held(me, SHARED)?.id, shared.id);
       t.equal('only the note of alpha went out', [...new Set(arrived.map(dOf))], [D]);
     },
