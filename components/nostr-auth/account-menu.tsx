@@ -14,6 +14,7 @@ import { getErrorMessage } from '@/lib/util';
 import { rememberListPlace } from '@/lib/list-place';
 import { putStep } from '@/lib/page-step';
 import { SETTINGS_PATH, originOf } from '@/lib/settings-groups';
+import { StreamMenuRow } from '../streaming-settings';
 import { ThemeRow } from '../theme-toggle';
 import { MenuRowFrame, RowChevron } from '../menu-row';
 import { BookmarkIcon, BugIcon, PlaylistIcon, SavedIcon, ScissorsIcon, SignOutIcon } from '../icons';
@@ -463,7 +464,7 @@ export function AccountMenu({
             maxHeight: `calc(100dvh - ${overlayTop ?? 64}px - max(0.5rem, env(safe-area-inset-bottom)))`,
           } : headerRoom ? { maxHeight: headerRoom } : undefined}
         >
-          <div className="border-b border-bone/15 pb-3 mb-1">
+          <div className="menu-head border-b border-bone/15 pb-3 mb-1">
             {/* The wallet's stamp, in this menu's colour: "⚡ LIGHTNING
                 WALLET" is yellow there, so this one is magenta (Chad,
                 2026-12-06: Lightning yellow, Nostr magenta). */}
@@ -521,6 +522,8 @@ export function AccountMenu({
             {CLIPS_ON && <MenuRowFrame role="menuitem" id="my-clips" glyph={<ScissorsIcon />} label="My clips" onClick={() => goTo('/podcasts/clips')} trailing={<RowChevron />} />}
             {/* The places to clip later, the top of the same page (Chad, 2026-12-29: "Can we add bookmarks here?"). */}
             {CLIPS_ON && <BookmarksRow onClick={() => goTo(`/podcasts/clips#${CLIP_BOOKMARKS_ID}`)} />}
+            {/* Never beside the theme: a slip there would start payments. */}
+            <StreamMenuRow />
             <DownloadsRow onClick={() => goTo('/downloads')} />
             {/* Not in the overlay form: the fullscreen player is a media surface, and the
                 header on every other route carries it. */}

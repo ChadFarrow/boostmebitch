@@ -72,7 +72,7 @@ export function fmtUsdShort(usd: number): string {
  *
  * A per-TRACK amount has no hourly cost — what triggers a payment is the
  * payment target changing, and how often that happens is the show's business —
- * so that mode prints the cost of one payment, "≈ USD 0.04/track", and never
+ * so that amount prints the cost of one payment, "≈ USD 0.04/track", and never
  * an hour.
  */
 export function streamUsdLabel(
@@ -91,7 +91,7 @@ export function streamUsdLabel(
  * commit would revert it. The ONE parse for the commit and for every live
  * preview (the line under the field, the dollar figure), so what the screen
  * says while you type is exactly what the blur will write — including the
- * clamp: "5" in track mode previews and commits as the floor.
+ * clamp: "5" per track previews and commits as the floor.
  */
 export function parseRateDraft(draft: string, min: number, max: number): number | null {
   if (!/^\d+$/.test(draft)) return null;

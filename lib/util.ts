@@ -2210,6 +2210,38 @@ export function streamAction(
 }
 
 /**
+ * Can the code PROVE that a song plays now? With both streaming amounts on, a song pays the
+ * fixed amount per track and all else pays per minute (`streamTick`, stream-ledger.ts), so
+ * this picks which of the listener's two amounts counts. **It never picks who is paid.**
+ *
+ * `leg` is the redirect that is open now, absent when the show's own block is paid. In order:
+ *
+ * 1. Split Kit names each block, so its word is the answer both ways: `'music'` is a song, and
+ *    a promo, a photo or the show's default block is not, on any feed.
+ * 2. The item of an album or a playlist is a song. Not a live show on such a feed: it is
+ *    hours long, and only its blocks are songs.
+ * 3. A window is one when the feed it points at says that it is music (`feedMedium`), or when
+ *    the host wrote it on the window. **`feedMedium` belongs to `remoteItem.feedGuid` only**,
+ *    as in `trackFavoriteMedium`.
+ *
+ * Not `streamAction`: that one LABELS a payment and must not change what goes out for a show
+ * that streamed before. It cannot see the songs of a recorded show either, because hosts write
+ * no medium on their windows.
+ */
+export function isProvenSong(
+  podcast: Pick<Podcast, 'medium'>,
+  live: boolean,
+  leg?: { blockType?: string; split: Pick<ValueTimeSplit, 'remoteItem' | 'feedMedium' | 'parentFeedGuid'> } | null,
+): boolean {
+  if (leg?.blockType) return leg.blockType.toLowerCase() === 'music';
+  if (!live && playsAsTracks(podcast)) return true;
+  if (!leg) return false;
+  const { remoteItem, feedMedium, parentFeedGuid } = leg.split;
+  const ownFeed = parentFeedGuid === undefined || parentFeedGuid === remoteItem?.feedGuid;
+  return playsAsTracks({ medium: remoteItem?.medium }) || (ownFeed && playsAsTracks({ medium: feedMedium }));
+}
+
+/**
  * The key a PER-SHOW device setting is stored under.
  *
  * Guid first, PI feed id as the fallback: the guid is what every other client
