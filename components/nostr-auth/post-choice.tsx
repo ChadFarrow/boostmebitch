@@ -47,7 +47,7 @@ export function PostChoice({ npub }: { npub: string }) {
   const [lost, setLost] = useState<string | null>(null);
   const top = topOf(rows);
   const mine = top === 'self';
-  const { held, waiting } = useStreamRecords(npub, mine ? 'Press My feed to try again.' : open ? 'Press Mine to try again.' : 'Open Fine tune and press Mine to try again.');
+  const { held, waiting, named } = useStreamRecords(npub, mine ? 'Press My feed to try again.' : `${open ? 'Press' : 'Open Fine tune and press'} My feed for streamed sats to try again.`);
   const streamed = rows.find((r) => r.kind === 'streamed');
   if (!rows.length) return null;
 
@@ -68,6 +68,7 @@ export function PostChoice({ npub }: { npub: string }) {
   const lines = streamed && (
     <div className="space-y-1" data-stream-record>
       <p role="status" className={held ? 'text-nostr' : ''}>{[held, waiting].filter(Boolean).join(' ')}</p>
+      {named && <p data-posts-named>Each streamed payment still shows your name and Nostr key to the people you pay (Wallet and payments).</p>}
       {!held && noMine && (open || mine) && <p>Streamed sats can’t go out in your name with Amber: it would open for each payment.</p>}
       {!held && streamed.goes === 'self' && storage.signer.get() !== 'local' && (
         <p>If your signer asks for kind 3369, choose “always allow”.</p>
@@ -96,7 +97,7 @@ export function PostChoice({ npub }: { npub: string }) {
             {!open && rows[0].as === 'site' && ' An Anonymous boost note costs 1% of the boost + network fee.'}
           </p>
           {!open && lines}
-          {top === 'site' && <StreamedSatsNote anonymous />}
+          {top === 'site' && !streamed && <StreamedSatsNote anonymous />}
         </div>
       </div>
       <button
@@ -123,7 +124,7 @@ export function PostChoice({ npub }: { npub: string }) {
           {rows.map((row) => (
             <Row key={row.kind} id={`${id}-${row.kind}`} row={row} onPick={(as) => pressRow(row, as)}>
               {row.kind === 'streamed' && lines}
-              {row.kind === 'boosts' && row.as === 'site' && top !== 'site' && <StreamedSatsNote anonymous />}
+              {row.kind === 'boosts' && row.as === 'site' && top !== 'site' && !named && <StreamedSatsNote anonymous />}
             </Row>
           ))}
         </div>
@@ -173,7 +174,8 @@ function Row({ id, row, onPick, children }: { id: string; row: NostrPostRow; onP
         )))}
       </div>
       {(note || children) && (
-        <div className={`${SMALL} pb-2.5 space-y-1 empty:hidden`}>
+        // The line that a screen reader hears change is there while it is empty.
+        <div className={`${SMALL} space-y-1 [&:has(p:not(:empty))]:pb-2.5`}>
           {note && <p>{note}</p>}
           {children}
         </div>

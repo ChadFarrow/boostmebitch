@@ -54,6 +54,8 @@ const sentence = (rows: readonly PostRow[], says: string) => {
  * The text under the top choice. **It names every kind in every state**, because it is what a person
  * reads before the press, and the press is a yes for each kind. `site`: whose account posts for an
  * anonymous person. What it says goes out is `goes`, so it stays true while another setting says less.
+ * **It speaks of the post, never of the payment**: a streamed payment has its own name setting
+ * (`named`, components/nostr-auth/stream-record-choice.tsx).
  */
 export function postsSay(rows: readonly PostRow[], site: string): { lead: string; rest: string } {
   const top = topOf(rows);
@@ -69,7 +71,7 @@ export function postsSay(rows: readonly PostRow[], site: string): { lead: string
   if (top === 'site') {
     return {
       lead: `Posted by ${site}.`,
-      rest: `${sentence(going('site'), 'go out with nothing that says it was you.').trim()}${sentence(going('none'), 'aren’t posted.')}`,
+      rest: `${sentence(going('site'), 'are posted with no name and no key of yours.').trim()}${sentence(going('none'), 'aren’t posted.')}`,
     };
   }
   if (notPicked(rows)) {

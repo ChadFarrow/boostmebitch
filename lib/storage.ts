@@ -1163,8 +1163,10 @@ function keepStreamName() {
  * On a store too full for `bmb:stream_name`, a kept "Anonymous" lives in memory only, and the
  * two boost keys on disk can be all that says so after a reload. A boost choice that would undo
  * that stays in memory with it: on disk alone it would put the name back on streamed payments.
- * **Only that one.** Any other boost choice goes to the disk as ever, or a listener on a full
- * store who picks "Don't post" is back on "My feed" after a reload.
+ * So does an "on" for an "Anonymous" that only memory holds (whose name is written first,
+ * `setPost`): on disk alone it is "My feed". **Only those two.** Any other boost choice goes to the
+ * disk as ever, or a listener on a full store who picks "Don't post" is back on "My feed" after a
+ * reload.
  */
 function setBoostShare(key: string, value: string): boolean {
   keepStreamName();
@@ -1172,7 +1174,8 @@ function setBoostShare(key: string, value: string): boolean {
   // There may be room by now. `kept` is never less private than what another tab stored.
   if (isMemoryOnly(KEYS.streamName)) quietly(() => { safeSet(KEYS.streamName, kept); });
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
-  if (kept !== 'name' && reloadSays(onDisk) !== 'name' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
+  const bare = key === KEYS.shareNostr && value === '1' && safeGet(KEYS.shareNostrAs) === 'site' && onDisk(KEYS.shareNostrAs) !== 'site';
+  if (bare || (kept !== 'name' && reloadSays(onDisk) !== 'name' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name')) {
     memoryMirror.set(key, value);
     boostShareObservable.notify();
     return false;

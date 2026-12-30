@@ -24,16 +24,20 @@ function postRows(npub: string): NostrPostRow[] {
   const boosts: PostAs = storage.shareNostr.get() ? storage.shareNostrAs.get() : 'none';
   const rows: NostrPostRow[] = [{ kind: 'boosts', noun: 'boosts', as: boosts, goes: boosts, picked: true, can: POST_AS }];
   if (IS_ALPHA) {
-    // Amber opens as its own app for each signature, so nothing goes out under the person's key there
-    // (`recordBy`). A My feed that was stored with another signer stays stored, for that signer.
-    const can: PostAs[] = storage.signer.get() === 'amber' ? ['site', 'none'] : [...POST_AS];
+    // As `recordAs` and `recordBy` have it (quiet-record-run.ts), FROM THE STORED CHOICE: the name on
+    // the payments makes a record less, never more, and Amber, which opens as its own app for each
+    // signature, signs none.
+    const amber = storage.signer.get() === 'amber';
+    const can: PostAs[] = amber ? ['site', 'none'] : [...POST_AS];
     const chosen = storage.streamRecordAs.get(npub);
-    const as = chosen && can.includes(chosen) ? chosen : 'none';
-    // The name on the payments makes a record less, never more (`recordAs`, quiet-record-run.ts), and
-    // a signer or the relays can hold them back: `useStreamRecords` says why.
     const name = storage.streamName.get();
-    const goes = quietEnd() ? 'none' : stricterRecord(as, name === 'name' ? 'self' : name === 'anonymous' ? 'site' : 'none');
-    rows.push({ kind: 'streamed', noun: 'streamed sats', as, goes, picked: chosen !== null, can });
+    const sent = stricterRecord(chosen ?? 'none', name === 'name' ? 'self' : name === 'anonymous' ? 'site' : 'none');
+    const goes = amber && sent === 'self' ? 'none' : sent;
+    // A My feed that was stored with another signer has no box with Amber, so the row shows what it
+    // comes to. It stays stored, for that signer, until a press.
+    const as = chosen && can.includes(chosen) ? chosen : goes;
+    // A signer or the relays can hold the records back too: `useStreamRecords` says why.
+    rows.push({ kind: 'streamed', noun: 'streamed sats', as, goes: quietEnd() ? 'none' : goes, picked: chosen !== null, can });
   }
   for (const x of SENDS) {
     const as = maySendToNostr(x.id, npub) ? 'self' : 'none';

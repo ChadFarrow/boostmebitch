@@ -71,7 +71,7 @@ console.log('\nThe words');
 check('My feed', says([boosts('self'), streamed('self'), playlists('self')]),
   'Posted by you, with your name. Boosts show in your feed, and in the chat of a live stream. Streamed sats and playlists are public too, but stay quiet.');
 check('Anonymous', says([boosts('site'), streamed('site'), playlists('none')]),
-  'Posted by Example App. Boosts and streamed sats go out with nothing that says it was you. Playlists aren’t posted.');
+  'Posted by Example App. Boosts and streamed sats are posted with no name and no key of yours. Playlists aren’t posted.');
 check('None', says([boosts('none'), streamed('none'), playlists('none')]), 'Nothing is posted. Boosts, streamed sats and playlists stay off Nostr. The sats still go out.');
 check('a mix', says([boosts('self'), streamed('site'), playlists('self')]), 'Your own mix. Pick one above to set boosts, streamed sats and playlists again.');
 check('not picked', says([boosts('self'), streamed('none', never), playlists('none', never)]),
@@ -83,7 +83,7 @@ check('My feed, with the streamed payments on Anonymous by their own setting', s
 check('My feed with Amber', says([boosts('self'), amber('none'), playlists('self')]),
   'Posted by you, with your name. Boosts show in your feed, and in the chat of a live stream. Playlists are public too, but stay quiet. Streamed sats aren’t posted.');
 check('Anonymous, with no name on the streamed payments', says([boosts('site'), streamed('site', { goes: 'none' }), playlists('none')]),
-  'Posted by Example App. Boosts go out with nothing that says it was you. Streamed sats and playlists aren’t posted.');
+  'Posted by Example App. Boosts are posted with no name and no key of yours. Streamed sats and playlists aren’t posted.');
 {
   // Whatever the rows are, a press is a yes for each of them: each must have been named.
   const states = ALL.flatMap((b) => ALL.flatMap((s) => ['self', 'none'].flatMap((p) => [true, false].map((picked) =>

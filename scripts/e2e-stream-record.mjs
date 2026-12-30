@@ -547,7 +547,7 @@ const SECTIONS = {
     await hearAndPay();
     bare('My feed, and streamed payments are Anonymous');
     await openRow();
-    t.ok('...and the row says so', /Streamed sats go out as Anonymous: so is the name/.test(await rowText()), await rowText());
+    t.ok('...and the row says so', /Streamed sats go out as Anonymous, because the name on streamed payments is “Anonymous”/.test(await rowText()), await rowText());
     await shotRow('row-less-phone');
 
     // Signed out, as with a boost.

@@ -159,7 +159,7 @@ const sections = {
     t.ok('...and at its row with the table open, once', await js(`/is “None”/.test(document.querySelector('[data-choice="streamed"]').textContent) && ${POSTS}.textContent.split('is “None”').length === 2`));
     t.equal('...the choice itself stays', await now(), ['My feed', 'My feed', 'My feed', 'My feed']);
     await open({ ...mine, 'bmb:stream_name': 'anonymous' }, false);
-    t.ok('Anonymous there: they go out as Anonymous', /Streamed sats go out as Anonymous\./.test(await says()) && /so is the name on streamed payments/.test(await all()), await all());
+    t.ok('Anonymous there: they go out as Anonymous', /Streamed sats go out as Anonymous\./.test(await says()) && /because the name on streamed payments is “Anonymous”/.test(await all()), await all());
     await open({ [KEYS.who]: 'site', [KEYS.streamed]: 'site', 'bmb:stream_name': 'none' }, false);
     t.ok('Anonymous on top, no name there: not posted', /Streamed sats and playlists aren’t posted\./.test(await says()) && /is “None”/.test(await all()), await all());
 
@@ -172,6 +172,23 @@ const sections = {
     await open({ ...mine, 'bmb:signer': 'amber' }, false);
     t.ok('...a My feed from another signer: still not posted, and why', /Streamed sats are not posted with Amber: it would open for each payment/.test(await all()), await all());
     t.equal('...and it stays stored, for that signer', await ls(KEYS.streamed), 'self');
+    // The engine still sends those, signed by the site: "not posted" would be a lie about a record that stays for good.
+    await open({ ...mine, [KEYS.boosts]: '0', [KEYS.playlists]: '0', 'bmb:signer': 'amber', 'bmb:stream_name': 'anonymous' }, false);
+    t.ok('...with an Anonymous name on the payments they go out as Anonymous, and the page says so', !/not posted|Nothing is posted/.test(await all()) && /Streamed sats go out as Anonymous, because the name/.test(await all()), await all());
+    t.equal('...in the table too', await openFineTune(js) && await now(), ['', 'None', 'Anonymous', 'None']);
+
+    // The record is anonymous, the payment is not: two settings, and one can be taken for the other.
+    const NAMED = /Each streamed payment still shows your name and Nostr key to the people you pay \(Wallet and payments\)\./;
+    await open({}, false); await press(postAll('Anonymous'));
+    t.ok('Anonymous on top, the name still on the payments: the page says so, with no wallet and no streaming', NAMED.test(await all()) && await ls('bmb:stream_name') !== 'anonymous', await all());
+    await openFineTune(js);
+    t.ok('...at the row with the table open, once', await js(`${NAMED}.test(document.querySelector('[data-choice="streamed"]').textContent) && document.querySelectorAll('[data-posts-named]').length === 1`));
+    await press(postCell('boosts', 'My feed'));
+    t.ok('...also when that row alone is Anonymous', NAMED.test(await all()));
+    await press(postCell('streamed', 'My feed'));
+    t.ok('...and not on My feed', !NAMED.test(await all()));
+    await open({ [KEYS.who]: 'site', [KEYS.streamed]: 'site', 'bmb:stream_name': 'anonymous' }, false);
+    t.ok('...nor with an Anonymous payment', !NAMED.test(await all()));
 
     await P.start({ signedIn: false }); await goSettings(js, 'nostr'); await until(`!!document.querySelector('[data-choice="streamed"]')`, 5000);
     t.equal('signed out: the one kind there is, as a row with Anonymous and None', [await js(`!!${POSTS}`), await js(`[...document.querySelectorAll('[data-choice="streamed"] button')].map((b) => b.textContent.trim() + ':' + b.getAttribute('aria-pressed'))`)], [false, ['Anonymous:false', 'None:true']]);
@@ -183,6 +200,11 @@ const sections = {
     await press(postAll('Anonymous'));
     t.equal('a full store: the choice holds', await now(), ['Anonymous', ...kinds('Anonymous', 'Anonymous', 'None')]);
     t.ok('...and the text says for how long', /This visit only: this browser did not keep it\./.test(await says()), await says());
+    // Room for a "1" over a "0", none for the name: on disk that would be My feed, more than either choice.
+    await open({ [KEYS.boosts]: '0' });
+    await js(`(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === '${KEYS.who}') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; return 1; })()`);
+    await press(postAll('Anonymous'));
+    t.equal('None to Anonymous, and only the name finds no room: after a reload it is None again, never My feed', [(await now())[1], await ls(KEYS.boosts), await ls(KEYS.who)], ['Anonymous', '0', null]);
   },
 
   async layout() {

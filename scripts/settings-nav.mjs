@@ -63,13 +63,12 @@ export const POSTS_SAY = `(() => { const c = ${POSTS}; if (!c) return null;
   const out = { top: c.querySelector('[role="group"] [aria-pressed="true"]')?.textContent.trim() ?? '' };
   for (const r of c.querySelectorAll('[data-choice]')) out[r.dataset.choice] = r.querySelector('input:checked')?.getAttribute('aria-label').split(': ')[1] ?? '';
   return out; })()`;
-/** Opens "Fine tune" when it is closed. True when the table is there, or when this site has none. */
+/** Opens "Fine tune" when it is closed. True when the table is there, or when this page has rows and no table. */
 export const openFineTune = (js, ms = 3000) => js(`(async () => {
   const end = Date.now() + ${ms};
   while (Date.now() < end) {
-    const c = ${POSTS}; if (!c) return true;
-    if (c.querySelector('[data-posts-table]')) return true;
-    const b = c.querySelector('[data-fine-tune]'); if (b?.getAttribute('aria-expanded') === 'false') b.click();
+    const c = ${POSTS}; if (c ? c.querySelector('[data-posts-table]') : document.querySelector('[data-choice="boosts"], [data-choice="streamed"]')) return true;
+    const b = c?.querySelector('[data-fine-tune]'); if (b?.getAttribute('aria-expanded') === 'false') b.click();
     await new Promise((r) => setTimeout(r, 50));
   }
   return false;

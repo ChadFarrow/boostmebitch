@@ -2620,10 +2620,16 @@ and **"Fine tune"** under it opens a table with the same three for each. Rules a
   yes for each. **A kind that is added later starts on None, also for somebody whose top choice is My
   feed**: their yes was for what the words said. No button is pressed then.
 - **The text says what goes out, not what is chosen**, when "Name on streamed payments" makes it less
-  (`goes`, as `recordAs` has it), and the line below says why (`useStreamRecords`): at the row while the
-  table is open, else under the text.
+  (`goes`, as `recordAs` and `recordBy` have it, from the STORED choice), and the line below says why
+  (`useStreamRecords`): at the row while the table is open, else under the text. With Amber a stored My
+  feed goes out as Anonymous when the payments are Anonymous, so the row shows that.
+- **The words speak of the post, never of the payment.** A streamed payment has its own name setting, and
+  its default is the person's name and key. So "with no name and no key of yours" is said of posts only,
+  and while the records are Anonymous and the payments are not, a line says that the people who are paid
+  still see the name.
 - **A press on what is pressed counts**: it asks a signer again after its no. A write that did not
-  reach the disk says "This visit only".
+  reach the disk says "This visit only". An "on" whose "Anonymous" found no room stays off the disk with
+  it (`setBoostShare`): after a reload it would be My feed.
 - **Where boosts are the only kind (www, Buddy, beta) the row "When I boost" stays** (`ONE_CHOICE`).
   Signed out there is one kind too, on alpha: the row "When I stream sats" (`<GuestStreamChoice>`).
 - Favorites, mutes and the backups are no posts, and stay rows of their own.
