@@ -581,7 +581,8 @@ function earn(
  *
  * **Time bookkeeping is NOT touched here.** The engine still runs `accrue` with
  * `ratePerMin: 0` on every tick in this mode, which stamps `lastTickMs` /
- * `lastPositionSec` and clears the carry without accruing. Skipping that would
+ * `lastPositionSec`, moves `billedMs` on and keeps the carry, without a sat. A
+ * change of the mode or the rate clears the carry (`carryFor`). Skipping that would
  * leave the clock fields stale, and switching the unit back to per-minute
  * mid-show would then bill one enormous catch-up tick.
  *
