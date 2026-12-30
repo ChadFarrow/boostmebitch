@@ -85,9 +85,10 @@ function sweep(map: Map<string, number[]>, now: number): void {
 /**
  * Returns a 429 response when `ip` has exceeded `limit` calls to `route` in
  * the past minute, OR when the route as a whole has exceeded
- * `limit × GLOBAL_MULTIPLIER` on this instance; else null (caller proceeds).
+ * `perRoute` on this instance; else null (caller proceeds). A route that signs for the site
+ * and that few people use gives a lower `perRoute` than the usual one.
  */
-export function rateLimit(req: Request, route: string, limit: number): NextResponse | null {
+export function rateLimit(req: Request, route: string, limit: number, perRoute = limit * GLOBAL_MULTIPLIER): NextResponse | null {
   const ip = clientIp(req);
   const now = Date.now();
   if (now - lastSweep > WINDOW_MS) {
@@ -99,7 +100,7 @@ export function rateLimit(req: Request, route: string, limit: number): NextRespo
   const key = `${route}:${ip}`;
   const ipHits = liveHits(buckets, key, now);
   const routeHits = liveHits(routeBuckets, route, now);
-  if (ipHits.length >= limit || routeHits.length >= limit * GLOBAL_MULTIPLIER) {
+  if (ipHits.length >= limit || routeHits.length >= perRoute) {
     // Only refresh a bucket that already exists. Creating one here bypassed the
     // MAX_BUCKETS eviction below, so once the route bucket was full every
     // request from a rotated IP grew the map until the next sweep.

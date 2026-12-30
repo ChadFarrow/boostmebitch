@@ -57,6 +57,8 @@ const PATHS = [
   ['/new', 'podcasts', false],
   ['/new/', 'podcasts', false],
   ['/newsletter', null, true],
+  ['/settings', null, false],
+  ['/settings/wallet', null, false],
   ['/live', 'live', false],
   ['/live/npub1abc', 'live', false],
   ['/livestream', null, true],

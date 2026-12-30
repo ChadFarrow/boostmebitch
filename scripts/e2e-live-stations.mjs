@@ -92,6 +92,7 @@ globalThis.fetch = async (input) => {
   const at = u.pathname.replace('/api/1.0', '');
   const q = (n) => u.searchParams.get(n);
   if (at === '/episodes/live') return answer({ items: world.piLive });
+  if (at === '/podcasts/byfeedid' && q('id') === '990429') return answer({}, 429);
   if (at === '/podcasts/byfeedid') return answer({ feed: world.piFeeds.find((f) => String(f.id) === q('id')) ?? [] });
   if (at === '/podcasts/byguid') return answer({ feed: world.piFeeds.find((f) => f.podcastGuid === q('guid')) ?? [] });
   if (at === '/episodes/byfeedid') return answer({ items: [] });
@@ -137,6 +138,20 @@ if (runs('api')) {
   t.equal('a station with no show pays nobody', stations.filter((s) => s.feedId === 0).map((s) => s.value), [null, null, null]);
   const hgh = items.find((s) => s.feedId === 990005);
   t.equal('another show on air on the same stream keeps its own row and its own payee', [hgh?.liveStatus, hgh?.alwaysOn ?? null, hgh?.value?.recipients?.[0]?.address], ['live', null, node('b')]);
+  t.ok('the CDN answers from an old copy while it asks again', /stale-while-revalidate=86400/.test(r.headers.get('cache-control') ?? ''), r.headers.get('cache-control'));
+
+  // The page's second request: the visitor's own feeds, and nothing for everybody.
+  const mine = await fetch(`${APP}/api/live-shows?feeds=990005,990001,990002&only=feeds`);
+  const mineSays = await mine.json();
+  t.equal('?only=feeds answers those feeds alone, a hidden station left out', mineSays.items.map((s) => s.feedId), [990005, 990002]);
+  t.equal('...with the same payee as the shared list', mineSays.items[0]?.value?.recipients?.[0]?.address, node('b'));
+  t.equal('...and Podcast Index was not asked for its list', mineSays.rosterRows, 0);
+  t.equal('...and no shared cache keeps it', mine.headers.get('cache-control'), 'private, max-age=30');
+  t.equal('...also with no feed named', (await fetch(`${APP}/api/live-shows?only=feeds`)).headers.get('cache-control'), 'private, max-age=30');
+  const refused = await fetch(`${APP}/api/live-shows?feeds=990429&only=feeds`);
+  t.equal('Podcast Index refuses (429): the answer says so, never an empty list', [refused.status, (await refused.json()).items ?? null], [429, null]);
+  const both = await fetch(`${APP}/api/live-shows?feeds=990005`);
+  t.equal('?feeds= alone still answers everything, for a page from before', (await both.json()).items.length, items.length);
 }
 
 // ---- 2. the page ------------------------------------------------------------------

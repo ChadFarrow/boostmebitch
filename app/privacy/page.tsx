@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { IS_ALPHA } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
 
 // Required for Google OAuth app verification: the privacy policy has to be
@@ -138,10 +139,10 @@ export default function PrivacyPage() {
           that only you can read them, your app settings and your wallet backups.
         </p>
         <p>
-          Nostr settings, in the account menu, lists all of it. You can turn the mute list and the
-          app settings off there: the app then neither reads nor sends them on that device, and
-          what is on Nostr already stays. For the app settings, REMOVE FROM NOSTR on that screen
-          replaces the copy with an empty one.
+          Settings, Nostr lists all of it. You can turn My mutes and My settings off there: the app
+          then neither reads nor sends them on that device, and what is on Nostr already stays.
+          For My settings, REMOVE FROM NOSTR under “Copies on Nostr” replaces the copy with an
+          empty one.
         </p>
         <p>
           The Spark wallet backup has a switch there too. Off: this device sends no backup. A
@@ -156,6 +157,17 @@ export default function PrivacyPage() {
           wallet go to Nostr. Without it, nothing goes out, and this device sends no wallet backup
           until you turn it on.
         </p>
+        {IS_ALPHA && (
+          <p>
+            “When I stream sats”, in Settings, Nostr, is on None until you choose. With My feed,
+            each streamed payment makes a public record, signed with your key: what you listened to,
+            when, what you paid, and the name on your boosts. With Anonymous, {BRAND.domain} signs
+            it: what was paid, where you heard it (the show, episode or playlist), how much and
+            when, with no name and no key of yours. For that your browser asks our server, which
+            sees your IP address, as with any web request. A record does not show in a timeline, but
+            anyone can look it up, and it cannot be taken back.
+          </p>
+        )}
       </Section>
 
       <Section title="What is public by design">

@@ -54,16 +54,21 @@
 import {
   accrue,
   accruedSats,
-  advanceTrackRun,
   balanceWaits,
+  markHeard,
   mergeBalances,
   parseStreamBalance,
-  hideWaiting,
   readStreamName,
+  saysLess,
   STREAM_OWNER_SILENT_MS,
   allocationTrackBucket,
-  clearCreditedRun,
   creditFixed,
+  endSong,
+  leaveSong,
+  resumeAt,
+  STREAM_END_HEARD_MS,
+  STREAM_TOP_SPEED,
+  tickSteps,
   STREAM_TRACK_CREDIT_DEBOUNCE_MS,
   STREAM_TRACK_MIN_PLAY_MS,
   STREAM_ENDED_OBSERVATIONS,
@@ -75,6 +80,14 @@ import {
   SPLIT_RETRY_STEADY_MS,
   trackBucket,
   createLedger,
+  ITEM_SONG,
+  modeOf,
+  modeParts,
+  readStreamMode,
+  songGone,
+  songCosts,
+  songMoved,
+  streamTick,
   DEFAULT_STREAM_AMOUNT_PER_TRACK,
   DEFAULT_STREAM_RATE_PER_MIN,
   fundedBuckets,
@@ -82,6 +95,8 @@ import {
   isStaleLedger,
   msUntilSettle,
   settleBatch,
+  windowKnown,
+  worthSaving,
   settlePlan,
   STREAM_AMOUNT_MAX_SATS,
   STREAM_AMOUNT_MIN_SATS,
@@ -92,6 +107,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
   STREAM_SETTLE_INTERVAL_MS,
 } from '../lib/v4v/stream-ledger.ts';
+import { PLAYBACK_RATES } from '../lib/util.ts';
 
 let failures = 0;
 
@@ -841,7 +857,9 @@ console.log('\ncreditFixed — a fixed sum per track');
 // what these two numbers do.
 console.log('\nper-track guard constants');
 {
-  check('minimum play before a track earns is 30 s', STREAM_TRACK_MIN_PLAY_MS, 30_000);
+  check('minimum play before a track that is no proven song earns is 30 s', STREAM_TRACK_MIN_PLAY_MS, 30_000);
+  check('after a jump, a song counts as heard to its end from 10 s on', STREAM_END_HEARD_MS, 10_000);
+  check('the fastest speed that reads as playing is the player\'s fastest', STREAM_TOP_SPEED, Math.max(...PLAYBACK_RATES));
   check('a bucket is immune from a second credit for 60 s',
     STREAM_TRACK_CREDIT_DEBOUNCE_MS, 60_000);
   // The ordering is the contract: the debounce must outlast the minimum, or a
@@ -851,96 +869,24 @@ console.log('\nper-track guard constants');
     STREAM_TRACK_CREDIT_DEBOUNCE_MS > STREAM_TRACK_MIN_PLAY_MS, true);
 }
 
-// --- advanceTrackRun: the minimum play is PLAYED time -----------------------
-// The run held a wall-clock start, so a pause counted as listening: three
-// seconds of a song, a minute of pause, and the first tick after ▶ owed the full
-// amount. The run is fed the rise of `accrue`'s own `billedMs`, driven here the
-// way `tick()` drives it.
-console.log('\nadvanceTrackRun — a pause is not play time');
-{
-  let l = createLedger('ep', T0);
-  let run;
-  let now = T0;
-  let pos = 0;
-  const tick = (wallSec, posSec, playing, bucket = 't:a:1') => {
-    now += wallSec * 1000;
-    pos += posSec;
-    const before = l.billedMs;
-    l = accrue(l, { nowMs: now, positionSec: pos, playing, ratePerMin: 0 });
-    // `applyTrackCredit` returns before the run while paused.
-    if (playing) run = advanceTrackRun(run, bucket, l.billedMs - before);
-  };
-  tick(1, 1, true);
-  check('the tick that saw the target starts at 0', run.playedMs, 0);
-  for (let i = 0; i < 3; i++) tick(1, 1, true);
-  check('three seconds of play count as three', run.playedMs, 3000);
-  for (let i = 0; i < 60; i++) tick(1, 0, false);
-  tick(1, 1, true);
-  check('a minute of pause adds nothing', run.playedMs, 4000);
-  check('…so the target is not due', run.playedMs >= STREAM_TRACK_MIN_PLAY_MS, false);
-  // A phone that freezes the page while paused runs no tick at all: the next one
-  // spans the pause and already reads as playing.
-  tick(600, 2, true);
-  check('a frozen pause with no tick adds only what played', run.playedMs, 6000);
-  // And the other direction: iOS stops timers while the audio plays on.
-  tick(24, 24, true);
-  check('a late tick over real play counts all of it', run.playedMs >= STREAM_TRACK_MIN_PLAY_MS, true);
-  run = { ...run, credited: true };
-  tick(1, 1, true);
-  check('the credited mark survives a tick', run.credited, true);
-  tick(1, 1, true, 't:b:2');
-  check('another target starts a run of its own', JSON.stringify(run),
-    JSON.stringify({ bucket: 't:b:2', playedMs: 0, credited: false }));
-}
-
-// --- the double-pay guards live on the LEDGER ------------------------------
+// --- the double-pay guard lives on the LEDGER --------------------------------
 // THIS SECTION EXISTS BECAUSE ITS ABSENCE LET A BUG SHIP. The guards started on
 // the StreamContext, which is rebuilt on every reload, Fast Refresh and item
 // change — while the balance is restored from bmb:stream_pending. So refreshing
-// mid-song wiped "already paid" and charged the same track again 30 s later.
-// Observed as an accrual that emptied on settle and climbed straight back.
-console.log('\ncreditFixed — the markers that survive a reload');
+// mid-song wiped "already paid" and charged the same track again.
+console.log('\ncreditFixed — the marker that survives a reload');
 {
-  const l0 = createLedger('ep', T0);
-  const l = creditFixed(l0, {
+  const l = creditFixed(createLedger('ep', T0), {
     msat: 200_000,
     allocation: [{ bucket: 't:a:1', fraction: 1 }],
     bucket: 't:a:1',
     nowMs: T0,
   });
-  check('the paid bucket is marked for its run', l.creditedRun, 't:a:1');
-  check('…and stamped with when it paid', l.creditedAt['t:a:1'], T0);
-  // Simulate a reload: the ledger is what persists, so this is exactly what the
-  // engine gets back. It must still read as paid however long ago that was.
-  const reloaded = { ...l, lastTickMs: T0 + 120_000, lastSettleMs: T0 + 120_000 };
-  check('two minutes later it is STILL marked paid for this run',
-    reloaded.creditedRun === 't:a:1', true);
-  // A settle empties the bucket but must not forget that it paid, or the very
-  // next tick credits it again.
+  check('the paid bucket is stamped with when it paid', l.creditedAt['t:a:1'], T0);
   const settled = settlePlan(l, { bucket: 't:a:1', nowMs: T0 + 1000, recipientCount: 3, force: true });
   check('a settle empties the bucket', (settled.nextLedger.buckets['t:a:1'] ?? 0), 0);
-  check('…but the run marker survives it', settled.nextLedger.creditedRun, 't:a:1');
-}
-{
-  // Without a bucket the markers are untouched — the host-only credit path.
-  const l = creditFixed(createLedger('ep', T0), { msat: 1000 });
-  check('a credit with no bucket sets no run marker', l.creditedRun, undefined);
-}
-console.log('\nclearCreditedRun — the same song must earn again later');
-{
-  const paid = creditFixed(createLedger('ep', T0), {
-    msat: 200_000, allocation: [{ bucket: 't:a:1', fraction: 1 }], bucket: 't:a:1', nowMs: T0,
-  });
-  check('while the same track is current the marker stays',
-    clearCreditedRun(paid, 't:a:1').creditedRun, 't:a:1');
-  check('…and the ledger object is returned untouched',
-    clearCreditedRun(paid, 't:a:1') === paid, true);
-  check('a different track clears it', clearCreditedRun(paid, 't:b:2').creditedRun, undefined);
-  check('back to the host clears it', clearCreditedRun(paid, null).creditedRun, undefined);
-  // The time stamp OUTLIVES the run marker: that is what stops a slow socket
-  // flap (A→B→A over more than the minimum play) paying one song twice.
-  check('…but the timestamp survives, for the flap guard',
-    clearCreditedRun(paid, 't:b:2').creditedAt['t:a:1'], T0);
+  check('…but the stamp survives it', settled.nextLedger.creditedAt['t:a:1'], T0);
+  check('a credit with no bucket sets no stamp', creditFixed(createLedger('ep', T0), { msat: 1000 }).creditedAt, undefined);
 }
 
 // --- accrue in track mode: rate 0 must stamp but not charge ------------------
@@ -960,6 +906,24 @@ console.log('\naccrue — rate 0 is the per-track mode\'s clock');
   check('…and no bucket was created', Object.keys(l.buckets).length, 0);
   check('…but still stamps the wall clock', l.lastTickMs, T0 + 60_000);
   check('…and still stamps the position', l.lastPositionSec, 60);
+}
+{
+  // Per track, the time played decides if a song was heard (`endSong`), so a rate of 0 counts it as
+  // well as any other: the surplus of a double step is for the empty tick after it.
+  const steps = [0, 2, 0, 2, 1, 0, 2, 0, 2, 1];
+  const [track, minute] = [0, 60].map((ratePerMin) => driftListen(createLedger('k', T0), { steps, ratePerMin }).billedMs);
+  checkClose('a rate of 0 counts the time that a rate per minute counts', track, minute);
+  checkClose('…all but the first empty tick, which nothing can give back', track, 9_000);
+  const carried = driftListen(createLedger('k', T0), { steps: [0, 2], ratePerMin: 0 });
+  const next = (more) => accrue(carried, { nowMs: T0 + 3000, positionSec: 2, playing: true, ratePerMin: 0, ...more });
+  check('a rate of 0 keeps the carry', carried.posCarryMs > 0, true);
+  checkClose('…and the empty tick after it spends it, once', next({}).billedMs - carried.billedMs, 1_000);
+  check('…a jump, a pause and an unknown place clear it', [{ positionSec: 600 }, { playing: false }, { positionSec: NaN }].map((m) => next(m).posCarryMs).join(), '0,0,0');
+  const paid = next({ ratePerMin: 60 });
+  check('…a rate per minute that begins gets no free start', [accruedSats(paid), paid.billedMs - carried.billedMs, paid.posCarryMs].join(), '0,0,0');
+  // Never more than the clock, whatever the steps are.
+  const wild = driftListen(createLedger('k', T0), { steps: [3, 0, 3, 0, 3, 3, 0, 0, 3, 0], ratePerMin: 0 });
+  check('…and it never counts more than the clock', wild.billedMs <= 10_000, true);
 }
 
 // --- trackBucket: which bucket a track's sats land in -----------------------
@@ -1360,12 +1324,12 @@ console.log('\nbalanceWaits — which saved balance a page may take');
 console.log('\nmergeBalances — one item, two records (two tabs, or a refused payment)');
 {
   const pay = (address) => ({ value: { type: 'lightning', method: 'keysend', recipients: [{ type: 'node', address, split: 1 }] } });
-  const a = { ...createLedger('k', T0), buckets: { [HOST_BUCKET]: 7_400, 't:1': 9_000 }, billedMs: 40_000, tab: 'a', savedMs: T0 + 1, creditedRun: 't:1', creditedAt: { 't:1': 5, 't:2': 9 }, payees: { [HOST_BUCKET]: pay('old'), 't:1': pay('one') } };
-  const b = { ...createLedger('k', T0 + 50), buckets: { [HOST_BUCKET]: 4_600, 't:2': 12_000 }, billedMs: 20_000, tab: 'b', savedMs: T0 + 60, creditedRun: 't:2', creditedAt: { 't:2': 7 }, payees: { [HOST_BUCKET]: pay('new'), 't:2': pay('two') } };
+  const a = { ...createLedger('k', T0), buckets: { [HOST_BUCKET]: 7_400, 't:1': 9_000 }, billedMs: 40_000, tab: 'a', savedMs: T0 + 1, creditedAt: { 't:1': 5, 't:2': 9 }, payees: { [HOST_BUCKET]: pay('old'), 't:1': pay('one') } };
+  const b = { ...createLedger('k', T0 + 50), buckets: { [HOST_BUCKET]: 4_600, 't:2': 12_000 }, billedMs: 20_000, tab: 'b', savedMs: T0 + 60, creditedAt: { 't:2': 7 }, payees: { [HOST_BUCKET]: pay('new'), 't:2': pay('two') } };
   for (const [name, m] of [['older first', mergeBalances([a, b])], ['newer first', mergeBalances([b, a])]]) {
     check(`${name}: every bucket is the sum, to the millisat`, JSON.stringify([m.buckets[''], m.buckets['t:1'], m.buckets['t:2']]), '[12000,9000,12000]');
     check(`${name}: each bucket keeps its receivers, and the newest record names the show's`, JSON.stringify([m.payees[''], m.payees['t:1'], m.payees['t:2']].map((p) => p.value.recipients[0].address)), '["new","one","two"]');
-    check(`${name}: the song paid last is the newest record's, and no paid song is forgotten`, JSON.stringify([m.creditedRun, m.creditedAt['t:1'], m.creditedAt['t:2']]), '["t:2",5,9]');
+    check(`${name}: no paid song is forgotten`, JSON.stringify([m.creditedAt['t:1'], m.creditedAt['t:2']]), '[5,9]');
     check(`${name}: the payout clock is the longer one, not the sum`, m.billedMs, 40_000);
     check(`${name}: two balances under the floor make one that can be paid`, settleBatch(m, { nowMs: T0, force: true, recipientCountFor: () => 2 }).runs.map((r) => `${r.bucket}=${r.sats}`).join(), '=12,t:2=12');
   }
@@ -1376,7 +1340,8 @@ console.log('\nmergeBalances — one item, two records (two tabs, or a refused p
 console.log('\nparseStreamBalance — a record from the disk becomes a payment, so half a record is none');
 {
   const good = {
-    ...createLedger('show::ep', T0), buckets: { [HOST_BUCKET]: 25_000, 't:1': 11_000 }, creditedRun: 't:1', creditedAt: { 't:1': 5 }, tab: 'x', savedMs: T0 + 5, npub: 'npub1a',
+    ...createLedger('show::ep', T0), buckets: { [HOST_BUCKET]: 25_000, 't:1': 11_000 }, creditedAt: { 't:1': 5 }, tab: 'x',
+    run: { target: 't:2', playedMs: 4000, sinceJumpMs: 3000, dueMsat: 100_000, song: true, jumped: true, again: true, anonymous: true, none: true, minutes: { buckets: { 't:2': 700 }, anonMsat: { 't:2': 700 }, noneMsat: { 't:2': 300 } } }, savedMs: T0 + 5, npub: 'npub1a',
     item: { episode: { id: 5, guid: 'g', feedId: 9, podcastGuid: 'pg', title: 'Ep' }, podcast: { id: 9, podcastGuid: 'pg', title: 'Show', url: 'https://x.example/f.xml', medium: 'podcast' } },
     payees: {
       [HOST_BUCKET]: { value: { type: 'lightning', method: 'keysend', recipients: [{ name: 'H', type: 'node', address: '02ab', split: 90, customKey: '1', customValue: 'v' }] } },
@@ -1432,9 +1397,15 @@ console.log('\nreadStreamName — each device keeps what its payments did; after
     if ((before(...v.raw) === (v.want === 'anonymous')) !== !v.unclear) { console.error(`  FAIL the old rule and this vector disagree about what it proves: ${v.why}`); failures++; }
   }
   for (const { raw } of VECTORS) {
-    check(`stored, the boost choice (${raw.join()}) changes neither`, [readStreamName('name', ...raw), readStreamName('anonymous', ...raw)].join(), 'name,anonymous');
+    check(`stored, the boost choice (${raw.join()}) changes none`, [readStreamName('name', ...raw), readStreamName('anonymous', ...raw), readStreamName('none', ...raw)].join(), 'name,anonymous,none');
   }
   check('a stored text that no build wrote: Anonymous', ['', 'self', 'NAME'].map((s) => readStreamName(s, '1', 'self')).join(), 'anonymous,anonymous,anonymous');
+  // The function of a build from before "None", which can meet a stored one (another tab, an older site).
+  const old = (stored) => (stored === 'name' ? 'name' : 'anonymous');
+  check('an older build reads a stored "none" as Anonymous, never as the name', old('none'), 'anonymous');
+  const ALL = ['name', 'anonymous', 'none'];
+  check('of two choices the one that says less counts, in any order', ALL.map((a) => ALL.map((b) => saysLess(a, b)).join()).join(' '),
+    'name,anonymous,none anonymous,anonymous,none none,none,none');
 }
 
 console.log('\nanonMsat — time heard as Anonymous never carries a name');
@@ -1474,18 +1445,6 @@ console.log('\nanonMsat — time heard as Anonymous never carries a name');
   const credit = (anonymous) => creditFixed(createLedger('k', T0), { msat: 100_000, allocation: [{ bucket: 't:1', fraction: 0.9 }, { bucket: HOST_BUCKET, fraction: 0.1 }], bucket: 't:1', nowMs: T0, anonymous });
   check('per track, Anonymous: the song and the show\'s part are marked', hidden(force(credit(true))), '=10:true,t:1=90:true');
   check('per track, with the name: neither is', hidden(force(credit(false))), '=10:false,t:1=90:false');
-  check('per track, Anonymous pressed after the credit: the song that waits is marked, another one is not',
-    hidden(force(hideWaiting({ ...credit(false), buckets: { ...credit(false).buckets, 't:2': 50_000 } }, [{ bucket: 't:1', fraction: 0.9 }, { bucket: HOST_BUCKET, fraction: 0.1 }]))), '=10:true,t:1=90:true,t:2=50:false');
-  check('…and a song that has nothing waiting gets no mark for later', JSON.stringify(hideWaiting(createLedger('k', T0), [{ bucket: 't:1', fraction: 1 }]).anonMsat), '{}');
-  const marked = hideWaiting(credit(false), [{ bucket: 't:1', fraction: 1 }]);
-  check('…and a second call changes nothing, so the engine writes the disk once and not each second', hideWaiting(marked, [{ bucket: 't:1', fraction: 1 }]) === marked, true);
-  let run = advanceTrackRun(undefined, 't:1', 1000, true);
-  run = advanceTrackRun(run, 't:1', 1000, true);
-  run = advanceTrackRun(run, 't:1', 29_000, false);
-  check('a run that began as Anonymous stays so', [run.playedMs, run.anonymous].join(), '30000,true');
-  check('…and the next song starts clean', advanceTrackRun(run, 't:2', 1000, false).anonymous, undefined);
-  check('a paused second marks nothing', advanceTrackRun(advanceTrackRun(undefined, 't:1', 0, false), 't:1', 0, true).anonymous, undefined);
-
   const rec = (o, savedMs) => ({ ...createLedger('k', T0), savedMs, ...o });
   const both = mergeBalances([rec({ buckets: { [HOST_BUCKET]: 9_000 }, anonMsat: { [HOST_BUCKET]: 9_000 } }, 1), rec({ buckets: { [HOST_BUCKET]: 8_000 } }, 2)]);
   check('two records as one: the mark comes along, whichever is newer', hidden(force(both)), '=17:true');
@@ -1498,6 +1457,427 @@ console.log('\nanonMsat — time heard as Anonymous never carries a name');
   }
 }
 
+// Chad, 2026-12-29, about a "none" option: "Yes, lightning only like boosts". Such a payment has
+// no name, no key and `nostr: false`, also when the choice changed before it went out.
+console.log('\nnoneMsat — time heard under None goes out as None, whatever the choice is then');
+{
+  const HOST = [{ bucket: HOST_BUCKET, fraction: 1 }];
+  const hear = (l, from, seconds, as, allocation = HOST) => {
+    for (let s = from + 1; s <= from + seconds; s++) l = accrue(l, { nowMs: T0 + s * 1000, positionSec: s, playing: true, ratePerMin: 60, allocation, anonymous: as !== 'name', none: as === 'none' });
+    return l;
+  };
+  const force = (l) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => 1 });
+  /** What the engine says for each payment, with "My name" chosen when it goes out (`runSettle`). */
+  const as = (l) => force(l).runs.map((r) => `${r.bucket || 'show'}=${r.sats}:${r.noneMsat > 0 ? 'none' : r.anonMsat > 0 ? 'anonymous' : 'name'}`).join(' ');
+  /** The same record in a build that has no `noneMsat`. */
+  const older = (l) => as({ ...l, noneMsat: {} });
+  const fresh = () => createLedger('k', T0);
+
+  check('heard under None', as(hear(fresh(), 0, 30, 'none')), 'show=30:none');
+  check('…an older build sends it as Anonymous, never with the name', older(hear(fresh(), 0, 30, 'none')), 'show=30:anonymous');
+  check('Anonymous is not None', as(hear(fresh(), 0, 30, 'anonymous')), 'show=30:anonymous');
+  for (const order of [['none', 'anonymous', 'name'], ['name', 'none', 'anonymous'], ['anonymous', 'name', 'none']]) {
+    let l = fresh(); order.forEach((a, i) => { l = hear(l, i * 20, 20, a); });
+    check(`${order.join(', then ')}: one payment, and it goes out as None`, as(l), 'show=60:none');
+    checkClose('…it knows how much of it that was', force(l).runs[0].noneMsat, 20_000);
+    check('…and the next payment has the name', as(hear(force(l).nextLedger, 60, 20, 'name')), 'show=20:name');
+  }
+  const dust = (none, anon) => force({ ...fresh(), buckets: { [HOST_BUCKET]: 20_400 }, anonMsat: { [HOST_BUCKET]: anon }, noneMsat: { [HOST_BUCKET]: none } }).nextLedger;
+  checkClose('0.4 sat stays behind, and it stays None', dust(20_400, 20_400).noneMsat[HOST_BUCKET], 400);
+  check('…but what was heard under None leaves first', [dust(5_000, 20_400).noneMsat[HOST_BUCKET], Math.round(dust(5_000, 20_400).anonMsat[HOST_BUCKET])].join(), ',400');
+
+  // Per track: one fixed sum, so one second under None is enough, before and after it is earned.
+  const SPLIT = [{ bucket: 't:1', fraction: 0.9 }, { bucket: HOST_BUCKET, fraction: 0.1 }];
+  const song = (parts) => {
+    let [l, s] = [fresh(), 0];
+    for (const [seconds, a] of parts) for (let i = 0; i < seconds; i++) {
+      s += 1;
+      ({ ledger: l } = streamTick(l, { nowMs: T0 + s * 1000, positionSec: s, playing: true, mode: 'track', ratePerMin: 0, amountPerTrack: 100, allocation: SPLIT, anonymous: a !== 'name', none: a === 'none', song: true, known: true, startSec: 0 }));
+    }
+    return as(endSong(l, T0 + s * 1000));
+  };
+  check('per track, one second under None in the song', song([[10, 'name'], [1, 'none'], [30, 'name']]), 'show=10:none t:1=90:none');
+  check('…also after a second as Anonymous', song([[40, 'name'], [1, 'anonymous'], [1, 'none'], [10, 'name']]), 'show=10:none t:1=90:none');
+  check('…and a second as Anonymous after None takes nothing back', song([[40, 'name'], [1, 'none'], [1, 'anonymous']]), 'show=10:none t:1=90:none');
+  check('Anonymous alone stays Anonymous', song([[10, 'anonymous'], [30, 'name']]), 'show=10:anonymous t:1=90:anonymous');
+
+  // Every other way that sats move takes the mark along.
+  const rec = (l, savedMs) => ({ ...l, savedMs });
+  check('two records as one', as(mergeBalances([rec(hear(fresh(), 0, 12, 'name'), 2), rec(hear(fresh(), 0, 11, 'none'), 1)])), 'show=23:none');
+  check('a song that is taken out: its minutes go to the show, and stay None', as(songGone(hear(fresh(), 0, 20, 'none', [{ bucket: 't:1', fraction: 1 }]), 't:1', 0, 'rate')), 'show=20:none');
+  const read = (o) => parseStreamBalance(JSON.stringify({ ...fresh(), buckets: { [HOST_BUCKET]: 25_000 }, anonMsat: { [HOST_BUCKET]: 9_000 }, ...o }));
+  check('the disk keeps it', JSON.stringify(read({ noneMsat: { [HOST_BUCKET]: 4_000 } }).noneMsat), '{"":4000}');
+  check('a record from before None: none of it', JSON.stringify(read({ noneMsat: undefined }).noneMsat), '{}');
+  for (const [why, noneMsat] of [['a text', 'x'], ['a negative part', { '': -1 }], ['a part that is text', { '': '5' }], ['null', null]]) {
+    check(`${why}: not clear, so all that is Anonymous counts as None, and no sat is lost`, JSON.stringify([read({ noneMsat }).noneMsat, read({ noneMsat }).buckets]), '[{"":9000},{"":25000}]');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// streamTick — an amount per minute AND one per track.
+//
+// Chad, 2026-12-29: "with Per track on, always pay the per-track amount once, when a track ends.
+// That goes for songs in shows, albums and playlists, and replaces paying after 30 seconds. If I
+// skip a track before it ends, Per track pays nothing for it. With both amounts on, a skipped
+// song pays only the minutes I heard."
+//
+// Every vector also runs on the two builds that it must tell from the right one: `twoWays`,
+// which adds the minutes to the amount, and `at30`, the rule until that day. A vector that says
+// `same` for one of them is a property of its input, and is there for the next edit.
+// ---------------------------------------------------------------------------
+console.log('\nstreamTick — a track pays when it ends, and each moment is paid one way');
+{
+  // The ticks of a real page, 30 December 2026 (`e2e:valuetotal`, section 9): a jump to 14 s before the
+  // end of a song at 353 s. The place in the store moves in steps that beat with the engine's second.
+  // Three ticks saw no step, so 9.99 s were counted of the 14 s that played, and the song paid nothing.
+  const REAL = [[0, 339], [1000, 340], [1999, 340], [2999, 341.06], [3999, 342.13], [4995, 343.19], [5989, 345.04], [6996, 345.04], [7991, 346.1], [8991, 347.17], [9991, 349.03], [10990, 349.03], [11991, 350.09], [12993, 351.15], [13993, 353.01], [14999, 353.01], [15994, 354.08]];
+  const hear = (skip, change = {}) => {
+    let l = { ...createLedger('k', T0 - 1000), lastPositionSec: 400 };
+    for (const [ms, pos] of REAL.slice(0, 1).concat(REAL.slice(1 + skip).map(([m, p]) => [m - skip * 1000, p]))) {
+      const song = pos < 353;
+      l = streamTick(l, { nowMs: T0 + ms, positionSec: pos, playing: true, mode: 'track', ratePerMin: 60, amountPerTrack: 100, allocation: [{ bucket: song ? 't:a' : 't:b', fraction: 1 }], anonymous: false, known: true, song: true, startSec: song ? 33 : 353, ...change }).ledger;
+    }
+    return Math.round(l.buckets['t:a'] ?? 0) / 1000;
+  };
+  for (const mode of ['track', 'both']) {
+    check(`a song heard for its last 14, 13 and 12 seconds pays once, ${mode}`, [0, 1, 2].map((n) => hear(n, { mode })).join(), '100,100,100');
+  }
+  check('…and one heard for less than 10 is a skip', [5, 7, 9].map((n) => hear(n)).join(), '0,0,0');
+  // The same for each way that the two clocks can beat: the store takes the first `timeupdate` of a
+  // new second, and the engine looks once a second. Per track, 1 of 8 such ends paid nothing.
+  const beats = (heard, mode) => {
+    const paid = new Set();
+    for (let i = 0; i < 40; i += 1) for (const every of [0.25, 0.266, 0.3]) {
+      const at = (t) => {
+        let last = 353 - heard;
+        for (let k = 1; k * every - (i % 7) / 7 * every <= t; k += 1) {
+          const p = 353 - heard + k * every - (i % 7) / 7 * every;
+          if (Math.floor(p) !== Math.floor(last)) last = p;
+        }
+        return last;
+      };
+      let l = { ...createLedger('k', T0 - 1000), lastPositionSec: 400 };
+      for (let t = i / 40; t < heard + 4; t += 1) {
+        const song = at(t) < 353;
+        l = streamTick(l, { nowMs: Math.round(T0 + t * 1000), positionSec: at(t), playing: true, mode, ratePerMin: 60, amountPerTrack: 100, allocation: [{ bucket: song ? 't:a' : 't:b', fraction: 1 }], anonymous: false, known: true, song: true, startSec: song ? 33 : 353 }).ledger;
+      }
+      paid.add(Math.round(l.buckets['t:a'] ?? 0) / 1000);
+    }
+    return [...paid].join();
+  };
+  for (const mode of ['track', 'both']) check(`…its last 13 and 16 seconds pay once at each beat of the clocks, ${mode}`, [13, 16].map((n) => beats(n, mode)).join(' '), '100 100');
+  check('…and 9 seconds never do', beats(9, 'track'), '0');
+  // The carry belongs to one choice. Two seconds of place in one of the clock leave one behind.
+  const carried = (o) => [[1000, 1], [2000, 3]].reduce((l, [ms, pos]) => streamTick(l, { ...o, nowMs: T0 + ms, positionSec: pos, playing: true, allocation: [{ bucket: HOST_BUCKET, fraction: 1 }], anonymous: false, known: true, song: false, startSec: 0 }).ledger, createLedger('k', T0));
+  const then = (from, to) => {
+    const l = carried(from);
+    const n = streamTick(l, { ...to, nowMs: T0 + 3000, positionSec: 3, playing: true, allocation: [{ bucket: HOST_BUCKET, fraction: 1 }], anonymous: false, known: true, song: false, startSec: 0 }).ledger;
+    return Math.round(n.billedMs - l.billedMs);
+  };
+  const [per, both, track] = ['rate', 'both', 'track'].map((mode) => ({ mode, ratePerMin: 60, amountPerTrack: 100 }));
+  check('the empty tick after a double step counts, for each mode', [per, both, track].map((m) => then(m, m)).join(), '1000,1000,1000');
+  check('…a change of the mode clears the carry', [[track, per], [per, track], [track, both], [both, track], [per, both], [both, per]].map(([a, b]) => then(a, b)).join(), '0,0,0,0,0,0');
+  check('…and a change of the rate', then(per, { ...per, ratePerMin: 600 }), 0);
+}
+{
+  const HOST = [{ bucket: HOST_BUCKET, fraction: 1 }];
+  const at = (bucket, share = 1) => [{ bucket, fraction: share }, { bucket: HOST_BUCKET, fraction: 1 - share }];
+  // 1 sat a second and 200 a song, so a wrong second shows as a whole sat.
+  const BOTH = { mode: 'both', ratePerMin: 60, amountPerTrack: 200 };
+  const TRACK = { ...BOTH, mode: 'track' };
+  const talk = (seconds, o) => ({ seconds, allocation: HOST, song: false, ...o });
+  const song = (seconds, bucket, o) => ({ seconds, allocation: at(bucket), song: true, ...o });
+  const album = (seconds, o) => talk(seconds, { song: true, ...o });
+
+  /**
+   * Play a script, one tick a second. A part begins where the last one stopped, or `jump`
+   * seconds from there, and its target begins there too, or `into` seconds before. `end` = the
+   * file ends after the part, `skip` = another item after it, `reload` = the page is loaded
+   * again before it. `frozen` = so many seconds before it with no tick at all.
+   */
+  const play = (parts, base = BOTH, tick = streamTick, start = createLedger('k', T0)) => {
+    let [l, now, pos, was, startSec] = [start, start.lastTickMs, start.lastPositionSec, undefined, 0];
+    for (const { seconds, reload, settle, end, skip, live, speed = 1, jump = 0, into = 0, playing = true, known = true, frozen = 0, ...part } of parts) {
+      pos += jump; now += frozen * 1000;
+      const target = part.allocation[0].bucket || part.song;
+      if (target !== was || into) startSec = part.allocation[0].bucket ? pos - into : 0;
+      was = target;
+      if (reload) l = resumeAt(parseStreamBalance(JSON.stringify({ ...l, savedMs: now })), pos, !!live);
+      if (settle) l = settle(l);
+      for (let i = 0; i < seconds; i += 1) {
+        now += 1000; if (playing) pos += speed;
+        l = tick(l, { nowMs: now, positionSec: pos, playing, anonymous: false, known: typeof known === 'function' ? known(l.run) : known, startSec: live ? null : startSec, ...base, ...part }).ledger;
+      }
+      if (end) { l = endSong(l, now); pos = 0; l = { ...l, lastPositionSec: 0 }; }
+      if (skip) l = leaveSong(l);
+    }
+    return l;
+  };
+  /** Whole sats per bucket, to a thousandth. */
+  const sats = (l) => Object.keys(l.buckets).sort().map((b) => `${b || 'show'}=${Math.round(l.buckets[b]) / 1000}`).join(' ');
+  /** The clock runs for everything, and each song gets its fixed amount on top. */
+  const twoWays = (l, a) => {
+    const m = accrue({ ...createLedger('m', l.lastTickMs), lastPositionSec: l.lastPositionSec }, a);
+    const { ledger } = streamTick(l, { ...a, mode: 'track' });
+    const buckets = { ...ledger.buckets };
+    for (const [b, msat] of Object.entries(m.buckets)) buckets[b] = (buckets[b] ?? 0) + msat;
+    return { ledger: { ...ledger, buckets } };
+  };
+  /** The amount comes 30 seconds in, and nothing comes at the end. */
+  const at30 = (l, a) => {
+    const track = allocationTrackBucket(a.allocation);
+    const target = track ?? (a.mode === 'both' && a.song ? ITEM_SONG : null);
+    const next = accrue(l, { ...a, ratePerMin: a.mode === 'track' || (target && a.song) ? 0 : a.ratePerMin });
+    const same = l.old?.target === target;
+    const ms = same ? l.old.ms + next.billedMs - l.billedMs : 0;
+    const due = target && (a.song || a.mode === 'track') && ms >= 30_000 && !(same && l.old.done);
+    return { ledger: { ...(due ? creditFixed(next, { msat: a.amountPerTrack * 1000, allocation: a.allocation }) : next), old: { target, ms, done: due || (same && l.old.done) } } };
+  };
+  const vector = (why, parts, want, { base = BOTH, same = [] } = {}) => {
+    check(why, sats(play(parts, base)), want);
+    for (const [name, build] of Object.entries(base.mode === 'track' ? { at30 } : { twoWays, at30 })) {
+      const equal = sats(play(parts, base, build)) === want;
+      if (equal !== same.includes(name)) { console.error(`  FAIL the build "${name}" ${equal ? 'says the same' : 'does not say that'}: ${why}`); failures++; }
+    }
+  };
+
+  console.log('  both amounts on');
+  vector('a talk show with two songs: the talk by the minute, 200 for each song, whatever its length',
+    [talk(120), song(180, 't:a'), talk(60), song(400, 't:b'), talk(30)], 'show=210 t:a=200 t:b=200', { same: ['at30'] });
+  vector('a song of 25 seconds that ends is a song', [song(25, 't:a'), talk(10)], 'show=10 t:a=200');
+  vector('while it plays nothing is owed yet', [talk(10), song(180, 't:a')], 'show=10');
+  vector('a song at 95 %: the show gets its 5 % of the fixed amount, and its minutes of talk',
+    [talk(100), { ...song(180, 't:a'), allocation: at('t:a', 0.95) }, talk(1)], 'show=111 t:a=190', { same: ['at30'] });
+  vector('skipped after 20 seconds: its 20 seconds', [song(20, 't:a'), talk(60, { jump: 160 })], 'show=60 t:a=20', { same: ['twoWays'] });
+  vector('skipped after 3 minutes: its 3 minutes', [song(180, 't:a'), talk(60, { jump: 160 })], 'show=60 t:a=180', { same: ['twoWays'] });
+  vector('…also when that is more than the amount', [song(250, 't:a'), talk(60, { jump: 160 })], 'show=60 t:a=250', { same: ['twoWays'] });
+  vector('skipped to another song: the first its minutes, the second its amount', [song(90, 't:a'), song(200, 't:b', { jump: 100 }), talk(1)], 'show=1 t:a=90 t:b=200');
+  vector('another item in the middle of a song', [song(90, 't:a', { skip: true })], 't:a=90', { same: ['twoWays'] });
+  vector('a host segment is no song: it is paid by the minute, however long', [{ ...song(90, 't:promo'), song: false }, talk(1)], 'show=1 t:promo=90', { same: ['at30'] });
+  vector('a pause in the song changes nothing', [song(100, 't:a'), song(300, 't:a', { playing: false }), song(80, 't:a'), talk(1)], 'show=1 t:a=200', { same: ['at30'] });
+  vector('back 50 seconds in the song, and on to its end: once', [song(100, 't:a'), song(130, 't:a', { jump: -50 }), talk(1)], 'show=1 t:a=200', { same: ['at30'] });
+  vector('30 seconds ahead in the song, and on to its end: it ended', [song(60, 't:a'), song(60, 't:a', { jump: 30 }), talk(1)], 'show=1 t:a=200', { same: ['at30'] });
+  vector('dragged to its last 5 seconds: a skip', [song(60, 't:a'), song(5, 't:a', { jump: 115 }), talk(1)], 'show=1 t:a=65', { same: ['twoWays'] });
+  vector('…also when the drag was made in a pause', [song(60, 't:a'), song(5, 't:a', { playing: false }), song(5, 't:a', { jump: 115, playing: false }), song(5, 't:a'), talk(1)], 'show=1 t:a=65', { same: ['twoWays'] });
+  vector('the show begins in the last 5 seconds of a song: no song was heard', [song(5, 't:a', { into: 175 }), talk(1)], 'show=1 t:a=5', { same: ['twoWays'] });
+  vector('back into the end of a song that was paid: not again, and no minutes', [song(180, 't:a'), talk(5), song(20, 't:a', { jump: -25, into: 160 }), talk(1)], 'show=6 t:a=200', { same: ['at30'] });
+  vector('the same song from its start again: a second play, paid again', [song(180, 't:a'), talk(5), song(180, 't:a', { jump: -185 }), talk(1)], 'show=6 t:a=400', { same: ['at30'] });
+
+  console.log('  an album, a playlist');
+  vector('a song to its end costs the fixed amount, to the show', [album(240, { end: true })], 'show=200', { same: ['at30'] });
+  vector('skipped: its minutes', [album(240, { skip: true })], 'show=240', { same: ['twoWays'] });
+  vector('on repeat: once for each end', [album(240, { end: true }), album(240, { end: true })], 'show=400');
+  vector('a redirect in the middle of it: once each', [album(100), song(100, 't:a'), album(200, { end: true })], 'show=200 t:a=200');
+  vector('the slider dragged to the end of the file: a skip', [album(60), album(1, { jump: 179, end: true })], 'show=61', { same: ['twoWays'] });
+
+  console.log('  per track alone');
+  const alone = { base: TRACK };
+  vector('an album or a playlist: 200 for a song that ends', [album(240, { end: true })], 'show=200', alone);
+  vector('…nothing for one that is skipped', [album(240, { skip: true })], '', { ...alone, same: ['at30'] });
+  vector('a song in a show: at its end', [talk(100), song(180, 't:a'), talk(20)], 't:a=200', { ...alone, same: ['at30'] });
+  vector('…nothing when it is skipped', [talk(100), song(180, 't:a'), talk(20, { jump: 90 })], '', alone);
+  vector('…nor while it plays', [talk(100), song(180, 't:a')], '', alone);
+  vector('talk, and an ordinary podcast, pay nothing', [talk(4000, { end: true })], '', { ...alone, same: ['at30'] });
+
+  console.log('  a live show');
+  const live = (part) => ({ ...part, live: true });
+  const photo = (seconds, b) => live({ ...song(seconds, b), song: false });
+  vector('each song at its end', [live(song(200, 't:a')), live(talk(50)), live(song(200, 't:b')), live(talk(1))], 'show=51 t:a=200 t:b=200', { same: ['at30'] });
+  vector('per track alone, a segment of the host too, but not a photo of 16 seconds', [photo(16, 't:p1'), photo(16, 't:p2'), photo(90, 't:promo'), live(song(200, 't:a')), live(talk(1))], 't:a=200 t:promo=200', { ...alone, same: ['at30'] });
+  // 8cc35daf (#994): a pause is no play time.
+  vector('…nor one that is shown for 10 seconds, a pause of a minute, and 5 seconds', [photo(10, 't:p'), { ...photo(60, 't:p'), playing: false }, photo(5, 't:p'), live(talk(1))], '', { ...alone, same: ['at30'] });
+  vector('…also when the phone froze the page in that pause, so one tick spans it', [photo(10, 't:p'), { ...photo(15, 't:p'), frozen: 600 }, live(talk(1))], '', { ...alone, same: ['at30'] });
+  vector('on for the last 5 seconds of a song: they cost 5 seconds', [live(song(5, 't:a')), live(talk(1))], 'show=1 t:a=5', { same: ['twoWays'] });
+  vector('the target flaps for 3 seconds: the song is paid once, and its rest costs nothing', [live(song(100, 't:a')), photo(3, 't:p'), live(song(100, 't:a')), live(talk(1))], 'show=1 t:a=200 t:p=3');
+  vector('…and an hour later the same song is a new play', [live(song(100, 't:a')), live(talk(100)), live(song(100, 't:a')), live(talk(1))], 'show=101 t:a=400', { same: ['at30'] });
+  vector('the stream starts again, at another position: the song goes on', [live(song(100, 't:a')), live({ ...song(100, 't:a'), jump: -90 }), live(talk(1))], 'show=1 t:a=200', { same: ['at30'] });
+  vector('the listener comes back from a pause and another song plays: the first was left', [live(song(100, 't:a')), live({ ...talk(60), playing: false }), live(talk(1))], 'show=1 t:a=100', { same: ['twoWays'] });
+
+  console.log('  how often a feed can take the fixed amount');
+  {
+    const total = (l) => Math.round(Object.values(l.buckets).reduce((n, msat) => n + msat, 0)) / 1000;
+    const many = (n, seconds, part = {}) => Array.from({ length: n }, (_, i) => song(seconds, `t:${i}`, part));
+    // Three at once, and one more for each 30 seconds played.
+    check('60 songs of a second in one show, per track alone: 4 of them pay, not 60', total(play([...many(60, 1), talk(1)], TRACK)), 800);
+    check('…with both on: 4 amounts, and the seconds of the other 56', total(play([...many(60, 1), talk(1)])), 857);
+    const items = (n, seconds, base) => {
+      let [sum, playBankMs] = [0, undefined];
+      for (let i = 0; i < n; i += 1) {
+        // Each item of an album has a ledger of its own; the engine hands the bank on.
+        const l = play([album(seconds, { end: true })], base, streamTick, { ...createLedger(`k${i}`, T0), playBankMs });
+        sum += total(l); playBankMs = l.playBankMs;
+      }
+      return sum;
+    };
+    check('60 songs of a second in an album, per track alone: the same 4', items(60, 1, TRACK), 800);
+    check('…with both on', items(60, 1, BOTH), 856);
+    check('60 music blocks of a live show, 11 seconds apart: 24 in 11 minutes, as one in 30 seconds and the three', total(play([...many(60, 11, { live: true }), live(talk(1))], TRACK)), 4800);
+    check('a real song of 25 seconds between longer ones always pays', total(play([song(180, 't:a'), song(25, 't:b'), song(200, 't:c'), song(12, 't:d'), song(150, 't:e'), talk(1)], TRACK)), 1000);
+    check('three short ones in a row too', total(play([...many(3, 8), talk(1)], TRACK)), 600);
+    check('60 songs of 31 seconds: each pays, whatever came before', total(play([...many(6, 1), ...many(60, 31).map((s, i) => ({ ...s, allocation: at(`t:x${i}`) })), talk(1)], TRACK)), 200 * 63);
+    check('a pause fills nothing', total(play([...many(3, 1), song(1, 't:x'), { ...song(600, 't:x'), playing: false }, talk(1)], TRACK)), 600);
+    check('the disk says nothing about it', 'playBankMs' in parseStreamBalance(JSON.stringify({ ...createLedger('k', T0), playBankMs: 5, billedMs: 5, savedMs: T0 })), false);
+  }
+
+  console.log('  a song that names nobody to pay, right after one that does');
+  {
+    // Its window is asked for again for as long as the item plays, so there is never an answer.
+    const nobody = (seconds, o) => talk(seconds, { known: (run) => windowKnown(run, 't:b', false), ...o });
+    for (const [base, minutes] of [[TRACK, 0], [BOTH, 1]]) {
+      const talked = (n) => (minutes ? `show=${n}` : '');
+      const and = (...parts) => parts.filter(Boolean).join(' ');
+      check(`${base.mode}: the song before it is paid at its own end`, sats(play([song(180, 't:a'), nobody(5)], base)), and(talked(5), 't:a=200'));
+      check('…also when the one with nobody is skipped then', sats(play([song(180, 't:a'), nobody(5), talk(1, { jump: 100 })], base)), and(talked(6), 't:a=200'));
+      check('…and a drag into it is a skip of the song before it', sats(play([song(30, 't:a'), nobody(50, { jump: 300 }), talk(1)], base)), and(talked(51), minutes && 't:a=30'));
+      check('a reload in the song itself, its payee not read yet: it goes on', sats(play([song(100, 't:b'), nobody(5, { reload: true }), song(80, 't:b', { into: 105 }), talk(1)], base)), and(talked(6), 't:b=200'));
+    }
+  }
+
+  console.log('  what the screen says that a song costs');
+  {
+    const costs = (l) => { const { atEnd, ifLeft } = songCosts(l); return `${atEnd}/${ifLeft}`; };
+    check('per track alone: 200 at its end, nothing when it is left', costs(play([song(50, 't:a')], TRACK)), '200/0');
+    check('both on: its minutes when it is left', costs(play([talk(70), song(50, 't:a')])), '200/50');
+    check('…of an album too', costs(play([album(50)])), '200/50');
+    check('talk, and per minute alone: neither', [costs(play([talk(50)])), costs(play([song(50, 't:a')], { ...BOTH, mode: 'rate' }))].join(), '0/0,0/0');
+    check('a song that paid already costs nothing more', costs(play([song(180, 't:a'), talk(5), song(20, 't:a', { jump: -25, into: 160 })])), '0/0');
+    check('after a drag to its last seconds it still names the most that it can cost', costs(play([song(60, 't:a'), song(3, 't:a', { jump: 115 })])), '200/63');
+    check('a photo of the host, per track alone, names it before the 30 seconds', costs(play([photo(5, 't:p')], TRACK)), '200/0');
+  }
+
+  console.log('  any speed, and a phone that holds the timer back');
+  for (const speed of PLAYBACK_RATES) check(`at ${speed}x a song still ends`, sats(play([song(60, 't:a', { speed }), talk(1, { speed })])), 'show=1 t:a=200');
+  {
+    // Two songs and some talk in one tick of four minutes, with the windows of the show.
+    const windows = [['t:a', 100, 220], ['t:b', 220, 300]];
+    const target = (sec) => windows.find(([, from, to]) => sec >= from && sec < to);
+    const long = (l, seconds, base, edges = windows.flatMap(([, from, to]) => [from, to])) => {
+      for (const step of tickSteps(l, l.lastTickMs + seconds * 1000, l.lastPositionSec + seconds, edges)) {
+        const w = target(step.positionSec);
+        l = streamTick(l, { ...step, playing: true, anonymous: false, known: true, allocation: w ? at(w[0]) : HOST, song: !!w, startSec: w ? w[1] : 0, ...base }).ledger;
+      }
+      return l;
+    };
+    const from90 = { ...createLedger('k', T0), lastPositionSec: 90 };
+    const near = (l) => Object.keys(l.buckets).sort().map((b) => `${b || 'show'}=${Math.round(l.buckets[b] / 1000)}`).join(' ');
+    check('two songs in one tick: both are paid, and the talk around them', near(long(from90, 240, BOTH)), 'show=40 t:a=200 t:b=200');
+    check('…which one step does not see', near(long(from90, 240, BOTH, [])), 'show=240');
+    check('…per track alone', near(long(from90, 240, TRACK)), 't:a=200 t:b=200');
+    check('no time is lost or made in the steps, but the hair before an edge', 240_000 - long(from90, 240, BOTH).billedMs <= 3 && long(from90, 240, BOTH).billedMs <= 240_000, true);
+    check('an ordinary tick is one step, also over an edge', tickSteps({ ...from90, lastPositionSec: 99.5 }, T0 + 1000, 100.5, [100]).length, 1);
+    check('a jump is one step', tickSteps(from90, T0 + 3000, 290, [100, 220]).length, 1);
+    check('a sleep of the laptop is one step: the place did not move', tickSteps(from90, T0 + 3_600_000, 91, [100]).length, 1);
+  }
+
+  console.log('  the disk');
+  vector('a reload in the middle of a song', [song(100, 't:a'), song(80, 't:a', { reload: true }), talk(1)], 'show=1 t:a=200');
+  const unread = (n, o) => talk(n, { known: false, ...o });
+  vector('…when its windows are read three seconds later', [song(100, 't:a'), unread(3, { reload: true }), song(80, 't:a', { into: 103 }), talk(1)], 'show=4 t:a=200');
+  vector('a reload after a song was paid, back in its last minute: not paid again', [song(180, 't:a'), talk(5), song(60, 't:a', { reload: true, jump: -65, into: 120 }), talk(1)], 'show=6 t:a=200');
+  vector('the app opens again at another place: the song was left', [song(100, 't:a'), talk(20, { reload: true, jump: 300 })], 'show=20 t:a=100', { same: ['twoWays'] });
+  vector('…or further on in the song, 5 seconds before its end', [song(100, 't:a'), song(5, 't:a', { reload: true, jump: 75 }), talk(1)], 'show=1 t:a=105', { same: ['twoWays'] });
+  check('a socket that is out for five seconds in a song: the song goes on', sats(play([song(40, 't:a'), unread(5), song(20, 't:a', { into: 45 }), talk(1)])), 'show=6 t:a=200');
+
+  // The rule until 2026-12-29 paid at 30 s, and its records are on the disk.
+  const older = (o) => parseStreamBalance(JSON.stringify({ ...createLedger('k', T0), lastPositionSec: 100, billedMs: 100_000, savedMs: T0, ...o }));
+  check('…nor who shares its amount: this page has not heard it yet, so what it says now is no end of it',
+    [older({ run: { ...play([song(100, 't:a')]).run } }).run.shares, sats(play([talk(1)], BOTH, streamTick, older({ run: play([song(100, 't:a')]).run })))].join(), ',show=1 t:a=100');
+  const paid = older({ creditedRun: 't:a', creditedAt: { 't:a': T0 - 70_000 } });
+  const rest = [song(80, 't:a', { into: 100 }), talk(1)];
+  for (const base of [BOTH, TRACK]) check(`a song that the last version paid, ${base.mode}: its end pays nothing`, sats(play(rest, base, streamTick, paid)), base === BOTH ? 'show=1' : '');
+  check('…and its next play does', sats(play([...rest, song(180, 't:a', { jump: -181 }), talk(1)], TRACK, streamTick, paid)), 't:a=200');
+  check('a song that it had counted 20 seconds of: 200 in all', sats(play(rest, BOTH, streamTick, older({ buckets: { 't:a': 20_000 }, timed: { 't:a': 20_000 } }))), 'show=1 t:a=200');
+
+  const pay = (l) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => 1 });
+  check('no payment takes the minutes of a song that plays', JSON.stringify(pay(play([song(180, 't:a')])).runs), '[]');
+  check('…they are owed when it is left now', accruedSats(leaveSong(play([song(180, 't:a')]))), 180);
+  const left = play([song(100, 't:a'), talk(10, { jump: 200 })]);
+  check('a song that is left and paid, and then heard on to its end: 200 in all',
+    sats(play([song(80, 't:a', { jump: -210, into: 100 }), talk(1)], BOTH, streamTick, pay(left).nextLedger)), 'show=1 t:a=100');
+  check('…and that ledger is worth a record with no sats in it, or those 100 are paid again',
+    [accruedSats(pay(left).nextLedger), worthSaving(pay(left).nextLedger), worthSaving(createLedger('k', T0))].join(), '0,true,false');
+  check('…heard from its start, it is a new play', sats(play([song(180, 't:a', { jump: -310 }), talk(1)], BOTH, streamTick, pay(left).nextLedger)), 'show=1 t:a=200');
+  check('a song in which nothing is counted yet is worth a record too', worthSaving({ ...play([song(1, 't:a')], TRACK), billedMs: 0 }), true);
+
+  const half = (seconds, savedMs, bucket = 't:a') => ({ ...play([song(seconds, bucket)]), savedMs });
+  const twoTabs = mergeBalances([half(10, 1), half(15, 2)]);
+  check('two tabs heard 10 and 15 seconds of one song: 25 when it is left', accruedSats(leaveSong(twoTabs)), 25);
+  check('…and 200 at its end', sats(play([song(100, 't:a', { into: 15 }), talk(1)], BOTH, streamTick, { ...twoTabs, lastTickMs: T0, lastPositionSec: 15 })), 'show=1 t:a=200');
+  check('two tabs in two songs: the older one left its song', [sats(mergeBalances([half(10, 1), half(15, 2, 't:b')])), mergeBalances([half(10, 1), half(15, 2, 't:b')]).run.target].join(), 't:a=10,t:b');
+
+  const RUN = { target: 't:a', playedMs: 5, sinceJumpMs: 5, dueMsat: 5, song: true };
+  for (const [why, run] of [['a text', 'x'], ['no target', { ...RUN, target: '' }], ['a negative amount', { ...RUN, dueMsat: -5 }], ['minutes with no sats', { ...RUN, minutes: {} }], ['minutes under zero', { ...RUN, minutes: { buckets: { 't:a': -5 } } }]]) {
+    check(`the disk says ${why} for the song: dropped, and the sats stay`, JSON.stringify(older({ buckets: { 't:a': 5000 }, run }), ['buckets', 't:a', 'run']), '{"buckets":{"t:a":5000}}');
+  }
+  for (const [why, timed] of [['a text', 'x'], ['a negative number', { 't:a': -5 }], ['a number that is text', { 't:a': '5' }]]) {
+    check(`…${why} for its minutes: the same`, JSON.stringify(older({ buckets: { 't:a': 5000 }, timed }), ['buckets', 't:a', 'timed']), '{"buckets":{"t:a":5000}}');
+  }
+
+  // `save`: the engine writes the disk at the tick that counted a fixed amount, not up to 10 s later.
+  let [l, saves] = [createLedger('k', T0), []];
+  for (let i = 1; i <= 100; i += 1) {
+    const r = streamTick(l, { ...BOTH, nowMs: T0 + i * 1000, positionSec: i, playing: true, anonymous: i >= 30, known: true, allocation: i <= 60 ? at('t:a') : HOST, song: i <= 60, startSec: 0 });
+    l = r.ledger; if (r.save) saves.push(i);
+  }
+  check('the disk is written at once for the first second as Anonymous, and for the end of the song', saves.join(), '30,61');
+
+  console.log('  the amounts change in the middle of a song');
+  for (const [from, to, want] of [['rate', 'both', 200], ['rate', 'track', 200], ['both', 'track', 200], ['track', 'both', 200], ['both', 'rate', 180], ['track', 'rate', 120], ['both', 'none', 60]]) {
+    check(`${from} becomes ${to} after 60 of 180 seconds`, sats(play([song(60, 't:a', { mode: from }), song(120, 't:a', { mode: to }), talk(1, { mode: 'none' })])), `t:a=${want}`);
+  }
+  check('more minutes than the amount are counted already: nothing more is due, and none is asked back', sats(play([song(300, 't:a', { mode: 'rate' }), song(100, 't:a'), talk(1)])), 'show=1 t:a=300');
+  check('both off: nothing, whatever plays', sats(play([talk(100), song(100, 't:a'), album(100, { end: true })], { ...BOTH, mode: 'none' })), '');
+
+  // "Nobody's spending changes": per minute alone, tick for tick what the clock alone says.
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const clock = (l0, a) => ({ ledger: accrue(l0, a) });
+  let [differs, cost, wrong] = [0, 0, 0];
+  for (let show = 0; show < 300; show += 1) {
+    const parts = Array.from({ length: 12 }, () => {
+      const what = rnd(5);
+      return { seconds: 1 + rnd(90), allocation: what ? at(`t:${what}`, [1, 0.95, 0.33][rnd(3)]) : HOST, song: rnd(2) === 0, playing: rnd(6) !== 0, anonymous: rnd(4) === 0, jump: rnd(4) ? 0 : rnd(200) - 60, live: rnd(9) === 0 };
+    });
+    const [is, was] = [streamTick, clock].map((tick) => play(parts, { mode: 'rate', ratePerMin: 37, amountPerTrack: 150 }, tick));
+    cost += accruedSats(was);
+    if (sats(is) !== sats(was) || JSON.stringify(is.anonMsat) !== JSON.stringify(was.anonMsat) || is.billedMs !== was.billedMs) differs += 1;
+    // Both amounts, no pause and no jump: the talk, and one amount for each song that ended.
+    const heard = parts.map((p, i) => ({ ...p, seconds: i % 2 ? p.seconds + 30 : p.seconds, allocation: i % 2 ? at(`t:${i}`) : HOST, song: i % 2 === 1, playing: true, jump: 0, live: false }));
+    const total = heard.reduce((n, p, i) => n + (i % 2 ? (i < 11 ? 200 : 0) : p.seconds), 0);
+    if (Math.round(Object.values(play(heard).buckets).reduce((n, v) => n + v, 0)) !== total * 1000) wrong += 1;
+  }
+  check('300 random shows per minute alone cost what the clock says, by bucket and by name', differs, 0);
+  check('…and they did cost something', cost > 0, true);
+  check('300 random shows with both: the talk, and 200 for each song that ended', wrong, 0);
+
+  // Time heard as Anonymous.
+  const marks = (l) => pay(l).runs.map((r) => `${r.bucket || 'show'}=${r.sats}:${r.anonMsat > 0}`).join(' ');
+  check('one second of a song as Anonymous hides the whole song, and not the talk before it',
+    marks(play([talk(60), song(10, 't:a'), song(1, 't:a', { anonymous: true }), song(100, 't:a'), talk(1)])), 'show=61:false t:a=200:true');
+  check('…of a song that is skipped, too', marks(play([talk(60), song(100, 't:a'), song(1, 't:a', { anonymous: true }), talk(1, { jump: 99 })])), 'show=61:false t:a=101:true');
+  check('…also over a reload', marks(play([song(10, 't:a', { anonymous: true }), song(100, 't:a', { reload: true }), talk(1)])), 't:a=200:true');
+  check('a paused second marks nothing', marks(play([song(10, 't:a'), song(5, 't:a', { anonymous: true, playing: false }), song(100, 't:a'), talk(1)])), 't:a=200:false');
+  check('…and the next song starts clean', marks(play([song(60, 't:a', { anonymous: true }), song(60, 't:b'), talk(1)])), 't:a=200:true t:b=200:false');
+
+  // A song that the podcaster took out: it never played.
+  const gone = (parts, mode) => sats(songGone(songMoved(play(parts, { ...BOTH, mode })), 't:a', 0, mode));
+  check('a song that is taken out while it plays: its minutes are the show\'s', gone([song(20, 't:a')], 'both'), 'show=20');
+  check('…after its end: the amount is not sent', gone([song(60, 't:a'), talk(1)], 'both'), 'show=1');
+  check('…with one amount', [gone([song(20, 't:a')], 'rate'), gone([song(20, 't:a'), talk(1)], 'track')].join(), 'show=20,');
+
+  // Its window moved to a later place while it "played": no end, and it plays later (2026-12-29,
+  // `e2e:latesplits`: the first engine that paid at the end took this for one, and paid it twice).
+  const moved = (mode) => sats(play([song(15, 't:a'), talk(20, { settle: songMoved }), song(180, 't:a'), talk(1)], { ...BOTH, mode }));
+  check('a song whose window moves away while it plays: paid once, at its real end, and the show for the time before', [moved('both'), moved('track')].join(' | '), 'show=36 t:a=200 | t:a=200');
+  check('…heard as Anonymous, that time stays so', marks(songMoved(play([song(15, 't:a', { anonymous: true })]))), 'show=15:true');
+
+  // What is stored.
+  check('each stored word, and what an older or a broken one means',
+    ['rate', 'track', 'both', 'none', '', 'hour', null].map((v) => String(readStreamMode(v))).join(), 'rate,track,both,none,rate,rate,null');
+  check('two switches, one word, and back', ['rate', 'track', 'both', 'none'].map((m) => modeOf(...Object.values(modeParts(m)))).join(), 'rate,track,both,none');
+  check('an album\'s song never has the key of a bucket', [ITEM_SONG === HOST_BUCKET, ITEM_SONG.startsWith('t:')].join(), 'false,false');
+}
+
 // ---------------------------------------------------------------------------
 // splitRetryDelayMs / splitRetryDue — asking for the splits again.
 //
@@ -1507,6 +1887,76 @@ console.log('\nanonMsat — time heard as Anonymous never carries a name');
 // HOST until the listener changed item. naive() is that engine: never again.
 // Recorded as calls so the replay is total.
 // ---------------------------------------------------------------------------
+
+// The public record of a payment (kind 3369) says from when to when its sats were heard. The first
+// version took the time of the last payment of the whole item: a song's record then covered the
+// songs before it, and time heard as Anonymous (docs/value-playback.md, found 2026-12-11).
+console.log('\nmarkHeard — a record covers the time of its own sats, and never time heard as Anonymous');
+{
+  const HOST = [{ bucket: HOST_BUCKET, fraction: 1 }];
+  const at = (bucket, share = 1) => [{ bucket, fraction: share }, { bucket: HOST_BUCKET, fraction: 1 - share }];
+  /** One tick a second. A part: how long, where the sats go, and is a record allowed (`by`)? */
+  const play = (parts, { mode = 'rate', start = createLedger('k', T0) } = {}) => {
+    let l = start; let now = start.lastTickMs; let pos = start.lastPositionSec; let openMs = Infinity; let was = null; let startSec = 0; let last;
+    for (const { seconds, allocation = HOST, by = 'me', paused = 0, reload, settle, leave } of parts) {
+      now += paused * 1000;
+      if (paused) l = { ...l, lastTickMs: now };
+      if (leave) { l = leaveSong(l); startSec = pos; }
+      if (reload) { l = parseStreamBalance(JSON.stringify({ ...l, savedMs: now })); openMs = Infinity; was = null; }
+      if (allocation[0].bucket !== last) { last = allocation[0].bucket; startSec = pos; }
+      for (let i = 0; i < seconds; i += 1) {
+        now += 1000; pos += 1;
+        // As the engine does it (`tick`): the first second under a choice is not sure yet.
+        if (by !== was) { was = by; openMs = by ? now : Infinity; }
+        const next = streamTick(l, { nowMs: now, positionSec: pos, playing: true, mode, ratePerMin: 60, amountPerTrack: 200, allocation, anonymous: !by, song: !!allocation[0].bucket, known: true, startSec }).ledger;
+        l = by ? markHeard(l, next, { allocation, fromMs: now - (next.billedMs - l.billedMs), toMs: now, openMs, by }) : next;
+      }
+      if (settle) l = settleBatch(l, { nowMs: now, force: true, recipientCountFor: () => 1 }).nextLedger;
+    }
+    return l;
+  };
+  const span = (s) => (s ? `${(s.from - T0) / 1000}-${(s.to - T0) / 1000} ${s.by}` : 'none');
+  /** What each payment's record would say, by bucket. */
+  const paid = (l) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => 1 }).runs.map((r) => `${r.bucket || 'show'} ${span(r.heard)}`).join(', ');
+
+  check('the show, heard for 30 s', paid(play([{ seconds: 30 }])), 'show 1-30 me');
+  const three = play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }, { seconds: 40, allocation: at('t:2') }, { seconds: 5 }]);
+  check('two songs in a show: each has its own time, and not that of the one before it', paid(three), 'show 1-95 me, t:1 20-50 me, t:2 50-90 me');
+  check('per track, the fixed amount: the time that the song was heard', paid(play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }, { seconds: 3 }], { mode: 'track' })), 't:1 20-50 me');
+  check('…both amounts on: the same', paid(play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }, { seconds: 3 }], { mode: 'both' })), 'show 1-53 me, t:1 20-50 me');
+  check('a song that shares 90/10: the show\'s part of the fixed amount has the song\'s time',
+    paid(play([{ seconds: 100 }, { seconds: 30, allocation: at('t:1', 0.9) }, { seconds: 3 }], { mode: 'track' })), 'show 100-131 me, t:1 100-130 me');
+  check('…and with no song after it, the show earns nothing, so its time does not go on', span(play([{ seconds: 30, allocation: at('t:1', 0.9) }, { seconds: 90 }], { mode: 'track' }).heard[HOST_BUCKET]), '1-31 me');
+  check('the payment after one begins where that one ended', paid(play([{ seconds: 30, settle: true }, { seconds: 20 }])), 'show 30-50 me');
+  check('a pause in the middle is no new time', paid(play([{ seconds: 20 }, { seconds: 20, paused: 600 }])), 'show 1-640 me');
+
+  // Such a payment has no record at all (`anonMsat`); what counts here is the one AFTER it.
+  const hidden = play([{ seconds: 20 }, { seconds: 20, by: null }, { seconds: 20 }]);
+  check('Anonymous in the middle: the time after it, and nothing of it', span(hidden.heard[HOST_BUCKET]), '41-60 me');
+  check('…also when the sats of a song were heard on both sides of it', span(play([{ seconds: 20, allocation: at('t:1') }, { seconds: 20, by: null, allocation: at('t:2') }, { seconds: 20, allocation: at('t:1') }]).heard['t:1']), '41-60 me');
+  check('a reload: no tick saw the time before it, so that is not in the same stretch', paid(play([{ seconds: 20 }, { seconds: 20, reload: true, paused: 600 }])), 'show 621-640 me');
+  check('…but what waited, and goes out at the press, keeps its own', paid(parseStreamBalance(JSON.stringify({ ...play([{ seconds: 20 }]), savedMs: T0 }))), 'show 1-20 me');
+  check('another account since: its time only', paid(play([{ seconds: 20 }, { seconds: 20, by: 'you' }])), 'show 21-40 you');
+  {
+    // The engine moves `openMs` with the account. Without that, the account alone must do it.
+    const was = play([{ seconds: 20 }]);
+    const next = streamTick(was, { nowMs: T0 + 21_000, positionSec: 21, playing: true, mode: 'rate', ratePerMin: 60, amountPerTrack: 0, allocation: HOST, anonymous: false, song: false, known: true, startSec: 0 }).ledger;
+    check('…also when nothing says when it began', span(markHeard(was, next, { allocation: HOST, fromMs: T0 + 20_000, toMs: T0 + 21_000, openMs: 0, by: 'you' }).heard[HOST_BUCKET]), '20-21 you');
+  }
+  check('per track, a song that is left pays nothing: heard again to its end, its record has the second time only',
+    span(play([{ seconds: 40, allocation: at('t:1') }, { seconds: 35, allocation: at('t:1'), leave: true }], { mode: 'track' }).heard['t:1']), '40-75 me');
+  check('heard with the switch off: no record', paid(play([{ seconds: 30, by: null }])), 'show none');
+
+  const base = play([{ seconds: 20 }, { seconds: 30, allocation: at('t:1') }]);
+  check('the podcaster says that no such song played: its time comes to the show', span(songGone(base, 't:1', 0, T0).heard[HOST_BUCKET]), '1-50 me');
+  const rec = (from, to, by = 'me') => ({ ...createLedger('k', T0), savedMs: from, buckets: { [HOST_BUCKET]: 9_000 }, heard: { [HOST_BUCKET]: { from: T0 + from * 1000, to: T0 + to * 1000, by } } });
+  check('two records as one: together when they touch', span(mergeBalances([rec(0, 30), rec(31, 60)]).heard[HOST_BUCKET]), '0-60 me');
+  check('…else the later one, for nobody knows what was heard in between', span(mergeBalances([rec(400, 460), rec(0, 30)]).heard[HOST_BUCKET]), '400-460 me');
+  const read = (heard) => JSON.stringify(parseStreamBalance(JSON.stringify({ ...rec(0, 30), heard }))?.heard);
+  for (const [why, heard] of [['an older build', undefined], ['a text', 'x'], ['no end', { '': { from: 1, by: 'me' } }], ['the end before the start', { '': { from: 9, to: 1, by: 'me' } }], ['nobody', { '': { from: 1, to: 2 } }]]) {
+    check(`${why}: no time, so no record, and the sats stay`, read(heard), undefined);
+  }
+}
 
 console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is asked again while the item plays');
 {
@@ -1547,6 +1997,7 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // in-flight guard).
   const { readFileSync } = await import('node:fs');
   const engine = readFileSync(new URL('../lib/v4v/streaming.ts', import.meta.url), 'utf8');
+  check('a correction asks who plays, at the place that it counted last', /const here = splitAtPosition\(windows, ledger\.lastPositionSec\);\s*if \(!here \|\| trackBucket\(here\) !== ledger\.run\.target\) ledger = songMoved\(ledger\);/.test(engine), true);
   check('streaming.ts never REPLACES a context\'s splits map', /\b(?:ctx|c)\.splits\s*=[^=]/.test(engine), false);
   check('the /api/value-splits fetch carries a timeout signal',
     /fetch\(`\/api\/value-splits[^`]*`,\s*\{\s*signal: AbortSignal\.timeout\(/.test(engine), true);
@@ -1557,6 +2008,11 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // was never streamed to from Spark, while a boost to it was paid.
   check('the Spark refusal asks needsKeysend, never the declared type',
     /rail === 'spark' && value\.recipients\.every\(needsKeysend\)/.test(engine) && !/\.type === 'node'/.test(engine), true);
+  // One place counts, so no second is counted twice: the engine never adds to a bucket itself.
+  check('the engine counts a second in one call only',
+    [engine.match(/\bstreamTick\(/g)?.length, /\b(?:accrue|creditFixed)\(/.test(engine)].join(), '1,false');
+  check('…and writes the disk at once when that call says so', /if \(save && ledger\) persist\(c, ledger\);/.test(engine), true);
+  check('both amounts off is "off" for every reader of the plan', /ratePerMin: mode === 'none' \? 0 : resolveStreamRate\(podcast\),/.test(engine), true);
   check('tick() runs a due retry', /splitRetryDue\(ctx\.splitRetry\.nextAtMs, now, st\.isPlaying, !!ctx\.splitsLoading\)/.test(engine), true);
   // `isPlaying` stays true while the player waits for a lost signal, so an engine that
   // reads it alone bills silence. The behaviour is `e2e:signalwait` section 8.
@@ -1571,7 +2027,7 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   const calls = engine.split('\n').filter((l) => /\bmaybeSettle\(/.test(l) && !/^function |^ \*|`maybeSettle/.test(l));
   check('the calls that queue a payment: the press, the tick, the end of an item, the last item, another item', calls.length, 5);
   check('…each behind the gate', calls.filter((l) => !/maySend\(/.test(l)).map((l) => l.trim()).sort().join('\n'),
-    'ledger = maybeSettle(ctx, ledger, true);\nmaybeSettle(c, ledgerOf(b), true);');
+    'ledger = maybeSettle(ctx, ledger, true);\nmaybeSettle(c, leaveSong(ledgerOf(b)), true);');
   check('…the press one line above, and the other items where `sweep` is called',
     /if \(pressDue && maySend\(now\) && !ctx\.splitsLoading\) \{\s*pressDue = false;\s*ledger = maybeSettle\(ctx, ledger, true\);/.test(engine)
       && /if \(now >= sweepAtMs && maySend\(now\) && pickRail\(\)\) \{[^}]*sweep\(unread, now\);/.test(engine)
@@ -1590,17 +2046,44 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
     correctBody.indexOf('stillOurs(ledger)') > 0 && correctBody.indexOf('stillOurs(ledger)') < correctBody.indexOf('persist('), true);
   // Whose name a payment carries. The ledger marks the sats (pinned above); these are the lines
   // that read the mark. Lose one and a name goes out in silence. Behaviour: `e2e:streamname`.
-  check('a payment has no name if the choice is Anonymous OR any of its sats were heard so',
-    /const anonymous = streamingIsAnonymous\(\) \|\| run\.anonMsat > 0;/.test(engine)
-      && /boostagram: buildBoostagram\(c, bucket, sats, atPositionSec, anonymous\),/.test(engine), true);
-  check('…and a payment without a name gets no receipt, which its key would sign',
-    [engine.match(/if \(!anonymous\) maybePublishReceipt\(/g)?.length, engine.match(/^(?!function).*\bmaybePublishReceipt\(/gm)?.length].join(), '1,1');
+  // Rewritten 2026-12-29 for the third choice, "None": two states became three, and the one that
+  // says less wins (`saysLess`, pinned above).
+  check('a payment says no more than the choice, NOR than the way its sats were heard',
+    /const as = saysLess\(streamingName\(\), run\.noneMsat > 0 \? 'none' : run\.anonMsat > 0 \? 'anonymous' : 'name'\);/.test(engine)
+      && /const boostagram = buildBoostagram\(c, run, as\);/.test(engine), true);
+  check('a second counts under the choice before it and the one after it',
+    /const heard = saysLess\(name, wasHeard\);\s*wasHeard = name;/.test(engine)
+      && /anonymous: heard !== 'name',\s*none: heard === 'none',/.test(engine), true);
+  check('None: no name and no key, not even the site\'s name',
+    /function senderFields\(as: StreamName\)[^{]*\{[^}]*\} \{\s*if \(as === 'none'\) return \{\};/.test(engine), true);
+  check('…and a payment without a name gets no public record that its key would sign, and None gets none at all',
+    [engine.match(/^(?!function).*\bnoteRecord\(c, run, results, boostagram, as\);/gm)?.length, engine.match(/^(?!function).*\bnoteRecord\(/gm)?.length,
+      /\nfunction recordFor\([^\n]*\n {2}const by = recordBy\(\);\n {2}if \(!by \|\| !run\.heard \|\| as === 'none'\) return null;/.test(engine), /if \(self \? run\.heard\.by !== by \|\| as !== 'name' : /.test(engine),
+      /\nfunction noteRecord\([\s\S]*?const record = recordFor\(c, run, as\);[\s\S]*?if \(!record \|\| !run\.heard \|\| msat <= 0\) return;[\s\S]*?keepQuietRecord\(/.test(engine)].join(), '1,1,true,true,true');
+  // Which seconds a record may name: the choice before and after each, and the switch.
+  check('…nor does time that was not heard under the name: the clock of `markHeard` starts again',
+    /const by = recordBy\(\);\s*if \(by !== heardBy\) \{ heardBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);
   check('the choice is streaming\'s own, never the boost modal\'s',
-    /function streamingIsAnonymous\(\): boolean \{\s*return storage\.streamName\.get\(\) === 'anonymous';\s*\}/.test(engine), true);
+    /const streamingName = \(\): StreamName => storage\.streamName\.get\(\);/.test(engine)
+      && /function streamingIsAnonymous\(\): boolean \{\s*return streamingName\(\) !== 'name';\s*\}/.test(engine), true);
   // Three refusals, none of which repeats another: "Don't post", boost "Anonymous", and
   // streaming "Anonymous".
-  check('a receipt asks both choices: all three terms stay',
+  check('a record asks both choices: all three terms stay',
     /function streamingMayPublish\(\): boolean \{\s*return storage\.shareNostr\.get\(\) && storage\.shareNostrAs\.get\(\) !== 'site' && !streamingIsAnonymous\(\);\s*\}/.test(engine), true);
+  // A summary waits up to 30 s and its ids go out one by one, so the choice is asked again
+  // before each, and once more right before the signature: "Don't post" pressed meanwhile stops
+  // the rest.
+  const summaries = readFileSync(new URL('../lib/nostr/value-playback.ts', import.meta.url), 'utf8');
+  check('a queued summary asks the choice again before each id goes out', [
+    /queueSummaryUpdate\(\{[^;]*mayPublish: streamingMayPublish,\s*\}\);/.test(engine),
+    /for \(const \[id, meta\] of batch\.ids\) \{\s*if \(!batch\.mayPublish\(\)\) break;/.test(summaries),
+    /if \(signal\?\.aborted \|\| !args\.mayPublish\(\)\) return;(\s*\/\/.*)*\s*const note = await signAndPublish\(/.test(summaries),
+  ].join(), 'true,true,true');
+  // The payment says `nostr: false` with "Don't post" for boosts and with "None" here, and leaves
+  // the field out else. A public record (alpha) beside it changes nothing: a bot that posts
+  // automatic boosts reads this word. Behaviour: `e2e:nostrchoice`, `e2e:streamname`, `e2e:streamrecord`.
+  check('a streamed payment says "Don\'t post" or "None", and never that posting is wanted',
+    /\n    nostr: as === 'none' \|\| !storage\.shareNostr\.get\(\) \? false : undefined,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);
