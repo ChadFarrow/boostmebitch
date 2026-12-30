@@ -17,10 +17,11 @@ import { landingUrl, playsAsTracks, streamSentence } from '@/lib/util';
 // NO PROOF OF PAYMENT. The site signs a boost note only with a paid stamp (site-sign). A record
 // comes with every streamed payment, and those must not change, so it has none: anyone can ask
 // for a false one. What bounds it (docs/security.md, "The record that the site signs"):
-//   - The caller sends guids, sats, an action and a time, and NOT ONE WORD. Each title comes from
-//     Podcast Index or from our own playlists, and the event is written here.
+//   - The caller sends guids, sats, an action and a time. Each title comes from Podcast Index or
+//     from our own playlists, and the event is written here.
 //   - A feed that Podcast Index does not hold gets none, so a private feed is never named.
 //   - A limit on the sats, on the age, and on the requests.
+// ALPHA SIGNS WITH THE KEY OF THE MAIN SITE, so a false one stands under that account for good.
 // Chad is asked again about the missing proof before this leaves alpha.
 
 const MAX_REQUEST_BYTES = 8 * 1024;
@@ -28,9 +29,9 @@ const MAX_REQUEST_BYTES = 8 * 1024;
 const PLACES: PublicPlaces = {
   feed: async (guid) => {
     const p = await getPodcastByGuid(guid);
-    // The guid that was asked for goes in the event, so it must be the one that was found.
-    if (!p || !(p.id > 0) || p.podcastGuid?.toLowerCase() !== guid.toLowerCase()) return null;
-    return { title: p.title, artist: playsAsTracks(p) ? p.author ?? undefined : undefined };
+    // The one that was asked for, and not another one that the look-up fell back to.
+    if (!p?.podcastGuid || !(p.id > 0) || p.podcastGuid.toLowerCase() !== guid.toLowerCase()) return null;
+    return { guid: p.podcastGuid, title: p.title, artist: playsAsTracks(p) ? p.author ?? undefined : undefined };
   },
   item: async (feed, guid) => {
     const e = await getEpisodeByGuid(feed, guid);
@@ -38,7 +39,7 @@ const PLACES: PublicPlaces = {
   },
   playlist: async (guid) => {
     const own = communityStoreConfigured() ? await findPlaylistByGuid(guid) : null;
-    return own && { title: own.title };
+    return own && { guid, title: own.title };
   },
 };
 

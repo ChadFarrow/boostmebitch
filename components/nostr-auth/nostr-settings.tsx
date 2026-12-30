@@ -509,7 +509,7 @@ function MoreAboutThis() {
             switch on too. An episode that you add to your queue in another app comes in too.
           </p>
           <p className={p}>
-            With My feed or Anonymous under “When I stream sats”, a public record goes out by itself after each payment.
+            With My feed or Anonymous under “When I stream sats”, a public record goes out by itself after each streamed payment.
           </p>
         </>
       )}
@@ -625,7 +625,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
         RESET TO DEFAULTS
       </button>
       <p className="text-[0.8125rem] leading-normal text-muted mt-2">
-        Boosts go to My feed{IS_ALPHA && ', and streamed sats to None'}. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
+        Boosts go to My feed{IS_ALPHA && ', and “When I stream sats” to None'}. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
         on.{RESET_TURNS_OFF && ' Every other switch goes off.'} Your favorites list and the backups on Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
       </p>
       <p role="status" className="text-[0.8125rem] text-bone" data-nostr-reset-said>{said}</p>

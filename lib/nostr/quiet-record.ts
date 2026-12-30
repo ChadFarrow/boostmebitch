@@ -144,7 +144,10 @@ export interface SiteRecordAsk {
 }
 
 export function siteRecordAsk(one: string, p: QuietFacts): SiteRecordAsk {
-  const { at, msat, action, feed, item, ask, episode, show } = p;
+  const { at, msat, action, feed, item, ask } = p;
+  // The server refuses the whole request for a guid of another form. One of a place where it was
+  // heard must not cost the record.
+  const [episode, show] = [p.episode, p.show].map((x) => (x && UUID.test(x.feed) ? x : undefined)) as [typeof p.episode, typeof p.show];
   return {
     one, at, msat, action, feed, item, ask,
     episode: episode && { feed: episode.feed, item: episode.item, ask: episode.ask },
@@ -180,11 +183,12 @@ export function readSiteRecordAsk(v: unknown, nowSec: number): SiteRecordAsk | n
   };
 }
 
-/** What the server's own look-ups know: a feed, an item of it, a playlist of this app. Null: not public. */
+/** What the server's own look-ups know: a feed, an item of it, a playlist of this app. Null: not
+ *  public. `guid` is how the feed itself writes it: a filter for a record finds that form only. */
 export interface PublicPlaces {
-  feed: (guid: string) => Promise<{ title?: string; artist?: string } | null>;
+  feed: (guid: string) => Promise<{ guid: string; title?: string; artist?: string } | null>;
   item: (feed: string, guid: string) => Promise<{ title?: string } | null>;
-  playlist: (guid: string) => Promise<{ title?: string } | null>;
+  playlist: (guid: string) => Promise<{ guid: string; title?: string } | null>;
 }
 
 /**
@@ -202,14 +206,14 @@ export async function siteRecordFacts(a: SiteRecordAsk, app: string, places: Pub
     !a.show ? none : a.show.hosted ? places.playlist(a.show.feed) : places.feed(a.show.feed),
   ]);
   if (!paid || (a.ask && !song)) return null;
-  const secret = !!a.episode?.ask && !inItem && a.show?.feed === a.episode.feed;
+  const secret = !!a.episode?.ask && !inItem && show?.guid === inFeed?.guid;
   const facts: QuietFacts = {
-    at: a.at, msat: a.msat, action: a.action, app, session: a.one, feed: a.feed,
+    at: a.at, msat: a.msat, action: a.action, app, session: a.one, feed: paid.guid,
     ...(song ? { item: a.item, title: song.title, artist: paid.artist } : { title: paid.title }),
   };
-  if (a.episode && inFeed && inItem) facts.episode = { feed: a.episode.feed, item: a.episode.item, title: inItem.title };
+  if (a.episode && inFeed && inItem) facts.episode = { feed: inFeed.guid, item: a.episode.item, title: inItem.title };
   // With no item, the paid feed is named already.
-  if (a.show && show && !secret && (song || a.show.feed !== a.feed)) facts.show = { feed: a.show.feed, title: show.title, hosted: a.show.hosted };
+  if (a.show && show && !secret && (song || show.guid !== paid.guid)) facts.show = { feed: show.guid, title: show.title, hosted: a.show.hosted };
   return facts;
 }
 

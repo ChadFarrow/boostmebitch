@@ -127,20 +127,23 @@ The wildcard had **no consumers**: the app contains exactly one `<Image>`, `src=
 public record of a streamed payment (kind 3369) for a listener who chose "Anonymous"
 ([`value-playback.md`](value-playback.md)). **It has no proof of payment**, which the boost note above
 does have: a stamp would add a payment to each streamed one, and those must not change. So anyone can
-ask for a false record. The site's key must never leave alpha with this open: Chad is asked again
-before that. What bounds it until then:
+ask for a false record. **Alpha signs with the SAME key as `www`** ([`ops.md`](ops.md)), so a false one
+stands for good under the account of the main site: "alpha only" limits where the route runs, not whose
+name is on the result. Chad knows this and said yes to it for alpha only (2026-12-30). **The route must
+never reach `www` or beta with this open: the proof is settled first, and he is asked again.** Then an
+old alpha deployment that is still reachable has the open route too: delete it. What bounds it until then:
 
 - **The caller sends no words.** `readSiteRecordAsk` takes guids, sats, an action, a time and a random
-  number, and drops every other field. Titles and the artist come from Podcast Index or from our own
-  playlists, so nobody can put a text or a link under the site's name. A `quietRecord` that this
-  server wrote is the only thing that `finalizeEvent` sees. The one text of the caller in an event is
-  an item's guid, and only when Podcast Index holds that item in that feed.
+  number, and drops every other field. A `quietRecord` that this server wrote is the only thing that
+  `finalizeEvent` sees. Titles and the artist come from Podcast Index or from our own playlists. So a
+  stranger's text can stand in an event only as the title of a feed or a playlist that they published,
+  cut short, or as the guid of an item that Podcast Index holds in that feed. Never a link of theirs.
 - **The feed must be public**: Podcast Index holds it under that same guid. Otherwise 404, so a
   private feed is never named, also not by a listener's own mistake.
 - **Its shape has no reader in a timeline**: kind 3369, no `p`, no `t`, empty content. It notifies
   nobody and looks like no boost.
 - 20 requests a minute for each address, 8 KB, at most 100,000 sats, not older than 7 days, not in
-  the future. At most six questions to Podcast Index for one signature.
+  the future. A few questions to Podcast Index for one signature: one for each feed and item it names.
 - No CORS: only this site's own pages can read the answer.
 
 `e2e:recordsigner` drives the real route with a stand-in for Podcast Index; `check:quietrecord` pins

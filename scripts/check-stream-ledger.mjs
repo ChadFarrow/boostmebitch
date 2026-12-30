@@ -2081,7 +2081,7 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // The record says `nostr: false` with "Don't post" for boosts and with "None" here, and leaves
   // the field out else: no other choice is about posting. Behaviour: `e2e:nostrchoice`, `e2e:streamname`.
   check('a streamed payment says "Don\'t post" or "None", and never that posting is wanted',
-    /\n    nostr: as === 'none' \|\| !storage\.shareNostr\.get\(\) \? false : undefined,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
+    /\n    nostr: as === 'none' \|\| \(!storage\.shareNostr\.get\(\) && !recordBy\(\)\) \? false : undefined,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);

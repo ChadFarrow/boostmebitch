@@ -53,7 +53,7 @@ export function StreamRecordChoice({ npub }: { npub: string | null }) {
       <div className="text-[0.8125rem] leading-normal text-muted mt-2 space-y-2" data-stream-record>
         <p role="status" className={held ? 'text-nostr' : 'text-bone'}>
           {now}
-          {waiting > 0 && ` ${waiting} ${waiting === 1 ? 'record' : 'records'} not sent yet.`}
+          {waiting > 0 && ` ${waiting} ${waiting === 1 ? 'record' : 'records'} not sent yet.${held ? '' : ' The app tries again by itself.'}`}
           {!kept && ' This visit only: this browser did not keep it.'}
         </p>
         {npub && (
@@ -65,7 +65,8 @@ export function StreamRecordChoice({ npub }: { npub: string | null }) {
         )}
         <p>
           <span className="text-bone">Anonymous</span>: signed by {BRAND.domain}. It says what was
-          paid, how much and when, and nothing about you.
+          paid, where you heard it (show, episode or playlist), how much and when. It has no name
+          and no key of yours.
         </p>
         <p>
           {npub ? 'Both are public for good. They do not show in a timeline, but anyone can look them up.'

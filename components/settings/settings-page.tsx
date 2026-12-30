@@ -43,7 +43,7 @@ const HOME = { path: '/', label: 'home' };
 const WORDS: Record<SettingsGroup, string> = {
   general: 'How the app looks, and what it shows you.',
   wallet: 'What you pay, and with which name.',
-  nostr: 'All that the app sends to Nostr in your name.',
+  nostr: 'What the app sends to Nostr for you.',
   favorites: 'Who sees your list, and a copy of it.',
   account: 'Where your key is, and how to sign out.',
   help: '',
@@ -224,7 +224,7 @@ function GroupList({ box, current, group, open }: {
         ...(muted ? [`${muted} muted`] : []),
       ].join(' · '))}
       {row('wallet', '⚡', 'text-bolt', wallet ? `${wallet} · streaming ${streaming}` : connecting ? 'Your wallet is connecting…' : 'No wallet yet')}
-      {identity ? row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`) : IS_ALPHA && row('nostr', '◆', 'text-nostr', `Streamed sats: ${guest}`)}
+      {identity ? row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`) : IS_ALPHA && row('nostr', '◆', 'text-nostr', `When I stream sats: ${guest}`)}
       {row('favorites', '♡', 'text-nostr', identity ? `${mode ? FAVORITES_MODE_LABEL[mode] : 'Not set'} · backup, import` : 'Import shows from another app')}
       {row('help', '?', 'text-bone', 'Report a bug, privacy')}
     </>

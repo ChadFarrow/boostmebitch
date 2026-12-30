@@ -196,6 +196,7 @@ console.log('\nThe choice, and the record that the SITE signs');
     one: ONE, at: 1798632005, msat: 100000, action: 'auto', feed: A, item: 'example-song-1', episode: { feed: B, item: EPISODE, ask: true }, show: { feed: B, hosted: true },
   });
   check('the server reads it back as it was', readSiteRecordAsk(sentOut, NOW), sentOut);
+  check('a show whose guid has another form is left out, and the record still goes', readSiteRecordAsk(JSON.parse(JSON.stringify(siteRecordAsk(ONE, { ...mine, episode: { feed: 'my-show', item: 'x' }, show: { feed: 'my-show' } }))), NOW), { one: ONE, at: 1798632005, msat: 100000, action: 'auto', feed: A, item: 'example-song-1' });
   check('…and nothing that is not in the form', readSiteRecordAsk({ ...sentOut, title: 'Buy now', name: 'Ann', session: 's', p: 'x', show: { feed: B, title: 'Mine' } }, NOW), { ...sentOut, show: { feed: B } });
   for (const [why, o] of [
     ['no number of its own', { one: undefined }], ['a number that is text', { one: 'hello' }], ['no sats', { msat: 0 }], ['half a sat', { msat: 1500 }], ['more than any stream pays', { msat: SITE_RECORD_MAX_MSAT + 1000 }],
@@ -204,9 +205,9 @@ console.log('\nThe choice, and the record that the SITE signs');
   ]) check(`${why}: refused`, readSiteRecordAsk({ ...sentOut, ...o }, NOW), null);
   check('no object: refused', [null, 'x', [], 5].map((v) => readSiteRecordAsk(v, NOW)), [null, null, null, null]);
 
-  const FEEDS = { [A]: { title: 'Album', artist: 'Example Artist' }, [B]: { title: 'Example Podcast' } };
+  const FEEDS = { [A]: { guid: A, title: 'Album', artist: 'Example Artist' }, [B]: { guid: B, title: 'Example Podcast' } };
   const ITEMS = { [`${A} example-song-1`]: { title: 'Example Song' }, [`${B} ${EPISODE}`]: { title: 'Episode 42' } };
-  const places = { feed: async (g) => FEEDS[g] ?? null, item: async (f, g) => ITEMS[`${f} ${g}`] ?? null, playlist: async (g) => (g === P ? { title: 'My list' } : null) };
+  const places = { feed: async (g) => FEEDS[g] ?? null, item: async (f, g) => ITEMS[`${f} ${g}`] ?? null, playlist: async (g) => (g === P ? { guid: P, title: 'My list' } : null) };
   const site = async (o = {}) => {
     const facts = await siteRecordFacts(readSiteRecordAsk({ ...sentOut, show: { feed: B }, ...o }, NOW), 'ExampleApp', places);
     return facts && quietRecord(facts, link, streamSentence);
@@ -222,6 +223,10 @@ console.log('\nThe choice, and the record that the SITE signs');
   });
   const said = JSON.stringify(await site());
   check('…with no name, no key, no session of the listen, no place in it and no time of it', ['Example Listener', 'npub1x', 'example-session-1', '1520', '1798631800', '1798632000'].filter((x) => said.includes(x)), []);
+  check('a guid in capitals: the record has it as the feed writes it, so a filter finds it', ids(await (async () => {
+    const facts = await siteRecordFacts(readSiteRecordAsk({ ...sentOut, feed: A.toUpperCase(), show: { feed: B.toUpperCase() }, episode: { feed: B.toUpperCase(), item: EPISODE } }, NOW), 'ExampleApp', { ...places, feed: (g) => places.feed(g.toLowerCase()), item: (f, g) => places.item(f.toLowerCase(), g) });
+    return quietRecord(facts, link, streamSentence);
+  })()), [`guid:${A}`, 'item:guid:example-song-1', `guid:${B}`, `item:guid:${EPISODE}`]);
   check('a private feed is paid: none', await site({ feed: P }), null);
   check('a private copy is paid: none', await site({ item: 'members-only', ask: true }), null);
   check('…heard in one: the song, and not one word of the show', ids(await site({ episode: { feed: B, item: 'members-only', ask: true } })), [`guid:${A}`, 'item:guid:example-song-1']);
@@ -241,7 +246,7 @@ console.log('\nThe lines between the parts');
   // "Anonymous": the listener's own relays would point to them, and no signer has a part in it.
   const bySite = /\nasync function signBySite\([\s\S]*?\n\}\n/.exec(run)?.[0] ?? 'signAndPublish';
   check('the site\'s record: only the form of `siteRecordAsk` leaves the browser, and no signer is asked', [/body: JSON\.stringify\(siteRecordAsk\(id, record\)\),/.test(bySite), /signAndPublish|askSignerOnce|identity/.test(bySite)], [true, false]);
-  check('…it goes to the app\'s own relays', /const relays = relaysFor\(as === 'self' \? identity : null\);/.test(run), true);
+  check('…it goes to the app\'s own relays, never to a list of the listener\'s', [/const relays = relaysFor\(as === 'self' \? identity : null\);/.test(run), /return \(identity \? resolvePublishRelays\(identity\) : DEFAULT_RELAYS\)\.filter\(/.test(run)], [true, true]);
   check('a record that waits never goes out under another choice', /if \(record\.as !== as\) \{ storage\.streamRecords\.take\(id\); continue; \}/.test(run), true);
   const route = readFileSync(new URL('../app/api/nostr/stream-record-sign/route.ts', import.meta.url), 'utf8');
   check('the route is on alpha only, and that is the first thing it asks', /export async function POST\(req: Request\) \{\n {2}if \(!IS_ALPHA\) return/.test(route), true);

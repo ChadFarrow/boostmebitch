@@ -26,7 +26,7 @@ import { siteLandingUrl } from './boost-notes';
 import { askSignerOnce, isRemoteSignerError } from './bunker';
 import { publishSignedEvent, signAndPublish, SignStoppedError, WrongSignerError, type PublishedNote } from './publish';
 import { signerIsThere, signerKind } from './quiet-signer';
-import { resolvePublishRelays } from './relays';
+import { DEFAULT_RELAYS, resolvePublishRelays } from './relays';
 import { activeNostr, waitForListSigner } from './signer';
 import type { NostrIdentity } from './auth';
 import {
@@ -116,9 +116,9 @@ function run(): void {
   })();
 }
 
-/** Null: the app's own relays, for a record of the site. The listener's list would point to them. */
+/** Null: the app's own relays, for a record of the site. Any list of the listener would point to them. */
 function relaysFor(identity: NostrIdentity | null): string[] {
-  return resolvePublishRelays(identity).filter((r) => {
+  return (identity ? resolvePublishRelays(identity) : DEFAULT_RELAYS).filter((r) => {
     try { return !refusing.has(r) && !NOT_THESE_RELAYS.includes(new URL(r).hostname); } catch { return false; }
   });
 }

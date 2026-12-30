@@ -26,7 +26,7 @@ as boosts do with my feed, anon or none for auto boosts"*, and "That's perfect" 
 |---|---|
 | None (the start) | nothing |
 | My feed | one event under the listener's key, with the name on their boosts |
-| Anonymous | one event under the SITE's key, with nothing about the listener |
+| Anonymous | one event under the SITE's key, with no name and no key of the listener |
 
 No timeline draws the kind; an app that looks for a show, a song or a listener finds it. A boost the
 person pressed keeps its kind:1 note and gets no 3369. **Do not "improve" the record into a
@@ -44,7 +44,8 @@ note**: a note per payment buries the person's own feed, which is why streaming 
 | The choice | `<StreamRecordChoice>`, "When I stream sats", Settings › Nostr; `bmb:stream_record_as:<npub>` |
 
 **It is a choice of its own, and the name on the payments can only make it less.** "When I boost" is
-about boosts and is not read here. "Name on streamed payments" is: with Anonymous there, "My feed"
+about boosts and is not read here. So a payment that makes a record does not say `nostr: false`, also
+with boosts on "Don't post" ([`money-boosts.md`](money-boosts.md)). "Name on streamed payments" is: with Anonymous there, "My feed"
 makes an Anonymous record too, and with None nothing (`stricterRecord`). A record under the
 listener's key beside a payment without a name would say who paid. **"Not chosen yet" is stored as
 no key at all, not as "None"**, so a later choice for all posts can tell the two apart. The old yes to
@@ -52,24 +53,30 @@ no key at all, not as "None"**, so a later choice for all posts can tell the two
 
 ## An Anonymous record, which the site signs
 
-**It says what was paid, how much and when.** No `name`, no `position`, no `start` and `end`, no
+**It says what was paid, where it was heard (the show and the episode, or the playlist, as an
+Anonymous boost note does), how much and when.** Chad, 2026-12-30: *"anon just means your name isnt
+tied to the nostr post using your keys"*. No `name`, no `position`, no `start` and `end`, no
 `session` of the listen. Those four would tie the records of one listener together: the end of one
 is the start of the next. `session` holds a random number of this ONE record instead, so two people
 who pay the same in the same second make two events, and a record that is asked for twice is one.
-What stays is the pattern: some records for one show, minutes apart, can be one listen.
+What stays is the pattern: some records for one show, minutes apart, can be one listen, and a playlist
+that one person plays can point to them.
 
 - The browser sends guids, sats, the action and the time (`siteRecordAsk`). The server takes each
   word from Podcast Index, or from our own playlists, and writes the event (`siteRecordFacts`).
 - A feed that Podcast Index does not hold gets none. An item that it does not hold, as a live show,
   is left out, and the sats are the show's. With `ask` (below) there is no record.
-- It goes to the app's relays only. The listener's own list would point to them.
+- It goes to the app's relays only (`DEFAULT_RELAYS`). Any list of the listener's would point to them.
 - No signer is asked, so it goes out of a hidden tab too, and signed out as well (as a boost).
 - `429` or no answer: it waits. A `5xx`: it waits, and the next one is tried. Any other no: dropped.
+  So a show whose `podcast:guid` is no UUID gets no Anonymous record, and a device whose clock is more
+  than 5 minutes fast gets none.
 
 **It has NO PROOF OF PAYMENT, and that has to be asked again before this leaves alpha.** The site
 signs a boost note only with a paid stamp of 1%. A record comes with each streamed payment, and
 those must not change, so it has no stamp: anyone can ask the route for a false one, within its
-limits. So a reader must take a record under an app's key as a claim, never as a proof. (A record
+limits, and it stands under the account of the main site, because alpha signs with the same key. Chad
+said yes to that for alpha only (2026-12-30); the proof is settled before it goes further. So a reader must take a record under an app's key as a claim, never as a proof. (A record
 under a listener's key is a claim too, but one that a person signed.)
 
 ## A record under the listener's key
@@ -101,7 +108,8 @@ item, one value for all its receivers, so a song's record began before the song 
 time heard as Anonymous. Now each receiver's balance keeps its own stretch, and a stretch begins
 again after Anonymous, after a page load and after a change of the choice: no tick saw what was between. Sats
 that waited on the disk keep their own. No stretch, no record. `amount` is the whole payment, so
-sats of a balance from before a stretch (the choice was made, the page loaded again) are in it.
+sats of a balance from before a stretch are in it: the page loaded again, or the choice was None or
+Anonymous when they were heard and is My feed when they are paid. Their time is not.
 
 **The signer is asked once for each record, and never out of a page that is not on the screen.**
 On 2026-12-11 a desktop signer asked Chad to sign a 3369 from a background tab, and the first
@@ -118,8 +126,8 @@ version was switched off that day.
   most, and goes out when the app is on the screen, or at the next open, under the same account
   only. It leaves the disk BEFORE the signer sees it, so a page that dies cannot ask twice.
 - One "no" drops all that wait and asks nothing more in this session. Silence asks nothing more
-  either, but keeps what waits for the next open, and so does an answer with another account's
-  key. A press on "My feed" clears all three. Each account has its own.
+  either, but keeps what waits behind that one for the next open, and so does an answer with another
+  account's key. The one that was asked is gone in each case. A press on "My feed" clears all three. Each account has its own.
 - A record that each relay ANSWERED no to is dropped. One that some relay answered no to waits for
   the others, and does not stop the ones behind it. With no answer at all, everything waits. A relay
   that refuses the KIND is not asked again in this session; `invalid:` is about one event.

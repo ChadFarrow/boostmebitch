@@ -1255,10 +1255,11 @@ function buildBoostagram(
     // JSON.stringify drops undefined keys, so those stay byte-identical.
     ...(bucket !== HOST_BUCKET ? c.liveEvents?.get(bucket) ?? {} : {}),
     ...senderFields(as),
-    // Two choices keep a streamed payment off Nostr: None, and "Don't post" for boosts, which is
-    // an answer about every payment and is read when this one goes out, as `streamingMayPublish`
-    // reads it. No other one is an answer, so the record then says nothing. Never `true` here.
-    nostr: as === 'none' || !storage.shareNostr.get() ? false : undefined,
+    // `false` asks each receiver not to post this payment: with None, and with "Don't post" for
+    // boosts, read when this one goes out. But a listener whose OWN choice for streamed sats makes
+    // a public record of it (alpha) did not say that, and `false` beside that record would be
+    // untrue. Else nothing is said. Never `true`: a quiet record is no wish for a post.
+    nostr: as === 'none' || (!storage.shareNostr.get() && !recordBy()) ? false : undefined,
   };
 }
 

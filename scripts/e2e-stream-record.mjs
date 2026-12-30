@@ -116,7 +116,7 @@ const COPIES = [item(SHOW, 9, 'Copy item 9', { valueTimeSplits: listed(SONGS) })
 const ALL = [...EPISODES, ...TRACKS, ...ROWS, ...MEMBERS];
 /** What the site's route finds at Podcast Index: never the members' feed, nor its items. */
 const PLACES = {
-  feed: async (guid) => { const f = FEEDS.find((x) => x.podcastGuid === guid); return f ? { title: f.title, artist: playsAsTracks(f) ? f.author : undefined } : null; },
+  feed: async (guid) => { const f = FEEDS.find((x) => x.podcastGuid === guid); return f ? { guid: f.podcastGuid, title: f.title, artist: playsAsTracks(f) ? f.author : undefined } : null; },
   item: async (of, guid) => ALL.find((e) => e.podcastGuid === of && e.guid === guid && !MEMBERS.includes(e))
     ?? SONGS.find((s) => s.remoteItem.feedGuid === of && s.remoteItem.itemGuid === guid) ?? null,
   playlist: async () => null,
@@ -124,6 +124,8 @@ const PLACES = {
 
 const chrome = await launchChrome({
   name: `streamrecord-${ONLY.join('-').slice(0, 20) || 'all'}`, autoplay: true, clock: true,
+  // The site's records go to the app's own relays, which are public ones: this one stands in for each.
+  outsideRelay: RELAY,
   args: ['--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
 });
 const { page } = chrome;
@@ -386,12 +388,16 @@ const SECTIONS = {
       await hearAndPay();
       t.equal(`${what}: the sats go out, with no record and no question`, [payments().length > 0, records().length, asks(), siteAsked.length, (await waits()).length], [true, 0, 0, 0, 0]);
     }
+    await begin(signedIn(ME, { [CHOICE_KEY(ME)]: 'none', 'bmb:share_nostr': '0' }), SHOW, 'Record item 1');
+    await hearAndPay();
+    t.equal('None, and boosts on None too: no record, and the payment says "do not post this"', [records().length, legs.length > 0, legs.every((l) => l.b.nostr === false)], [0, true, true]);
     // It is a choice of its own: the one about boosts does not count here.
     for (const [what, o] of [['boosts are on None', { 'bmb:share_nostr': '0' }], ['boosts are on Anonymous', { 'bmb:share_nostr_as': 'site' }]]) {
       await begin(signedIn(ME, o), SHOW, 'Record item 1');
       await hearAndPay();
       same(t, `${what}, streamed sats on My feed`);
       t.equal('...signed by the listener', records().every((e) => e.pubkey === ME.pk), true);
+      t.equal('...and the payment does not say "do not post this"', legs.map((l) => 'nostr' in l.b), legs.map(() => false));
     }
     // A feed that was opened by its own address can hold the listener's key in that address.
     await begin(signedIn(ME), SECRET, 'Members item 8');
@@ -547,14 +553,13 @@ const SECTIONS = {
     t.ok('a private feed is paid and gets no record, but a song in it does', payments().length > inSecret.length && inSecret.length > 0, `${payments().length} payments, ${inSecret.length} records`);
     t.equal('...and not one word of it was sent, not to the site\'s own server either', [/Members|key-abc|item 8/.test(JSON.stringify(inSecret) + siteAsked.join()), (JSON.stringify(inSecret) + siteAsked.join()).includes(SECRET.podcastGuid)], [false, false]);
 
-    // Their own relays are a list that points to them: no record of the site goes there.
-    // Without the test's own list the app's relays are public ones, which this browser cannot reach.
-    const own = as({ [`bmb:wrelays:${ME.npub}`]: JSON.stringify([SECOND]) });
-    delete own['bmb:relays'];
+    // Their own relays are a list that points to them, also one that they wrote by hand.
+    const own = as({ [`bmb:wrelays:${ME.npub}`]: JSON.stringify([SECOND]), 'bmb:relays': JSON.stringify([SECOND]) });
     await begin(own, SHOW, 'Record item 1');
     await hearAndPay();
     await rest();
     const anonOffered = offered;
+    bare('the listener has relays of their own');
     await begin({ ...own, [CHOICE_KEY(ME)]: 'self' }, SHOW, 'Record item 1');
     await hearAndPay();
     await rest();
@@ -567,7 +572,7 @@ const SECTIONS = {
     const n = (await waits()).length;
     t.equal('the site has no answer: the record waits', [n > 0, records().length], [true, 0]);
     await openRow();
-    t.ok('...and the row says how many', new RegExp(`${n} records? not sent yet`).test(await rowText()), await rowText());
+    t.ok('...and the row says how many', new RegExp(`${n} records? not sent yet. The app tries again by itself`).test(await rowText()), await rowText());
     await shotRow('row-anon-waits-phone');
     siteSays = 200;
     await hide(false);
@@ -733,7 +738,7 @@ const SECTIONS = {
     t.equal('three choices, on None, also with an old yes; and nothing is written down yet', [await options(), await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], [['My feed', 'Anonymous', 'None'], 'None', null]);
     const text = await rowText();
     t.ok('it says before a press what each one makes public, for good, and that no timeline has it',
-      ['No record goes out', 'signed with your key', 'what you listened to', 'when', 'what you paid', 'the name on your boosts', 'nothing about you', 'public for good', 'do not show in a timeline', 'anyone can look them up'].every((w) => text.includes(w)), text);
+      ['No record goes out', 'signed with your key', 'what you listened to', 'when', 'what you paid', 'the name on your boosts', 'where you heard it (show, episode or playlist)', 'no name and no key of yours', 'public for good', 'do not show in a timeline', 'anyone can look them up'].every((w) => text.includes(w)), text);
     const fits = () => js(`(() => { const d = document.documentElement; return [d.scrollWidth <= d.clientWidth, [...${ROW}.querySelectorAll('button')].every((b) => { const r = b.getBoundingClientRect(); return r.width >= 44 && r.height >= 44 && b.scrollWidth <= b.clientWidth; })]; })()`);
     t.equal('375 wide: no sideways scroll, and each choice is big enough and whole', await fits(), [true, true]);
     await shotRow('row-none-phone');
@@ -774,7 +779,8 @@ const SECTIONS = {
     await fresh(out);
     t.ok('signed out the row is there too', await openRow());
     t.equal('...with two choices, on None', [await options(), await state()], [['Anonymous', 'None'], 'None']);
-    t.ok('...and it says what is public, of the one that there is', /nothing about you.*It is public for good.*anyone can look it up/.test(await rowText()) && !/My feed|Both/.test(await rowText()), await rowText());
+    t.ok('...and it says what is public, of the one that there is', /no name and no key of yours.*It is public for good.*anyone can look it up/.test(await rowText()) && !/My feed|Both/.test(await rowText()), await rowText());
+    t.equal('...and it fits, 375 wide', await fits(), [true, true]);
     await js('scrollTo(0, 0)'); await wait(200);
     await shot('signed-out-phone');
     await choose('Anonymous');
