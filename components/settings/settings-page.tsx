@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
-import { storage, subscribeBoostShare } from '@/lib/storage';
+import { IS_ALPHA } from '@/lib/beta';
+import { storage, subscribeBoostShare, subscribeStreamRecordAs } from '@/lib/storage';
 import { rememberListPlace } from '@/lib/list-place';
 import { plainPress, putStep, useArrival } from '@/lib/page-step';
 import { SETTINGS_GROUPS, SETTINGS_ORIGIN, groupOfPath, settingsHref, type SettingsGroup } from '@/lib/settings-groups';
@@ -13,6 +14,7 @@ import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-pr
 import { FavoritesSettings } from '../favorites-settings';
 import { MenuRowFrame, PageRows, RowChevron } from '../menu-row';
 import { NostrSettingsScreen, boostPostWords } from '../nostr-auth/nostr-settings';
+import { StreamRecordChoice } from '../nostr-auth/stream-record-choice';
 import { PageBack } from '../page-back';
 import { ScrollCue, useScrollCue } from '../scroll-cue';
 import { useThemeMode } from '../theme-toggle';
@@ -20,6 +22,7 @@ import { useStreamingSummary } from '../streaming-settings';
 import { AccountGroup } from './account-group';
 import { GeneralGroup } from './general-group';
 import { HelpGroup } from './help-group';
+import { Section } from './parts';
 import { WalletGroup, useWalletName } from './wallet-group';
 
 /**
@@ -40,7 +43,7 @@ const HOME = { path: '/', label: 'home' };
 const WORDS: Record<SettingsGroup, string> = {
   general: 'How the app looks, and what it shows you.',
   wallet: 'What you pay, and with which name.',
-  nostr: 'All that the app sends to Nostr in your name.',
+  nostr: 'What the app sends to Nostr for you.',
   favorites: 'Who sees your list, and a copy of it.',
   account: 'Where your key is, and how to sign out.',
   help: '',
@@ -133,7 +136,13 @@ export function SettingsPage({ group: named }: { group: SettingsGroup | null }) 
               {SETTINGS_GROUPS[shown]}
             </h2>
             {WORDS[shown] && <p className="text-[0.8125rem] leading-normal text-muted mt-1">{WORDS[shown]}</p>}
-            {!mounted ? null : signedOutHere ? <div className="mt-5"><SignInCard /></div>
+            {!mounted ? null : signedOutHere ? (
+              <>
+                <div className="mt-5"><SignInCard /></div>
+                {/* As with a boost, a person who is not signed in can post as the site. */}
+                {IS_ALPHA && shown === 'nostr' && <Section title="Public posts"><StreamRecordChoice npub={null} /></Section>}
+              </>
+            )
               : shown === 'general' ? <GeneralGroup />
               : shown === 'wallet' ? <WalletGroup />
               : shown === 'nostr' ? <NostrSettingsScreen key={identity!.npub} identity={identity!} />
@@ -163,6 +172,8 @@ function GroupList({ box, current, group, open }: {
   const connecting = useApp((s) => s.walletRestoring);
   const boosts = useSyncExternalStore(subscribeBoostShare, boostPostWords, boostPostWords);
   const streaming = useStreamingSummary();
+  /** Signed out, the group holds this one choice ("When I stream sats"). */
+  const guest = useSyncExternalStore(subscribeStreamRecordAs, () => (storage.streamRecordAs.get(null) === 'site' ? 'anonymous' : 'none'), () => 'none');
   const name = identity?.profile?.display_name || identity?.profile?.name;
 
   // In a low window the list scrolls, and each group is a new route, so it begins at its top again:
@@ -213,7 +224,7 @@ function GroupList({ box, current, group, open }: {
         ...(muted ? [`${muted} muted`] : []),
       ].join(' · '))}
       {row('wallet', '⚡', 'text-bolt', wallet ? `${wallet} · streaming ${streaming}` : connecting ? 'Your wallet is connecting…' : 'No wallet yet')}
-      {identity && row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`)}
+      {identity ? row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`) : IS_ALPHA && row('nostr', '◆', 'text-nostr', `When I stream sats: ${guest}`)}
       {row('favorites', '♡', 'text-nostr', identity ? `${mode ? FAVORITES_MODE_LABEL[mode] : 'Not set'} · backup, import` : 'Import shows from another app')}
       {row('help', '?', 'text-bone', 'Report a bug, privacy')}
     </>
