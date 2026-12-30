@@ -39,6 +39,9 @@ note**: a note per payment buries the person's own feed, which is why streaming 
 feed and item, then the show and the episode, or the playlist. A reader that adds sats up counts
 the first pair only (`receiptMatchesId`), or a show's total holds the sats of every song in it.
 
+**`name` is the name that the payment itself carried**, the one on the person's boosts. It is public
+for good too, so the switch and the privacy page say it before the press (the approver of #1138).
+
 **No record at all, and the payment is the same:** the switch is off, nobody is signed in, boosts
 are on "Don't post" or "Anonymous", streamed payments are "Anonymous" or "None", no leg paid, or
 the wallet never answered (it may have paid or not, and a signed record cannot be taken back).
@@ -78,7 +81,8 @@ version was switched off that day.
 - One "no" drops all that wait and asks nothing more in this session. Silence asks nothing more
   either, but keeps what waits for the next open, and so does an answer with another account's
   key. The switch off and on again clears all three. Each account has its own.
-- A record that each relay ANSWERED no to is dropped: it must not stop the ones behind it. A relay
+- A record that each relay ANSWERED no to is dropped. One that some relay answered no to waits for
+  the others, and does not stop the ones behind it. With no answer at all, everything waits. A relay
   that refuses the KIND is not asked again in this session; `invalid:` is about one event.
 - The switch's row says what holds the records back, and how many wait.
 - The switch off, "Don't post", "Anonymous" or "None" drops what waits for that account: a record goes

@@ -8,12 +8,16 @@
 // relays. So a record that cannot be signed now waits, also when the app closes, and a record is
 // asked for ONCE: it leaves the disk before the signer sees it.
 //
+// "My feed" signs with the listener's key (`signOne`). "Anonymous" asks this site's server to write
+// and sign it (`signBySite`): no signer, no question, and nothing about the listener is sent.
+//
 // NOTHING HERE CAN TOUCH A PAYMENT: the sats are gone when this begins, and no error leaves it.
 
 import { createObservable } from '../pubsub';
 import { useApp } from '../store';
-import { storage, subscribeBoostShare, subscribeNostrSend, subscribeStreamName } from '../storage';
-import { maySendToNostr } from '../nostr-send';
+import { storage, subscribeStreamName, subscribeStreamRecordAs } from '../storage';
+import { IS_ALPHA } from '../beta';
+import { readCappedJson } from '../capped-body';
 import { COMMUNITY_FEED_ORIGIN } from '../curated-playlists';
 import { fetchRemoteItemParent } from '../live-played';
 import { episodeAnsweredMissing, guidAnsweredMissing, resolveEpisodeByGuid, resolvePodcastByGuid } from '../podcast-meta';
@@ -26,14 +30,16 @@ import { resolvePublishRelays } from './relays';
 import { activeNostr, waitForListSigner } from './signer';
 import type { NostrIdentity } from './auth';
 import {
-  maySignNow, NOT_THESE_RELAYS, PERSON_MS, quietRecord, relayRefused, relayRefusesKind, tooMany,
-  type QuietPayment, type SignedRecord, type WaitingRecord,
+  maySignNow, NOT_THESE_RELAYS, PERSON_MS, QUIET_RECORD_KIND, quietRecord, relayRefused, relayRefusesKind, siteRecordAsk,
+  stricterRecord, tooMany, type QuietFacts, type QuietPayment, type RecordAs, type SignedRecord, type WaitingRecord,
 } from './quiet-record';
 
 /** How long the person has to answer one question. */
 const SIGN_MS = 60_000;
 /** The artist is a nice-to-have: the record goes without it after this. */
 const ARTIST_MS = 8_000;
+/** The site's own route asks Podcast Index before it signs. */
+const SITE_MS = 20_000;
 
 /** Why an account signs nothing any more in this page load. `no`: the person refused one. `other`:
  *  the signer answered with another account. A late answer counts for the account that was asked. */
@@ -43,27 +49,49 @@ const ended = new Map<string, Ended>();
 let quick = false;
 /** Relays that said in this page load that they do not take this kind. */
 const refusing = new Set<string>();
-/** The engine's own test, `streamingMayPublish`: no Anonymous, no None, no "Don't post". */
+/** The engine's own test for the parked switch, `streamingMayPublish`: no Anonymous, no None, no "Don't post". */
 let mayPublish: () => boolean = () => false;
 
 const observable = createObservable();
 /** What stops the records of this account, and how many wait: for the switch's row. */
 export const subscribeQuietRecords = observable.subscribe;
-export const quietWaiting = (npub: string): number => storage.streamRecords.list(npub).length;
+export const quietWaiting = (npub: string | null): number => storage.streamRecords.list(npub).length;
 export function quietEnd(): Ended | 'relays' | null {
   const { identity } = useApp.getState();
-  return identity ? ended.get(identity.npub) ?? (relaysFor(identity).length ? null : 'relays') : null;
+  const self = identity && recordAs(identity.npub) === 'self' ? identity : null;
+  return (self && ended.get(self.npub)) ?? (relaysFor(self).length ? null : 'relays');
 }
 
-const wanted = (npub: string) => mayPublish() && (maySendToNostr('streamed', npub) || storage.streamReceipts.get());
-
-/** The account that gets a record of a payment heard NOW, or null: nobody does. */
-export function recordOwner(): string | null {
-  const { identity } = useApp.getState();
-  return identity && ended.get(identity.npub) !== 'no' && signerKind() !== 'amber' && wanted(identity.npub) ? identity.npub : null;
+/**
+ * Whose record this account wants of what is heard NOW: its own choice, or that of the name on the
+ * payments ("Wallet and payments") when that one says less. A payment without a name never gets a
+ * record with one, and one that says nothing gets none. "When I boost" is about boosts only.
+ */
+export function recordAs(npub: string | null): RecordAs {
+  const chosen = IS_ALPHA ? storage.streamRecordAs.get(npub) ?? 'none' : 'none';
+  const name = storage.streamName.get();
+  const as = stricterRecord(chosen, name === 'name' ? 'self' : name === 'anonymous' ? 'site' : 'none');
+  // The parked switch, in a build that offers it (NEXT_PUBLIC_STREAM_RECEIPTS): no deploy does.
+  return as === 'none' && npub && storage.streamReceipts.get() && mayPublish() ? 'self' : as;
 }
 
-/** A payment settled. The caller has asked `recordOwner`. */
+/** The account in this page, null signed out, or undefined: its sign-in is not read yet. */
+function account(): string | null | undefined {
+  const npub = useApp.getState().identity?.npub ?? null;
+  return npub ?? (storage.npub.get() ? undefined : null);
+}
+
+/** Heard under "Anonymous", whoever heard it. */
+export const BY_SITE = 'site';
+/** Whose record the time heard NOW may get: the npub, `BY_SITE`, or null for none. */
+export function recordBy(): string | null {
+  const npub = account();
+  const as = npub === undefined ? 'none' : recordAs(npub);
+  if (as === 'site') return BY_SITE;
+  return as === 'self' && npub && ended.get(npub) !== 'no' && signerKind() !== 'amber' ? npub : null;
+}
+
+/** A payment settled. The caller has asked `recordBy`. */
 export function keepQuietRecord(payment: QuietPayment): void {
   storage.streamRecords.set(randomId(), payment);
   observable.notify();
@@ -88,7 +116,8 @@ function run(): void {
   })();
 }
 
-function relaysFor(identity: NostrIdentity): string[] {
+/** Null: the app's own relays, for a record of the site. The listener's list would point to them. */
+function relaysFor(identity: NostrIdentity | null): string[] {
   return resolvePublishRelays(identity).filter((r) => {
     try { return !refusing.has(r) && !NOT_THESE_RELAYS.includes(new URL(r).hostname); } catch { return false; }
   });
@@ -98,27 +127,30 @@ async function flush(): Promise<void> {
   // The limits are for the device, so also for what waits for an account that signed out.
   const all = storage.streamRecords.list().map(({ id, record }) => ({ id, at: record.at }));
   for (const id of tooMany(all, Date.now() / 1000)) storage.streamRecords.take(id);
-  const { identity } = useApp.getState();
-  if (!identity) return; // They wait for this same account.
-  const { npub } = identity;
-  // "Don't post", Anonymous or None since: what waits is dropped, never kept for later.
-  if (!wanted(npub)) return storage.streamRecords.drop(npub);
+  const npub = account();
+  if (npub === undefined) return; // They wait for this same account.
+  const as = recordAs(npub);
   for (const { id, record } of storage.streamRecords.list(npub)) {
-    if (useApp.getState().identity?.npub !== npub || !wanted(npub)) { again = true; return; }
-    const relays = relaysFor(identity);
+    const { identity } = useApp.getState();
+    if (account() !== npub || recordAs(npub) !== as) { again = true; return; }
+    // Made under another choice: dropped, never kept for later and never changed into this one.
+    if (record.as !== as) { storage.streamRecords.take(id); continue; }
+    const relays = relaysFor(as === 'self' ? identity : null);
     if (!relays.length) return;
-    const go = record.signed ? sent(id, await publishSignedEvent(record.signed, relays)) : await signOne(id, record, relays);
+    const go = record.signed ? sent(id, await publishSignedEvent(record.signed, relays))
+      : await (as === 'self' ? signOne : signBySite)(id, record, relays);
     if (!go) return;
   }
 }
 
-/** Tell what the relays said. False: nobody took it, so it waits, signed, and so do the rest.
- *  When each relay ANSWERED no, it never goes out, and it must not stop the ones behind it. */
+/** Tell what the relays said. False: nobody is there, so it waits, signed, and so do the rest.
+ *  A record that a relay ANSWERED no to must not stop the ones behind it: it waits for the relays
+ *  that gave no answer, and it is dropped when each one said no. */
 function sent(id: string, note: PublishedNote): boolean {
   note.failedRelays.forEach((r, i) => { if (relayRefusesKind(note.failedReasons[i] ?? '')) refusing.add(r); });
   console.log(`[3369] record on ${note.acceptedRelays.length} of ${note.acceptedRelays.length + note.failedRelays.length} relays`);
-  const never = note.failedRelays.length > 0 && note.failedRelays.every((_, i) => relayRefused(note.failedReasons[i] ?? ''));
-  if (!note.acceptedRelays.length && !never) return false;
+  const no = note.failedRelays.filter((_, i) => relayRefused(note.failedReasons[i] ?? '')).length;
+  if (!note.acceptedRelays.length && (!no || no < note.failedRelays.length)) return no > 0;
   storage.streamRecords.take(id);
   observable.notify();
   return true;
@@ -137,7 +169,7 @@ async function isPublic({ feed, item, title, ask }: Place): Promise<{ title?: st
 }
 
 /** Only the feeds that Podcast Index knows by their guid: any other one can be private. */
-async function publicPart({ episode, show, findArtist, ask, ...paid }: WaitingRecord): Promise<QuietPayment | 'wait' | 'none'> {
+async function publicPart({ episode, show, findArtist, ask, ...paid }: WaitingRecord): Promise<QuietFacts | 'wait' | 'none'> {
   const [it, heardIn, list] = await Promise.all([
     isPublic({ ...paid, ask }), episode ? isPublic(episode) : (false as const),
     show?.hosted ? { show: show.title } : show ? isPublic({ feed: show.feed }) : (false as const),
@@ -162,11 +194,34 @@ async function publicPart({ episode, show, findArtist, ask, ...paid }: WaitingRe
 const link = (feed: string, item?: string, hosted?: boolean) => siteLandingUrl(feed, item, hosted ? COMMUNITY_FEED_ORIGIN : undefined);
 const onScreen = () => document.visibilityState === 'visible';
 
+/** The site signs one: its server reads each name itself, and gets guids and sats only. It asks
+ *  nobody, so it may go out of a tab that is not on the screen. False: stop here, the rest waits. */
+async function signBySite(id: string, record: WaitingRecord, relays: string[]): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await fetch('/api/nostr/stream-record-sign', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(siteRecordAsk(id, record)), signal: AbortSignal.timeout(SITE_MS),
+    });
+  } catch { return false; }
+  // It could not sign now. The next one can be of another feed, but a limit is for all of them.
+  if (res.status === 429) return false;
+  if (res.status >= 500) return true;
+  const event = res.ok ? ((await readCappedJson(res).catch(() => null)) as { event?: SignedRecord } | null)?.event : undefined;
+  if (res.ok && !event) return true;
+  // Another tab may have sent it, or the choice changed since: then it is dropped.
+  if (!storage.streamRecords.take(id) || !event || event.kind !== QUIET_RECORD_KIND) return true;
+  if (account() !== record.npub || recordAs(record.npub) !== 'site') return true;
+  storage.streamRecords.set(id, { ...record, signed: event });
+  return sent(id, await publishSignedEvent(event, relays));
+}
+
 /** Sign one and send it. False: stop here, the rest waits. */
 async function signOne(id: string, record: WaitingRecord, relays: string[]): Promise<boolean> {
   const { npub, pubkey } = record;
+  if (!npub) return true;
   const kind = signerKind();
-  const mayAsk = () => !ended.has(npub) && signerKind() === kind && maySignNow(kind, onScreen(), quick) && recordOwner() === npub;
+  const mayAsk = () => !ended.has(npub) && signerKind() === kind && maySignNow(kind, onScreen(), quick) && recordBy() === npub;
   if (!mayAsk()) return false;
   const facts = await publicPart(record);
   // Its feed could not be looked up now. The next one can be of another feed.
@@ -187,7 +242,7 @@ async function signOne(id: string, record: WaitingRecord, relays: string[]): Pro
     signature = signed;
     if (kind === 'extension') quick = Date.now() - asked < PERSON_MS;
     // The person can have pressed Anonymous while the signer had it.
-    if (recordOwner() !== npub) throw new Error('the choice changed');
+    if (recordBy() !== npub) throw new Error('the choice changed');
     // From here on it is only sent again, never signed again: a second signature would count twice.
     storage.streamRecords.set(id, { ...record, signed });
   };
@@ -209,8 +264,6 @@ async function signOne(id: string, record: WaitingRecord, relays: string[]): Pro
 /** Started and stopped with the streaming engine. `may` is its test of the person's choices. */
 export function startQuietRecords(may: () => boolean): () => void {
   mayPublish = may;
-  const isOn = () => { const n = storage.npub.get(); return !!n && maySendToNostr('streamed', n); };
-  let on = isOn();
   const front = () => { if (onScreen()) run(); };
   const stops = [
     useApp.subscribe((s, prev) => {
@@ -218,14 +271,12 @@ export function startQuietRecords(may: () => boolean): () => void {
       quick = false;
       run();
     }),
-    subscribeNostrSend(() => {
-      const now = isOn();
-      // Switched on again: the person asks for it, so the signer may be asked again.
-      if (now && !on) ended.delete(storage.npub.get() ?? '');
-      on = now;
+    subscribeStreamRecordAs(() => {
+      const npub = account();
+      // A press on "My feed", also when it is on: the person asks for it, so the signer may be asked again.
+      if (npub && recordAs(npub) === 'self') ended.delete(npub);
       run();
     }),
-    subscribeBoostShare(run),
     subscribeStreamName(run),
   ];
   const events = [[document, 'visibilitychange'], [window, 'pageshow'], [window, 'focus'], [window, 'online']] as const;

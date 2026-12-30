@@ -1,9 +1,7 @@
 'use client';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { removeBookmarkList, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
-import { quietEnd, quietWaiting, subscribeQuietRecords } from '@/lib/nostr/quiet-record-run';
-import { signerKind } from '@/lib/nostr/quiet-signer';
-import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings, subscribeStreamName } from '@/lib/storage';
+import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { sparkAvailable } from '@/lib/v4v/spark';
 import { useApp } from '@/lib/store';
@@ -27,6 +25,7 @@ import { SparkBackupSwitch } from '../spark-backup-switch';
 import { StreamedSatsNote, shareNostrOptions } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
 import { StreamReceipts } from '../streaming-settings';
+import { StreamRecordChoice } from './stream-record-choice';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 
 /**
@@ -80,7 +79,7 @@ function SwitchRow({ id, glyph, label, on, onChange, text, warn = false, visitOn
   );
 }
 
-const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save', streamed: 'When I stream sats' };
+const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save' };
 
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
@@ -94,42 +93,6 @@ function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTyp
       onChange={setOn}
       text={on ? type.sends : 'Saved on this site only.'}
       visitOnly={visitOnly}
-    />
-  );
-}
-
-/**
- * The public record of each streamed payment, kind 3369 (alpha only, docs/value-playback.md).
- * It names what goes out and to whom BEFORE it is on, because a record cannot be taken back.
- * While something holds the records back, the row says what: `recordOwner` and `signOne`
- * (lib/nostr/quiet-record-run.ts) mirror these states.
- */
-function StreamRecordRow({ type, npub, boosts }: { type: NostrSendType & { id: 'streamed' }; npub: string; boosts: 'self' | 'site' | 'off' }) {
-  const [on, setOn, visitOnly] = useNostrSend('streamed', npub);
-  const end = useSyncExternalStore(subscribeQuietRecords, quietEnd, () => null);
-  const waiting = useSyncExternalStore(subscribeQuietRecords, () => quietWaiting(npub), () => 0);
-  const name = useSyncExternalStore(subscribeStreamName, () => storage.streamName.get(), () => 'name');
-  const signer = signerKind();
-  const frame = { id: 'send-streamed', data: { 'data-nostr-send': 'streamed' }, glyph: type.glyph, label: SEND_LABELS.streamed };
-  const amber = 'No public record with Amber: it would open for each streamed payment. Your sats still stream.';
-  if (signer === 'amber' && !on) return <MenuRowFrame {...frame} value={amber} />;
-  const held = !on ? null
-    : signer === 'amber' ? amber
-      : boosts !== 'self' ? `Nothing goes out, and nothing is kept for later: “When I boost” is on ${boosts === 'off' ? '“Don’t post”' : '“Anonymous”'}.`
-        : name !== 'name' ? 'Nothing goes out, and nothing is kept for later: the name on streamed payments is not “My name” (Wallet and payments).'
-          : end === 'no' ? 'Stopped: your signer said no. Turn this off and on to try again.'
-            : end === 'other' ? 'Your signer answered with another account. Change the account there. The app asks again the next time you open the app.'
-              : end === 'silent' ? 'Your signer did not answer. The app asks it again the next time you open the app.'
-                : end === 'relays' ? 'Your relays refused these records. The app tries again the next time you open the app.' : null;
-  return (
-    <SwitchRow
-      {...frame}
-      on={on}
-      onChange={setOn}
-      text={held ?? `${type.sends}${signer === 'local' ? '' : ' If your signer asks each time, choose “always allow” there for kind 3369.'}`}
-      warn={!!held}
-      visitOnly={visitOnly}
-      note={[on && waiting && `${waiting} not sent yet`, DEVICE_ONLY && 'This device only'].filter(Boolean).join(' · ') || undefined}
     />
   );
 }
@@ -546,7 +509,7 @@ function MoreAboutThis() {
             switch on too. An episode that you add to your queue in another app comes in too.
           </p>
           <p className={p}>
-            While “When I stream sats” is on, a public record goes out by itself after each payment.
+            With My feed or Anonymous under “When I stream sats”, a public record goes out by itself after each payment.
           </p>
         </>
       )}
@@ -587,13 +550,11 @@ function PublicPosts({ identity }: { identity: NostrIdentity }) {
       >
         <StreamedSatsNote anonymous={choice === 'site'} />
       </ChoiceRow>
-      {/* One more choice about boosts goes here, beside the one above. */}
+      {IS_ALPHA && <StreamRecordChoice npub={npub} />}
       <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
       {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
           build can send (lib/nostr-send.ts), so none on a site without them. */}
-      {sendTypes.map((x) => (x.id === 'streamed'
-        ? <StreamRecordRow key={x.id} type={x} npub={npub} boosts={choice} />
-        : <NostrSendRow key={x.id} type={x} npub={npub} />))}
+      {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={npub} />)}
     </Section>
   );
 }
@@ -652,7 +613,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
     ];
     // As a press on that switch: read first, then send what changed here.
     if (SETTINGS_SITE && wasOff) siteSwitched(npub);
-    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); stopBookmarkSyncTest(); switchBookmarkSyncOff(npub); }
+    if (IS_ALPHA) { storage.streamRecordAs.set(npub, null); stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); stopBookmarkSyncTest(); switchBookmarkSyncOff(npub); }
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the "My settings" row says what to do instead.
     const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));
@@ -664,7 +625,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
         RESET TO DEFAULTS
       </button>
       <p className="text-[0.8125rem] leading-normal text-muted mt-2">
-        Boosts go to My feed. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
+        Boosts go to My feed{IS_ALPHA && ', and streamed sats to None'}. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
         on.{RESET_TURNS_OFF && ' Every other switch goes off.'} Your favorites list and the backups on Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
       </p>
       <p role="status" className="text-[0.8125rem] text-bone" data-nostr-reset-said>{said}</p>

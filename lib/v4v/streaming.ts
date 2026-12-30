@@ -56,7 +56,7 @@ import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { resolvePublishRelays } from '@/lib/nostr/relays';
-import { keepQuietRecord, recordOwner, startQuietRecords } from '@/lib/nostr/quiet-record-run';
+import { BY_SITE, keepQuietRecord, recordBy, startQuietRecords } from '@/lib/nostr/quiet-record-run';
 import { queueSummaryUpdate } from '@/lib/nostr/value-playback';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { sendBoost, pickRail, paidAny } from './boost';
@@ -568,9 +568,9 @@ let pressDue = false;
 let sweepAtMs = Infinity;
 /** The choice about the name at the last tick. */
 let wasHeard: StreamName = 'name';
-/** Whose payments may make a public record, by the last tick, and since when without a break
+/** Whose public record a payment may make (`recordBy`), by the last tick, and since when without a break
  *  (`markHeard`). A page load begins with "nobody": what was heard before it, no tick here saw. */
-let recordBy: string | null = null;
+let heardBy: string | null = null;
 let openAtMs = Infinity;
 /** `ledger` is this page's own, with an `open` record on the disk. False = it is only a view,
  *  for the meter, of what waits there. */
@@ -1411,8 +1411,9 @@ function noteFailure(
  * taken back, so an unknown result gets none, and the amount is the sum of the legs that paid.
  *
  * No record at all:
- *  1. **The person did not turn it on**, or posts nothing, or as nobody (`recordOwner`). The
- *     signature IS the pubkey, so a record without a name would break Anonymous all the same.
+ *  1. **The person did not choose one**, or the payment says nothing ("None"): `recordBy`. A
+ *     payment without a name never gets a record under the person's key: the signature IS the
+ *     pubkey. Under "Anonymous" the site signs, and nothing about the person goes in.
  *  2. **Its sats were not heard under that choice** (`run.heard`, `markHeard`), or by another account.
  *  3. **It names no public feed** (`paidPlaces`), or its ids and its receivers disagree: the song's
  *     guid with the show's value block.
@@ -1421,23 +1422,26 @@ function noteFailure(
  * inside runSettle's `try`, whose `catch` REFUNDS. A throw from here would credit sats that have
  * left the wallet, and the next settle would pay them again.
  */
-function noteRecord(c: StreamContext, run: SettleRun, results: BoostResult[], sent: Boostagram) {
+function noteRecord(c: StreamContext, run: SettleRun, results: BoostResult[], sent: Boostagram, as: StreamName) {
   try {
     const { identity } = useApp.getState();
-    if (!identity || !run.heard || run.heard.by !== identity.npub || recordOwner() !== identity.npub) return;
+    const by = recordBy();
+    if (!by || !run.heard || as === 'none') return;
+    // Under their own key: all of it heard so, by this account, and the payment carried the name.
+    const self = by !== BY_SITE;
+    if (self ? run.heard.by !== by || as !== 'name' : run.heard.by !== BY_SITE && run.heard.by !== identity?.npub) return;
     const msat = results.reduce((n, r) => (r.ok && r.sats > 0 ? n + r.sats * 1000 : n), 0);
     const split = splitOf(c, run.bucket);
     if (msat <= 0 || (split && !hasValueRecipients(split.value))) return;
     const place = paidPlaces(c, paymentIds(c, run.bucket), split, COMMUNITY_FEED_ORIGIN + COMMUNITY_FEED_PATH);
     if (!place) return;
     // For the parked totals (kind 33369): one address for each feed, named by the feed.
-    (c.summarizedFeeds ??= new Map()).set(place.feed, split?.feedTitle ?? c.podcast.title);
-    keepQuietRecord({
+    if (self) (c.summarizedFeeds ??= new Map()).set(place.feed, split?.feedTitle ?? c.podcast.title);
+    const facts = { at: Math.floor(Date.now() / 1000), msat, action: actionFor(c, run.bucket), ...place };
+    keepQuietRecord(!self || !identity ? { as: 'site', npub: identity?.npub ?? null, ...facts } : {
+      as: 'self',
       npub: identity.npub,
       pubkey: identity.pubkey,
-      at: Math.floor(Date.now() / 1000),
-      msat,
-      action: actionFor(c, run.bucket),
       start: Math.floor(run.heard.from / 1000),
       end: Math.floor(run.heard.to / 1000),
       position: sent.ts,
@@ -1445,7 +1449,7 @@ function noteRecord(c: StreamContext, run: SettleRun, results: BoostResult[], se
       name: sent.sender_name,
       // A pause puts sats on the disk too, so only their time says if they are of an older listen.
       session: run.heard.from < (c.openedMs ?? 0) ? undefined : c.sessionId,
-      ...place,
+      ...facts,
     });
   } catch (e) {
     console.warn('[3369] record skipped', (e as Error)?.message ?? e);
@@ -1523,7 +1527,7 @@ async function runSettle(c: StreamContext, run: SettleRun) {
     // everything precisely because this sits inside a try whose catch refunds
     // the bucket. Last in the branch so the local log is already written
     // whatever happens here.
-    if (as === 'name') noteRecord(c, run, results, boostagram);
+    noteRecord(c, run, results, boostagram, as);
   } catch (e) {
     // A partial failure never lands here — paidAny() means money moved, and
     // re-sending the whole batch to recover one failed leg would pay the
@@ -1779,7 +1783,7 @@ function countTo(c: StreamContext, now: number, positionSec: number, playing: bo
       startSec: live ? null : splitAt(c.splits, at.positionSec)?.startTime ?? 0,
     });
     const elapsedMs = counted.ledger.billedMs - ledger!.billedMs;
-    ledger = recordBy ? markHeard(ledger!, counted.ledger, { allocation, fromMs: at.nowMs - elapsedMs, toMs: at.nowMs, openMs: openAtMs, by: recordBy }) : counted.ledger;
+    ledger = heardBy ? markHeard(ledger!, counted.ledger, { allocation, fromMs: at.nowMs - elapsedMs, toMs: at.nowMs, openMs: openAtMs, by: heardBy }) : counted.ledger;
     playBankMs = ledger.playBankMs;
     save ||= counted.save;
   }
@@ -1807,8 +1811,9 @@ function tick() {
   const name = streamingName();
   const heard = saysLess(name, wasHeard);
   wasHeard = name;
-  const by = heard === 'name' ? recordOwner() : null;
-  if (by !== recordBy) { recordBy = by; openAtMs = by ? now : Infinity; }
+  // A change of the choice, the name or the account ends the stretch: this second is in none.
+  const by = recordBy();
+  if (by !== heardBy) { heardBy = by; openAtMs = by ? now : Infinity; }
 
   // Whatever the current item is, decide whether it's streamable at all.
   let next: StreamContext | null = null;

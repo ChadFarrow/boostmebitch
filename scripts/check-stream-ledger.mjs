@@ -1985,11 +1985,12 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
       && /anonymous: heard !== 'name',\s*none: heard === 'none',/.test(engine), true);
   check('None: no name and no key, not even the site\'s name',
     /function senderFields\(as: StreamName\)[^{]*\{[^}]*\} \{\s*if \(as === 'none'\) return \{\};/.test(engine), true);
-  check('…and a payment without a name gets no public record, which its key would sign',
-    [engine.match(/if \(as === 'name'\) noteRecord\(/g)?.length, engine.match(/^(?!function).*\bnoteRecord\(/gm)?.length].join(), '1,1');
+  check('…and a payment without a name gets no public record that its key would sign, and None gets none at all',
+    [engine.match(/^(?!function).*\bnoteRecord\(c, run, results, boostagram, as\);/gm)?.length, engine.match(/^(?!function).*\bnoteRecord\(/gm)?.length,
+      /if \(!by \|\| !run\.heard \|\| as === 'none'\) return;/.test(engine), /if \(self \? run\.heard\.by !== by \|\| as !== 'name' : /.test(engine)].join(), '1,1,true,true');
   // Which seconds a record may name: the choice before and after each, and the switch.
   check('…nor does time that was not heard under the name: the clock of `markHeard` starts again',
-    /const by = heard === 'name' \? recordOwner\(\) : null;\s*if \(by !== recordBy\) \{ recordBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);
+    /const by = recordBy\(\);\s*if \(by !== heardBy\) \{ heardBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);
   check('the choice is streaming\'s own, never the boost modal\'s',
     /const streamingName = \(\): StreamName => storage\.streamName\.get\(\);/.test(engine)
       && /function streamingIsAnonymous\(\): boolean \{\s*return streamingName\(\) !== 'name';\s*\}/.test(engine), true);

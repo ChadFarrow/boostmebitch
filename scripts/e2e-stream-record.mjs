@@ -1,25 +1,31 @@
 // The public record of a streamed payment, kind 3369 (docs/value-playback.md): one for each payment
-// that settled, with the right song and the right sats, and none for anything else.
+// that settled, with the right song and the right sats, and none for anything else. The listener
+// chooses who signs it ("When I stream sats"): "My feed" is their key, "Anonymous" the site's, and
+// "None" makes none.
 //
-// Usage (an ALPHA build: only there is the switch):
+// Usage (an ALPHA build: only there is the choice):
 //   NEXT_PUBLIC_ALPHA=1 npm run build && npm run e2e:server -- start -p 4010   # in another terminal
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:streamrecord
-//   ONLY=songs,fails runs those sections; SHOTS=<folder> saves pictures of the switch
+//   ONLY=songs,fails runs those sections; SHOTS=<folder> saves pictures of the row
 //
 // Chad, 2026-12-30: "I want 3369 per auto boost", "covers all the same info as the nip 73 post but
-// just quiet", "I don't want these pinging the artist". The first version was switched off on
+// just quiet", "I don't want these pinging the artist", "these should have the same setting as
+// boosts do with my feed, anon or none for auto boosts". The first version was switched off on
 // 2026-12-11, because a signer asked him out of a background tab.
 //
 // `check:quietrecord` pins what one record says, `check:stream` its time. This has the wiring: the
 // engine, the disk, the signer, the relays, and the choices that stop it.
 //
 // NO MONEY AND NO PUBLIC RELAY: the wallet is a WebLN stand-in that writes each keysend down, the
-// signer is a key made for this run, and both relays are on this machine. NO WAIT: the page has a
+// signer is a key made for this run, and both relays are on this machine. The site's route is a
+// stand-in too, made of the shipping functions; `e2e:recordsigner` has the real one. NO WAIT: the page has a
 // clock that a skip moves, and the sound follows it (`SOUND` of e2e:streamboth).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, verifyEvent } from 'nostr-tools';
+import { quietRecord, readSiteRecordAsk, siteRecordFacts } from '../lib/nostr/quiet-record.ts';
+import { landingUrl, playsAsTracks, streamSentence } from '../lib/util.ts';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { localAppUrl } from './local-target.mjs';
@@ -38,9 +44,11 @@ const RATE = 120;
 const person = () => { const sk = generateSecretKey(); const pk = getPublicKey(sk); return { sk, pk, npub: nip19.npubEncode(pk), self: nip44.v2.utils.getConversationKey(sk, pk) }; };
 const ME = person();
 const OTHER = person();
+/** The site's key, for an Anonymous record. */
+const SITE = person();
 let refusal = null;
 let offered = 0;
-const relay = createRelay({ port: 0, log: null, refuse: () => refusal });
+const relay = createRelay({ port: 0, log: null, refuse: (e) => (typeof refusal === 'function' ? refusal(e) : refusal) });
 const second = createRelay({ port: 0, log: null, refuse: (e) => { if (e.kind !== 3369) return null; offered += 1; return secondSays; } });
 let secondSays = null;
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
@@ -106,6 +114,13 @@ const MEMBERS = [item(SECRET, 8, 'Members item 8', { valueTimeSplits: listed(SON
 const asCopy = (e) => ({ episode: { ...e, feedId: 0, value: undefined }, podcast: { id: 0, podcastGuid: SHOW.podcastGuid, title: 'Record Show, for members' } });
 const COPIES = [item(SHOW, 9, 'Copy item 9', { valueTimeSplits: listed(SONGS) }), { ...item(SHOW, 1, 'Copy item 1, for members'), id: 99799 }].map(asCopy);
 const ALL = [...EPISODES, ...TRACKS, ...ROWS, ...MEMBERS];
+/** What the site's route finds at Podcast Index: never the members' feed, nor its items. */
+const PLACES = {
+  feed: async (guid) => { const f = FEEDS.find((x) => x.podcastGuid === guid); return f ? { title: f.title, artist: playsAsTracks(f) ? f.author : undefined } : null; },
+  item: async (of, guid) => ALL.find((e) => e.podcastGuid === of && e.guid === guid && !MEMBERS.includes(e))
+    ?? SONGS.find((s) => s.remoteItem.feedGuid === of && s.remoteItem.itemGuid === guid) ?? null,
+  playlist: async () => null,
+};
 
 const chrome = await launchChrome({
   name: `streamrecord-${ONLY.join('-').slice(0, 20) || 'all'}`, autoplay: true, clock: true,
@@ -120,6 +135,9 @@ const asked = [];
 let signerOf = ME;
 /** 'yes' | 'no' | 'silent' */
 let signerSays = 'yes';
+/** What the page sent to the site's route, as text, and what that answers: 200 signs. */
+const siteAsked = [];
+let siteSays = 200;
 page.on(async (m) => {
   if (m.method === 'Runtime.exceptionThrown') { pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
   if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') { legs.push(JSON.parse(m.params.payload)); return; }
@@ -144,6 +162,14 @@ page.on(async (m) => {
     const q = [...u.searchParams.values()];
     const ep = ALL.find((e) => q.includes(e.guid) || q.includes(String(e.id)));
     const is = (f) => q.some((a) => [f.podcastGuid, String(f.id), f.url].includes(a));
+    if (u.pathname === '/api/nostr/stream-record-sign') {
+      siteAsked.push(request.postData ?? '');
+      const ask = readSiteRecordAsk(JSON.parse(request.postData ?? 'null'), Math.floor(Date.now() / 1000) + 3600);
+      const facts = siteSays === 200 && ask && await siteRecordFacts(ask, 'BoostMeBitch', PLACES);
+      const made = facts && quietRecord(facts, (f, i) => landingUrl(APP, f, i), streamSentence);
+      await json(made ? { event: finalizeEvent(made, SITE.sk) } : { error: 'e2e' }, siteSays !== 200 ? siteSays : !ask ? 400 : made ? 200 : 404);
+      return;
+    }
     if (/^\/api\/(nostr|lightning)\//.test(u.pathname)) { await json({ error: 'e2e' }, 503); return; }
     if (u.pathname === '/api/by-guid' && !is(SECRET)) {
       const podcast = FEEDS.find(is);
@@ -218,10 +244,10 @@ async function hearAndPay(seconds = 10) {
   await plays();
   await settled(from);
 }
-const SWITCH_KEY = (who) => `bmb:nostr_send:streamed:${who.npub}`;
+const CHOICE_KEY = (who) => `bmb:stream_record_as:${who?.npub ?? 'guest'}`;
 const signedIn = (who, o = {}) => ({
   'bmb:npub': who.npub, 'bmb:signer': 'nip07', 'bmb:relays': JSON.stringify([RELAY]), [`bmb:sender_name:${who.npub}`]: 'E2E Listener',
-  'bmb:share_nostr': '1', 'bmb:share_nostr_as': 'self', 'bmb:stream_name': 'name', [SWITCH_KEY(who)]: '1',
+  'bmb:share_nostr': '1', 'bmb:share_nostr_as': 'self', 'bmb:stream_name': 'name', [CHOICE_KEY(who)]: 'self',
   'bmb:rail_pref': 'webln', 'bmb:stream_on': '1', 'bmb:stream_rate': String(RATE), ...o,
 });
 async function open(of) {
@@ -232,10 +258,11 @@ async function open(of) {
   await wait(600);
 }
 async function fresh(seed, of = SHOW) {
-  legs.length = 0; asked.length = 0; signerOf = ME; signerSays = 'yes'; refusal = null; secondSays = null; offered = 0;
-  relay.events.clear(); second.events.clear();
+  // The old page goes first: one that waits there would go out as soon as the relay takes it.
   await send('Page.navigate', { url: `${APP}/llms.txt` });
-  await until('document.readyState === "complete"');
+  await until('location.pathname === "/llms.txt" && document.readyState === "complete"');
+  legs.length = 0; asked.length = 0; signerOf = ME; signerSays = 'yes'; refusal = null; secondSays = null; offered = 0; siteAsked.length = 0; siteSays = 200;
+  relay.events.clear(); second.events.clear();
   await js(`(() => { localStorage.clear(); sessionStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(seed)})) localStorage.setItem(k, v); return 1; })()`);
   await open(of);
 }
@@ -345,19 +372,26 @@ const SECTIONS = {
   /** Each choice that stops it. The payment is the same each time. */
   async off(t) {
     const cases = [
-      ['the switch is off (as it is at the start)', { [SWITCH_KEY(ME)]: undefined }],
-      ['an old yes to the parked receipts', { [SWITCH_KEY(ME)]: undefined, 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' }],
-      ['streamed payments are Anonymous', { 'bmb:stream_name': 'anonymous' }],
-      ['streamed payments have no name (None)', { 'bmb:stream_name': 'none' }],
-      ['boosts are on "Don\'t post"', { 'bmb:share_nostr': '0' }],
-      ['boosts are on Anonymous', { 'bmb:share_nostr_as': 'site' }],
-      ['nobody is signed in', { 'bmb:npub': undefined, 'bmb:signer': undefined }],
+      ['nothing is chosen (as it is at the start)', { [CHOICE_KEY(ME)]: undefined }],
+      ['an old yes to the parked receipts, and to the switch of the first version', { [CHOICE_KEY(ME)]: undefined, 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1', [`bmb:nostr_send:streamed:${ME.npub}`]: '1' }],
+      ['None', { [CHOICE_KEY(ME)]: 'none' }],
+      ['My feed, and streamed payments have no name (None)', { 'bmb:stream_name': 'none' }],
+      ['Anonymous, and streamed payments have no name (None)', { [CHOICE_KEY(ME)]: 'site', 'bmb:stream_name': 'none' }],
+      ['nobody is signed in, and this account chose My feed', { 'bmb:npub': undefined, 'bmb:signer': undefined }],
+      ['nobody is signed in, and a My feed that no guest can have', { 'bmb:npub': undefined, 'bmb:signer': undefined, [CHOICE_KEY(null)]: 'self' }],
     ];
     for (const [what, o] of cases) {
       const seed = Object.fromEntries(Object.entries(signedIn(ME, o)).filter(([, v]) => v !== undefined));
       await begin(seed, SHOW, 'Record item 1');
       await hearAndPay();
-      t.equal(`${what}: the sats go out, with no record and no question`, [payments().length > 0, records().length, asks(), (await waits()).length], [true, 0, 0, 0]);
+      t.equal(`${what}: the sats go out, with no record and no question`, [payments().length > 0, records().length, asks(), siteAsked.length, (await waits()).length], [true, 0, 0, 0, 0]);
+    }
+    // It is a choice of its own: the one about boosts does not count here.
+    for (const [what, o] of [['boosts are on None', { 'bmb:share_nostr': '0' }], ['boosts are on Anonymous', { 'bmb:share_nostr_as': 'site' }]]) {
+      await begin(signedIn(ME, o), SHOW, 'Record item 1');
+      await hearAndPay();
+      same(t, `${what}, streamed sats on My feed`);
+      t.equal('...signed by the listener', records().every((e) => e.pubkey === ME.pk), true);
     }
     // A feed that was opened by its own address can hold the listener's key in that address.
     await begin(signedIn(ME), SECRET, 'Members item 8');
@@ -410,8 +444,8 @@ const SECTIONS = {
     await hearAndPay(4);
     await hearAndPay(15);
     await hearAndPay(15);
-    const seen = records();
-    t.ok('after time as Anonymous the records come back', seen.length > 0, `${payments().length} payments`);
+    const seen = records().filter((e) => e.pubkey === ME.pk);
+    t.ok('after time as Anonymous the records with the name come back', seen.length > 0, `${payments().length} payments`);
     t.equal('...and not one covers a second of it', seen.filter((e) => Number(tag(e, 'start')) < back), []);
   },
   /** An extension can ask the person, so a hidden tab waits until it is on the screen again. */
@@ -468,7 +502,104 @@ const SECTIONS = {
     await skip(3000); await rest();
     t.equal('...what waited is not asked for and not sent, and stays for that account', [n > 0, asks(), records().length, (await waits()).length], [true, 0, 0, n]);
   },
-  /** One no is a no for all that wait, until the person turns the switch on again. */
+  /** "Anonymous": the site signs, and nothing in it or in the request is about the listener. */
+  async anon(t) {
+    const as = (o = {}) => signedIn(ME, { [CHOICE_KEY(ME)]: 'site', ...o });
+    /** Everything that could point to them, or tie two of their records together. */
+    const about = (text) => [ME.npub, ME.pk, 'E2E Listener', 'position', 'start', '"end"', 'name', ...legs.map((l) => l.b.uuid)].filter((x) => x && text.includes(x));
+    const bare = (what, got = records()) => {
+      t.equal(`${what}: one record for each payment, with its sats and its word`, got.map((e) => `${Number(tag(e, 'amount')) / 1000} ${tag(e, 'action')}`).sort(), payments().map((p) => `${p.sats} ${p.action}`).sort());
+      t.equal('...the site signed each, and no signer was asked', [got.every((e) => e.pubkey === SITE.pk && verifyEvent(e)), asks()], [true, 0]);
+      t.equal('...nothing about the listener in the record or in the request', [about(JSON.stringify(got)), about(siteAsked.join())], [[], []]);
+      t.equal('...and each has a number of its own', new Set(got.map((e) => tag(e, 'session'))).size, got.length);
+    };
+    await begin(as(), SHOW, 'Record item 0');
+    await skip(100_000);
+    await hearAndPay(5);
+    const got = records();
+    bare('a show with a song, paid with the name');
+    const a = got.find((e) => of(e).startsWith(SONG(1)));
+    t.equal('the song first, then the episode it was heard in, and no time and no place in it', a && [of(a), a.tags.map((x) => x[0]).join(' ')], [`${SONG(1)} ${IN(0)}`, 'i i i i k k amount action session app r alt']);
+    t.equal('...in the same words', a && tag(a, 'alt'), `${Number(tag(a ?? got[0], 'amount')) / 1000} sats streamed to Song A by Maker of Album A from Record item 0 of Record Show via BoostMeBitch`);
+    await hide(true);
+    await hearAndPay();
+    t.equal('a hidden tab: they go out too, because nobody is asked', [records().length === payments().length, records().length > got.length, (await waits()).length], [true, true, 0]);
+
+    // The name on the payments says less than the choice here: that one counts.
+    await begin(signedIn(ME, { 'bmb:stream_name': 'anonymous' }), SHOW, 'Record item 1');
+    await hearAndPay();
+    bare('My feed, and streamed payments are Anonymous');
+    await openRow();
+    t.ok('...and the row says so', /These records go out as Anonymous/.test(await rowText()), await rowText());
+    await shotRow('row-less-phone');
+
+    // Signed out, as with a boost.
+    const out = as({ [CHOICE_KEY(null)]: 'site' });
+    for (const k of ['bmb:npub', 'bmb:signer', CHOICE_KEY(ME)]) delete out[k];
+    await begin(out, SHOW, 'Record item 1');
+    await hearAndPay();
+    bare('nobody is signed in');
+
+    await begin(as(), SECRET, 'Members item 8');
+    await skip(97_000);
+    await hearAndPay(4);
+    const inSecret = records();
+    t.ok('a private feed is paid and gets no record, but a song in it does', payments().length > inSecret.length && inSecret.length > 0, `${payments().length} payments, ${inSecret.length} records`);
+    t.equal('...and not one word of it was sent, not to the site\'s own server either', [/Members|key-abc|item 8/.test(JSON.stringify(inSecret) + siteAsked.join()), (JSON.stringify(inSecret) + siteAsked.join()).includes(SECRET.podcastGuid)], [false, false]);
+
+    // Their own relays are a list that points to them: no record of the site goes there.
+    // Without the test's own list the app's relays are public ones, which this browser cannot reach.
+    const own = as({ [`bmb:wrelays:${ME.npub}`]: JSON.stringify([SECOND]) });
+    delete own['bmb:relays'];
+    await begin(own, SHOW, 'Record item 1');
+    await hearAndPay();
+    await rest();
+    const anonOffered = offered;
+    await begin({ ...own, [CHOICE_KEY(ME)]: 'self' }, SHOW, 'Record item 1');
+    await hearAndPay();
+    await rest();
+    t.equal('the listener\'s own write relay gets their record with the name, and none of the site\'s', [offered > 0, anonOffered], [true, 0]);
+
+    // The site cannot sign now: it waits. It can never sign this one: it goes.
+    await begin(as(), SHOW, 'Record item 1');
+    siteSays = 503;
+    await hearAndPay();
+    const n = (await waits()).length;
+    t.equal('the site has no answer: the record waits', [n > 0, records().length], [true, 0]);
+    await openRow();
+    t.ok('...and the row says how many', new RegExp(`${n} records? not sent yet`).test(await rowText()), await rowText());
+    await shotRow('row-anon-waits-phone');
+    siteSays = 200;
+    await hide(false);
+    await rest(); await rest();
+    t.equal('...and goes out later', [records().length, (await waits()).length], [n, 0]);
+    await leaveSettings(js);
+    siteSays = 404;
+    await hearAndPay();
+    t.equal('the site refuses one for good: it does not wait', [records().length, (await waits()).length], [n, 0]);
+
+    // A record goes out under the choice it was made with, or not at all.
+    await begin(as(), SHOW, 'Record item 1');
+    siteSays = 503;
+    await hearAndPay();
+    t.ok('an Anonymous record waits', (await waits()).length > 0);
+    await openRow();
+    siteSays = 200;
+    await choose('My feed');
+    await rest();
+    t.equal('My feed is chosen: it is deleted, and never signed by the listener', [(await waits()).length, asks(), records().length], [0, 0, 0]);
+    await leaveSettings(js);
+    await hide(true);
+    signerSays = 'silent';
+    await hearAndPay();
+    t.ok('a record with the name waits', (await waits()).some((w) => w.as === 'self'));
+    const before = siteAsked.length;
+    await openRow();
+    await choose('Anonymous');
+    await rest();
+    t.equal('Anonymous is chosen: it is deleted, and the site never hears of it', [(await waits()).length, siteAsked.length - before, records().length], [0, 0, 0]);
+  },
+  /** One no is a no for all that wait, until the person presses My feed again. */
   async refused(t) {
     await begin(signedIn(ME), SHOW, 'Record item 1');
     await hide(true);
@@ -484,13 +615,14 @@ const SECTIONS = {
     await hearAndPay();
     t.equal('...and nothing more is asked in this session, while the sats go out', [payments().length > paid, asks(), records().length, (await waits()).length], [true, 1, 0, 0]);
     await openRow();
-    t.ok('the switch says so', /your signer said no/.test(await rowText()), await rowText());
+    t.ok('the row says so', /your signer said no/.test(await rowText()), await rowText());
     await shotRow('row-no-phone');
-    await tap(TOGGLE); await wait(200); await tap(TOGGLE); await wait(200);
+    await choose('My feed');
+    t.ok('...and a press on My feed takes it back', !/said no/.test(await rowText()), await rowText());
     await leaveSettings(js);
     await hearAndPay();
     await hearAndPay();
-    t.ok('off and on again: the next payment has its record', records().length > 0, `${asks()} asked`);
+    t.ok('...so the next payment has its record', records().length > 0, `${asks()} asked`);
 
     await begin(signedIn(ME), SHOW, 'Record item 1');
     signerSays = 'silent';
@@ -500,12 +632,34 @@ const SECTIONS = {
     await hearAndPay();
     t.equal('...and is not asked again in this session: later records wait', [asks(), records().length, (await waits()).length > 0], [1, 0, true]);
     await openRow();
-    t.ok('...and the row says it, with how many wait', /did not answer.*[1-9] not sent yet/.test(await rowText()), await rowText());
+    t.ok('...and the row says it, with how many wait', /did not answer.*[1-9] records? not sent yet/.test(await rowText()), await rowText());
     await shotRow('row-silent-phone');
     signerSays = 'yes';
     await open(SHOW);
     await skip(3000); await rest();
     t.equal('...until the app is opened again', [records().length > 0, (await waits()).length], [true, 0]);
+
+    // Signed in on this page, with the choice made before. Another row is no new yes.
+    const out = signedIn(ME); delete out['bmb:npub']; delete out['bmb:signer'];
+    await begin(out, SHOW, 'Record item 1');
+    const press = (re) => tap(`[...document.querySelectorAll('button')].find((b) => ${re}.test((b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim()))`);
+    await press('/^sign in/i');
+    await until(`!!document.querySelector('[role="menuitem"]')`, 5000);
+    await press('/Sign in with Nostr/');
+    await until(`[...document.querySelectorAll('button')].some((b) => /Browser Extension/.test(b.textContent))`, 8000);
+    await press('/Browser Extension/');
+    t.ok('the listener signs in on the page', await until(`localStorage.getItem('bmb:npub') === '${ME.npub}'`, 10000));
+    await wait(600);
+    signerSays = 'no';
+    await hearAndPay();
+    const said = asks();
+    await openRow();
+    const other = `document.querySelector('[data-nostr-send="playlists"]')`;
+    t.ok('(another switch is there)', await until(`!!${other}`, 5000));
+    await tap(other); await wait(200); await tap(other); await wait(200);
+    await leaveSettings(js);
+    await hearAndPay();
+    t.equal('a no stays a no when another row is pressed', [said, asks(), records().length], [1, 1, 0]);
 
     // The signer holds another account now.
     await begin(signedIn(ME), SHOW, 'Record item 1');
@@ -514,18 +668,18 @@ const SECTIONS = {
     await hearAndPay();
     t.equal('a signer that answers with another account: no record, and it is asked once', [asks(), records().length, second.events.size], [1, 0, 0]);
     await openRow();
-    t.ok('...and the switch says what is wrong', /answered with another account/.test(await rowText()), await rowText());
+    t.ok('...and the row says what is wrong', /answered with another account/.test(await rowText()), await rowText());
     await shotRow('row-other-phone');
     signerOf = ME;
 
-    // The switch goes off with records that wait.
+    // None, with records that wait.
     await begin(signedIn(ME), SHOW, 'Record item 1');
     await hide(true);
     await hearAndPay();
     t.ok('a record waits', (await waits()).length > 0);
     await openRow();
-    await tap(TOGGLE); await wait(300);
-    t.equal('the switch goes off: it is deleted, and nobody was asked', [(await waits()).length, asks(), records().length], [0, 0, 0]);
+    await choose('None');
+    t.equal('None is chosen: it is deleted, and nobody was asked', [(await waits()).length, asks(), records().length], [0, 0, 0]);
   },
   /** A relay that does not take the kind is no failed payment, and is not asked for each one. */
   async relays(t) {
@@ -560,6 +714,16 @@ const SECTIONS = {
     await hearAndPay();
     t.equal('...and the next one goes out, on the same relay', [asks(), records().length, (await waits()).length], [2, 1, 0]);
 
+    // The same with one relay down: the bad record waits for that one, and the others go out.
+    let bad = null;
+    await begin(signedIn(ME, two), SHOW, 'Record item 1');
+    refusal = (e) => { if (e.kind !== 3369) return null; bad ??= e.id; return e.id === bad ? 'invalid: bad event id' : null; };
+    secondSays = 'error: down';
+    await hearAndPay();
+    await hearAndPay();
+    const left = await waits();
+    t.equal('one relay says no to a record and the other is down: it waits, and the next one goes out', [left.map((w) => w.signed?.id), records().length, records().some((e) => e.id === bad), asks()], [[bad], 1, false, 2]);
+
     // The only relay refuses the kind: it is not asked again now, and the row says so.
     await begin(signedIn(ME), SHOW, 'Record item 1');
     refusal = 'blocked: kinds not supported';
@@ -567,36 +731,34 @@ const SECTIONS = {
     await hearAndPay();
     t.equal('no relay takes the kind: the second record waits', [asks(), records().length, (await waits()).length], [1, 0, 1]);
     await openRow();
-    t.ok('...and the row says so', /Your relays refused these records.*1 not sent yet/.test(await rowText()), await rowText());
+    t.ok('...and the row says so', /Your relays refused these records.*1 record not sent yet/.test(await rowText()), await rowText());
     await shotRow('row-relays-phone');
   },
-  /** The switch on the settings page. */
+  /** The row on the settings page. */
   async row(t) {
-    const seed = signedIn(ME); delete seed[SWITCH_KEY(ME)];
-    await fresh({ ...seed, 'bmb:stream_receipts': '1' });
-    t.ok('the switch is on Settings › Nostr', await openRow());
-    t.equal('...off, also with an old yes to the parked receipts', await state(), 'false');
+    const seed = signedIn(ME); delete seed[CHOICE_KEY(ME)];
+    await fresh({ ...seed, 'bmb:stream_receipts': '1', [`bmb:nostr_send:streamed:${ME.npub}`]: '1' });
+    t.ok('the row is on Settings › Nostr', await openRow());
+    t.equal('three choices, on None, also with an old yes; and nothing is written down yet', [await options(), await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], [['My feed', 'Anonymous', 'None'], 'None', null]);
     const text = await rowText();
-    t.ok('it says before the press that the record is public, for good, what it shows, and that no timeline has it',
-      ['public', 'for good', 'does not show in your timeline', 'anyone can look up', 'what you listened to', 'what you paid', '“always allow” there for kind 3369'].every((w) => text.includes(w)), text);
-    const fits = () => js(`(() => { const r = ${TOGGLE}.getBoundingClientRect(); const d = document.documentElement; return [d.scrollWidth <= d.clientWidth, r.width >= 24 && r.height >= 24]; })()`);
-    t.equal('375 wide: no sideways scroll, and the switch is big enough', await fits(), [true, true]);
-    await js(`${ROW}.scrollIntoView({ block: 'center' })`); await wait(200);
-    await shot('row-off-phone');
-    await tap(TOGGLE); await wait(200);
-    t.equal('a press turns it on, for this account only, and the old choice stays', [await state(), await js(`localStorage.getItem('${SWITCH_KEY(ME)}')`), await js(`localStorage.getItem('bmb:stream_receipts')`)], ['true', '1', '1']);
-    await shot('row-on-phone');
-    const nostr = (label) => tap(`[...document.querySelectorAll('[data-menu-screen="posting"] button[aria-pressed]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`);
-    await nostr('Anonymous'); await wait(200);
-    t.ok('boosts on Anonymous: the row says that nothing goes out', /Nothing goes out, and nothing is kept for later.*Anonymous/.test(await rowText()), await rowText());
-    await shot('row-held-phone');
-    await nostr('My feed'); await wait(200);
+    t.ok('it says before a press what each one makes public, for good, and that no timeline has it',
+      ['No record goes out', 'signed with your key', 'what you listened to', 'when', 'what you paid', 'the name on your boosts', 'nothing about you', 'public for good', 'do not show in a timeline', 'anyone can look them up'].every((w) => text.includes(w)), text);
+    const fits = () => js(`(() => { const d = document.documentElement; return [d.scrollWidth <= d.clientWidth, [...${ROW}.querySelectorAll('button')].every((b) => { const r = b.getBoundingClientRect(); return r.width >= 44 && r.height >= 44 && b.scrollWidth <= b.clientWidth; })]; })()`);
+    t.equal('375 wide: no sideways scroll, and each choice is big enough and whole', await fits(), [true, true]);
+    await shotRow('row-none-phone');
+    await choose('My feed');
+    t.equal('a press chooses it, for this account only, and the old choices stay', [await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`), await js(`localStorage.getItem('${CHOICE_KEY(null)}')`), await js(`localStorage.getItem('bmb:stream_receipts')`)], ['My feed', 'self', null, '1']);
+    t.ok('...and the row tells the person of an extension what to allow', /Each streamed payment makes a public record.*“always allow” there for kind 3369/.test(await rowText()), await rowText());
+    await shotRow('row-self-phone');
     await width(1280, 800); await wait(300);
-    await js(`${ROW}.scrollIntoView({ block: 'center' })`); await wait(200);
-    await shot('row-on-desktop');
-    await width(375);
-    await tap(TOGGLE); await wait(200);
-    t.equal('...and off again', await state(), 'false');
+    await shotRow('row-self-desktop');
+    await choose('Anonymous');
+    t.equal('...Anonymous', [await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`), /kind 3369/.test(await rowText())], ['Anonymous', 'site', false]);
+    await shotRow('row-anon-desktop');
+    await width(375); await wait(300);
+    await shotRow('row-anon-phone');
+    await choose('None');
+    t.equal('...and None, which is written down as an answer', [await state(), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], ['None', 'none']);
     // The other states of the row, as pictures and at the same width.
     const looks = async (name, seed, says) => {
       await fresh(seed);
@@ -605,13 +767,27 @@ const SECTIONS = {
       t.ok(`375 wide, ${name}: the row says why, with no sideways scroll`, says.test(said) && await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), said);
       await shotRow(`row-${name}-phone`);
     };
-    await looks('dont-post', signedIn(ME, { 'bmb:share_nostr': '0' }), /Nothing goes out.*Don’t post/);
-    await looks('name', signedIn(ME, { 'bmb:stream_name': 'anonymous' }), /Nothing goes out.*My name/);
-    await looks('amber', signedIn(ME, { 'bmb:signer': 'amber' }), /No public record with Amber.*Your sats still stream/);
+    await looks('no-name', signedIn(ME, { 'bmb:stream_name': 'none' }), /Nothing goes out: the name on streamed payments is “None”/);
+    await looks('amber', signedIn(ME, { 'bmb:signer': 'amber', [CHOICE_KEY(ME)]: 'none' }), /No record goes out.*Not with Amber/);
+    t.equal('...and My feed cannot be pressed there', await js(`${choice('My feed')}?.disabled`), true);
+    await looks('amber-self', signedIn(ME, { 'bmb:signer': 'amber' }), /Nothing goes out: Amber would open for each streamed payment. Choose Anonymous or None/);
     await looks('light', signedIn(ME, { 'bmb:theme': 'light' }), /public record/);
     await tap(`document.querySelector('[data-nostr-more] summary')`); await wait(300);
     await js(`document.querySelector('[data-nostr-more]').scrollIntoView({ block: 'center' })`); await wait(200);
     await shot('more-light-phone');
+    // Signed out there is no key of one's own.
+    const out = signedIn(ME); for (const k of ['bmb:npub', 'bmb:signer']) delete out[k];
+    await fresh(out);
+    t.ok('signed out the row is there too', await openRow());
+    t.equal('...with two choices, on None', [await options(), await state()], [['Anonymous', 'None'], 'None']);
+    await js('scrollTo(0, 0)'); await wait(200);
+    await shot('signed-out-phone');
+    await choose('Anonymous');
+    t.equal('...and the answer is the guest\'s, not an account\'s', [await state(), await js(`localStorage.getItem('${CHOICE_KEY(null)}')`), await js(`localStorage.getItem('${CHOICE_KEY(ME)}')`)], ['Anonymous', 'site', 'self']);
+    await width(1280, 800); await wait(300);
+    await js('scrollTo(0, 0)'); await wait(200);
+    await shot('signed-out-desktop');
+    await width(375);
     const privacy = async (name, w, h) => {
       await width(w, h);
       await send('Page.navigate', { url: `${APP}/privacy` });
@@ -626,11 +802,13 @@ const SECTIONS = {
     await width(375);
   },
 };
-const ROW = `document.querySelector('[data-nostr-send="streamed"]')`;
-const TOGGLE = `(${ROW}?.matches('button,[role="switch"]') ? ${ROW} : ${ROW}?.querySelector('[role="switch"], button'))`;
+const ROW = `document.querySelector('[data-choice="streamed"]')`;
+const choice = (label) => `[...(${ROW}?.querySelectorAll('button[aria-pressed]') ?? [])].find((b) => b.textContent.trim() === '${label}')`;
+const choose = async (label) => { await tap(choice(label)); await wait(300); };
 const openRow = async () => (await goSettings(js, 'nostr')) && until(`!!${ROW}`, 8000);
 const rowText = () => js(`(${ROW}?.textContent ?? '').replace(/\\s+/g, ' ')`);
-const state = () => js(`${TOGGLE}?.getAttribute('aria-checked') ?? null`);
+const options = () => js(`[...${ROW}.querySelectorAll('button[aria-pressed]')].map((b) => b.textContent.trim())`);
+const state = () => js(`[...${ROW}.querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent.trim()).join()`);
 
 const t = checker();
 for (const name of ONLY) if (!Object.hasOwn(SECTIONS, name)) t.fail(`no section "${name}"`);

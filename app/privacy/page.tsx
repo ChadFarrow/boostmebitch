@@ -159,10 +159,11 @@ export default function PrivacyPage() {
         </p>
         {IS_ALPHA && (
           <p>
-            “When I stream sats”, in Settings, Nostr, is off until you turn it on. While it is on,
+            “When I stream sats”, in Settings, Nostr, is on None until you choose. With My feed,
             each streamed payment makes a public record, signed with your key: what you listened to,
-            when, and what you paid. It does not show in a timeline, but anyone can look it up, and
-            it cannot be taken back.
+            when, what you paid, and the name on your boosts. With Anonymous, {BRAND.domain} signs
+            it: what was paid, how much and when, and nothing about you. A record does not show in a
+            timeline, but anyone can look it up, and it cannot be taken back.
           </p>
         )}
       </Section>

@@ -4,9 +4,10 @@
 // Usage:
 //   npm run check:quietrecord
 //
-// WHY. A record is signed with the listener's key, is public for good, and is made with nobody at
-// the screen. Three mistakes in it cannot be put right later, and none of them throws:
+// WHY. A record is public for good, and is made with nobody at the screen. Four mistakes in it
+// cannot be put right later, and none of them throws:
 //   - a private feed (a members' feed, whose address holds a key) that gets named;
+//   - a word about the listener, or a tie between two of their records, in one that the SITE signs;
 //   - the place where a song was HEARD in the first pair, so that a reader adds the sats to it;
 //   - a question of a signer out of a tab that nobody sees. That is why the first version of
 //     these records was switched off, the same day (2026-12-11).
@@ -18,9 +19,10 @@
 // types). The parts between them (the engine, the disk, the signer, the relays) are `e2e:streamrecord`.
 import { readFileSync } from 'node:fs';
 import {
-  maySignNow, NOT_THESE_RELAYS, quietRecord, readWaitingRecord, relayRefused, relayRefusesKind, tooMany, WAITING_MAX, WAITING_MAX_AGE_SEC,
+  maySignNow, NOT_THESE_RELAYS, quietRecord, readSiteRecordAsk, readWaitingRecord, relayRefused, relayRefusesKind, SITE_RECORD_MAX_MSAT,
+  siteRecordAsk, siteRecordFacts, stricterRecord, tooMany, WAITING_MAX, WAITING_MAX_AGE_SEC,
 } from '../lib/nostr/quiet-record.ts';
-import { boostSentence, paidPlaces, streamSentence } from '../lib/util.ts';
+import { boostSentence, landingUrl, paidPlaces, streamSentence } from '../lib/util.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -160,7 +162,7 @@ const many = Array.from({ length: WAITING_MAX + 2 }, (_, i) => ({ id: `r${i}`, a
 check('too many wait: the oldest go', tooMany(many, 1200), ['r1', 'r0']);
 check('one waits too long', tooMany([{ id: 'old', at: 0 }, { id: 'new', at: 10 }], WAITING_MAX_AGE_SEC + 5), ['old']);
 {
-  const good = { npub: 'npub1x', pubkey: 'x', at: 5, msat: 1000, action: 'auto', start: 1, end: 4, feed: A, item: 's', show: { feed: B, title: 'T' } };
+  const good = { as: 'self', npub: 'npub1x', pubkey: 'x', at: 5, msat: 1000, action: 'auto', start: 1, end: 4, feed: A, item: 's', show: { feed: B, title: 'T' } };
   const read = (o) => readWaitingRecord(JSON.stringify({ ...good, ...o }));
   check('a whole record comes back as it was', read({}), good);
   const signed = { id: 'i', pubkey: 'x', created_at: 5, kind: 3369, tags: [], content: '', sig: 's' };
@@ -169,7 +171,64 @@ check('one waits too long', tooMany([{ id: 'old', at: 0 }, { id: 'new', at: 10 }
     ['a place with no feed', { episode: { item: 'x' } }], ['another account\'s signature', { signed: { ...signed, pubkey: 'y' } }], ['a signature on something else', { signed: { ...signed, kind: 1 } }]]) {
     check(`${why}: none`, read(o), null);
   }
+  // One that the site signs: an account or nobody, and nothing else about them.
+  const { start: _, end: __, pubkey: ___, ...anon } = { ...good, as: 'site' };
+  const readSite = (o) => readWaitingRecord(JSON.stringify({ ...anon, ...o }));
+  check('a record of the site needs no time and no key, and nobody has to be signed in', [readSite({}), readSite({ npub: null })], [anon, { ...anon, npub: null }]);
+  check('…and holds the site\'s signature', readSite({ signed: { ...signed, pubkey: 'site' } }).signed.pubkey, 'site');
+  check('a record that does not say whose it is: none', [read({ as: undefined }), read({ as: 'none' }), readSite({ npub: '' })], [null, null, null]);
   check('no text, and no JSON: none', [readWaitingRecord(null), readWaitingRecord('{'), readWaitingRecord('[]')], [null, null, null]);
+}
+
+console.log('\nThe choice, and the record that the SITE signs');
+{
+  const all = ['self', 'site', 'none'];
+  check('of two choices the one that says less counts', all.map((a) => all.map((b) => stricterRecord(a, b)).join()), ['self,site,none', 'site,site,none', 'none,none,none']);
+  const ONE = '11111111-1111-4111-8111-111111111111';
+  const NOW = 1798632100;
+  const mine = {
+    as: 'site', npub: 'npub1x', pubkey: 'x', at: 1798632005, msat: 100000, action: 'auto', start: 1798631800, end: 1798632000, position: 1520,
+    session: 'example-session-1', app: 'ExampleApp', name: 'Example Listener', findArtist: true, ...song,
+    episode: { ...heard.episode, ask: true }, show: { ...heard.show, hosted: true },
+  };
+  const sentOut = JSON.parse(JSON.stringify(siteRecordAsk(ONE, mine)));
+  check('the browser sends guids, sats, the action and the time, and not one word more', sentOut, {
+    one: ONE, at: 1798632005, msat: 100000, action: 'auto', feed: A, item: 'example-song-1', episode: { feed: B, item: EPISODE, ask: true }, show: { feed: B, hosted: true },
+  });
+  check('the server reads it back as it was', readSiteRecordAsk(sentOut, NOW), sentOut);
+  check('…and nothing that is not in the form', readSiteRecordAsk({ ...sentOut, title: 'Buy now', name: 'Ann', session: 's', p: 'x', show: { feed: B, title: 'Mine' } }, NOW), { ...sentOut, show: { feed: B } });
+  for (const [why, o] of [
+    ['no number of its own', { one: undefined }], ['a number that is text', { one: 'hello' }], ['no sats', { msat: 0 }], ['half a sat', { msat: 1500 }], ['more than any stream pays', { msat: SITE_RECORD_MAX_MSAT + 1000 }],
+    ['sats as text', { msat: '1000' }], ['an action of its own', { action: 'boost' }], ['tomorrow', { at: NOW + 86400 }], ['last month', { at: NOW - 30 * 86400 }], ['no feed', { feed: undefined }],
+    ['a feed that is text', { feed: 'see https://evil.example' }], ['an item too long', { item: long }], ['half a character', { item: '\ud83c' }], ['a place that is no place', { episode: 'x' }], ['a show that is text', { show: { feed: 'x' } }],
+  ]) check(`${why}: refused`, readSiteRecordAsk({ ...sentOut, ...o }, NOW), null);
+  check('no object: refused', [null, 'x', [], 5].map((v) => readSiteRecordAsk(v, NOW)), [null, null, null, null]);
+
+  const FEEDS = { [A]: { title: 'Album', artist: 'Example Artist' }, [B]: { title: 'Example Podcast' } };
+  const ITEMS = { [`${A} example-song-1`]: { title: 'Example Song' }, [`${B} ${EPISODE}`]: { title: 'Episode 42' } };
+  const places = { feed: async (g) => FEEDS[g] ?? null, item: async (f, g) => ITEMS[`${f} ${g}`] ?? null, playlist: async (g) => (g === P ? { title: 'My list' } : null) };
+  const site = async (o = {}) => {
+    const facts = await siteRecordFacts(readSiteRecordAsk({ ...sentOut, show: { feed: B }, ...o }, NOW), 'ExampleApp', places);
+    return facts && quietRecord(facts, link, streamSentence);
+  };
+  check('a song in an episode, as the site signs it', await site(), {
+    kind: 3369, created_at: 1798632005, content: '',
+    tags: [
+      ['i', `podcast:guid:${A}`, 'https://app.example.com/album/example-album'], ['i', 'podcast:item:guid:example-song-1', 'https://app.example.com/song/example-song-1'],
+      ['i', `podcast:guid:${B}`, 'https://app.example.com/show/example-podcast'], ['i', `podcast:item:guid:${EPISODE}`, 'https://app.example.com/episode/42'],
+      ['k', 'podcast:guid'], ['k', 'podcast:item:guid'], ['amount', '100000'], ['action', 'auto'], ['session', ONE], ['app', 'ExampleApp'],
+      ['r', 'https://app.example.com/song/example-song-1'], ['alt', '100 sats streamed to Example Song by Example Artist from Episode 42 of Example Podcast via ExampleApp'],
+    ],
+  });
+  const said = JSON.stringify(await site());
+  check('…with no name, no key, no session of the listen, no place in it and no time of it', ['Example Listener', 'npub1x', 'example-session-1', '1520', '1798631800', '1798632000'].filter((x) => said.includes(x)), []);
+  check('a private feed is paid: none', await site({ feed: P }), null);
+  check('a private copy is paid: none', await site({ item: 'members-only', ask: true }), null);
+  check('…heard in one: the song, and not one word of the show', ids(await site({ episode: { feed: B, item: 'members-only', ask: true } })), [`guid:${A}`, 'item:guid:example-song-1']);
+  const live = await site({ feed: B, item: 'live-now', episode: undefined });
+  check('an item in no directory (a live show): the sats are the show\'s', [ids(live), tag(live, 'alt')], [[`guid:${B}`], '100 sats streamed to Example Podcast via ExampleApp']);
+  check('a playlist of this app is named, one that nobody knows is not', [ids(await site({ episode: undefined, show: { feed: P, hosted: true } })).pop(), ids(await site({ episode: undefined, show: { feed: P } })).pop()], [`guid:${P}`, 'item:guid:example-song-1']);
+  check('the link of a page is one for the browser and the server', landingUrl('https://a.example', A, 'x y&z'), `https://a.example/?podcast=${A}&episode=x%20y%26z`);
 }
 
 console.log('\nThe lines between the parts');
@@ -179,6 +238,14 @@ console.log('\nThe lines between the parts');
   const last = /if \(!activeNostr\(\) \|\| !mayAsk\(\)\) return false;([\s\S]*?)askSignerOnce\(\(\) => signAndPublish\(/.exec(run)?.[1] ?? 'await';
   check('nothing waits between "is the app on the screen" and the question', /\bawait\b/.test(last.replace(/return sent\(id, await $/, '').replace(/const beforePublish = async[\s\S]*?\n {2}\};/, '')), false);
   check('…and the record leaves the disk before it', /if \(!storage\.streamRecords\.take\(id\)\) return true;/.test(last), true);
+  // "Anonymous": the listener's own relays would point to them, and no signer has a part in it.
+  const bySite = /\nasync function signBySite\([\s\S]*?\n\}\n/.exec(run)?.[0] ?? 'signAndPublish';
+  check('the site\'s record: only the form of `siteRecordAsk` leaves the browser, and no signer is asked', [/body: JSON\.stringify\(siteRecordAsk\(id, record\)\),/.test(bySite), /signAndPublish|askSignerOnce|identity/.test(bySite)], [true, false]);
+  check('…it goes to the app\'s own relays', /const relays = relaysFor\(as === 'self' \? identity : null\);/.test(run), true);
+  check('a record that waits never goes out under another choice', /if \(record\.as !== as\) \{ storage\.streamRecords\.take\(id\); continue; \}/.test(run), true);
+  const route = readFileSync(new URL('../app/api/nostr/stream-record-sign/route.ts', import.meta.url), 'utf8');
+  check('the route is on alpha only, and that is the first thing it asks', /export async function POST\(req: Request\) \{\n {2}if \(!IS_ALPHA\) return/.test(route), true);
+  check('…and it signs nothing but what `quietRecord` wrote', [route.match(/finalizeEvent\(/g)?.length, /finalizeEvent\(template, sk\)/.test(route), /const template = facts && quietRecord\(/.test(route)], [1, true, true]);
   const engine = readFileSync(new URL('../lib/v4v/streaming.ts', import.meta.url), 'utf8');
   const note = /\nfunction noteRecord\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? '';
   check('a record cannot fail a payment: all of it is in a try that throws nothing', /\) \{\n {2}try \{[\s\S]*\} catch \(e\) \{\n {4}console\.warn\([^\n]*\n {2}\}\n\}\n$/.test(note), true);

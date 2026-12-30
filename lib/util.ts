@@ -6399,6 +6399,13 @@ function sentenceTail(what: string, by: string, where: string, via: string): str
   return (what ? ` to ${what}` : '') + (artist ? ` by ${artist}` : '') + (where ? ` from ${where}` : '') + (via ? ` via ${via}` : '');
 }
 
+/** The page of a show, or of an item in it, on this app's site at `origin` (`siteLandingUrl`). Here
+ *  because the server writes it too, into the record that the site signs. */
+export function landingUrl(origin: string, feedGuid: string, itemGuid?: string): string {
+  const url = `${origin}/?podcast=${encodeURIComponent(feedGuid)}`;
+  return itemGuid ? `${url}&episode=${encodeURIComponent(itemGuid)}` : url;
+}
+
 /**
  * The sentence of a streamed payment's public record (kind 3369, its `alt`): the boost note's,
  * with another start (PC20-Nostr `nip-value-playback-events.md`, rule 11). It names nobody: the

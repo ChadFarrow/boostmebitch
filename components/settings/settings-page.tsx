@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
+import { IS_ALPHA } from '@/lib/beta';
 import { storage, subscribeBoostShare } from '@/lib/storage';
 import { rememberListPlace } from '@/lib/list-place';
 import { plainPress, putStep, useArrival } from '@/lib/page-step';
@@ -13,6 +14,7 @@ import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-pr
 import { FavoritesSettings } from '../favorites-settings';
 import { MenuRowFrame, PageRows, RowChevron } from '../menu-row';
 import { NostrSettingsScreen, boostPostWords } from '../nostr-auth/nostr-settings';
+import { StreamRecordChoice } from '../nostr-auth/stream-record-choice';
 import { PageBack } from '../page-back';
 import { ScrollCue, useScrollCue } from '../scroll-cue';
 import { useThemeMode } from '../theme-toggle';
@@ -20,6 +22,7 @@ import { useStreamingSummary } from '../streaming-settings';
 import { AccountGroup } from './account-group';
 import { GeneralGroup } from './general-group';
 import { HelpGroup } from './help-group';
+import { Section } from './parts';
 import { WalletGroup, useWalletName } from './wallet-group';
 
 /**
@@ -133,7 +136,13 @@ export function SettingsPage({ group: named }: { group: SettingsGroup | null }) 
               {SETTINGS_GROUPS[shown]}
             </h2>
             {WORDS[shown] && <p className="text-[0.8125rem] leading-normal text-muted mt-1">{WORDS[shown]}</p>}
-            {!mounted ? null : signedOutHere ? <div className="mt-5"><SignInCard /></div>
+            {!mounted ? null : signedOutHere ? (
+              <>
+                <div className="mt-5"><SignInCard /></div>
+                {/* As with a boost, a person who is not signed in can post as the site. */}
+                {IS_ALPHA && shown === 'nostr' && <Section title="Public posts"><StreamRecordChoice npub={null} /></Section>}
+              </>
+            )
               : shown === 'general' ? <GeneralGroup />
               : shown === 'wallet' ? <WalletGroup />
               : shown === 'nostr' ? <NostrSettingsScreen key={identity!.npub} identity={identity!} />
