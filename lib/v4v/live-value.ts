@@ -321,7 +321,7 @@ function detach() {
  */
 function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null, why: NoPayee) {
   if (watching !== w) return;
-  w.noPayee = why;
+  w.noPayee = block ? 'silent' : why;
   if (!block) {
     // Not "pay the host": a dropped socket is not evidence the set ended. Let
     // the RSS fallback and the failure counter decide, exactly as for a failed

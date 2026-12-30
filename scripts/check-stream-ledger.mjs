@@ -1706,6 +1706,12 @@ console.log('\nstreamTick — each value block pays once, when it was heard to i
   vector('…of which the last one is short', [live(talk(60, { payee: 'H' })), segment(5, 't:photo', 'H'), live(song(200, 't:a')), live(talk(1))], 't:a=200 t:photo=200');
   vector('…and three short ones are one of 45 seconds', [segment(15, 't:1', 'H'), segment(15, 't:2', 'H'), segment(16, 't:3', 'H'), live(song(200, 't:a')), live(talk(1))], 't:3=200 t:a=200', 'songsOnly');
   vector('a guest who is paid in between is a change', [live(talk(60, { payee: 'H' })), segment(60, 't:guest', 'G'), live(talk(60, { payee: 'H' })), live(song(200, 't:a')), live(talk(1))], 'show=400 t:a=200 t:guest=200');
+  // All the talk of a live show has one name, so the 60 seconds of the anti-flap rule for a track took the amount
+  // of a second talk: the review of #1142 found it.
+  vector('…also a guest of 45 seconds', [live(talk(60, { payee: 'H' })), segment(45, 't:guest', 'G'), live(talk(60, { payee: 'H' })), live(song(200, 't:a')), live(talk(1))], 'show=400 t:a=200 t:guest=200');
+  vector('…a short song, with photos of the hosts in the talk after it', [live(talk(600, { payee: 'H' })), live(song(35, 't:a')), live(talk(20, { payee: 'H' })), segment(90, 't:photo', 'H'), live(talk(600, { payee: 'H' })), live(song(200, 't:b')), live(talk(1))], 'show=400 t:a=200 t:b=200');
+  vector('…and a photo of the hosts on both sides of that guest', [live(talk(60, { payee: 'H' })), segment(16, 't:photo', 'H'), segment(45, 't:guest', 'G'), segment(16, 't:photo', 'H'), live(talk(60, { payee: 'H' })), live(song(200, 't:a')), live(talk(1))], 'show=200 t:a=200 t:guest=200 t:photo=200');
+  vector('…and a block of 12 seconds that names nobody', [live(talk(60)), live(talk(12, { own: false })), live(talk(60)), live(song(200, 't:a')), live(talk(1))], 'show=400 t:a=200');
   vector('two songs of one artist are two songs', [live(song(200, 't:a')), live(song(200, 't:b')), live(talk(1))], 't:a=200 t:b=200', 'songsOnly', 'at30');
   // Nobody says what plays: the push channel is out, or the feed did not answer.
   const silent = (seconds, o) => live(talk(seconds, { own: false, known: false, ...o }));
@@ -2152,7 +2158,7 @@ check('a correction asks who plays, at the place that it counted last, and a son
   // did not answer is silence, and a show with no channel has said it with its feed.
   const watcher = readFileSync(new URL('../lib/v4v/live-value.ts', import.meta.url), 'utf8');
   check('the watcher tells silence from an answer',
-    [/const noTalk = !w\.closeSocket \|\| w\.noPayee === 'default' \? undefined : w\.noPayee;/, /\(same \? \{\} : \{ noTalk: 'silent' \}\)/, /w\.noPayee = why;/, /noPayee: 'silent',/].map((re) => re.test(watcher)).join(), 'true,true,true,true');
+    [/const noTalk = !w\.closeSocket \|\| w\.noPayee === 'default' \? undefined : w\.noPayee;/, /\(same \? \{\} : \{ noTalk: 'silent' \}\)/, /w\.noPayee = block \? 'silent' : why;/, /noPayee: 'silent',/].map((re) => re.test(watcher)).join(), 'true,true,true,true');
   check('streaming.ts never REPLACES a context\'s splits map', /\b(?:ctx|c)\.splits\s*=[^=]/.test(engine), false);
   check('the /api/value-splits fetch carries a timeout signal',
     /fetch\(`\/api\/value-splits[^`]*`,\s*\{\s*signal: AbortSignal\.timeout\(/.test(engine), true);

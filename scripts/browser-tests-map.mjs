@@ -209,7 +209,7 @@ export const TESTS = {
   mentionlinks: { needs: ['pi'] },
   mutes: { minutes: 14, parts: { by: '--only=', found: /\bsection\('(\w+)',/g, lists: ['1,2,2b,3,4,6,7', '5'] } },
   streamboth: { // the clip maker is only in a build with the clips on
-    minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (?!maker)(\w+)\(t\) \{/gm, lists: ['show,podcast,skipped', 'reload,change,line,playlist', 'album,switches,before,oneshow,nopayee,bits'] },
+    minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (?!maker)(\w+)\(t\) \{/gm, lists: ['show,podcast,skipped', 'reload,change,line,playlist', 'album,switches,before,oneshow,nopayee,channel,bits'] },
     also: [{ profile: 'alphafull', env: { ONLY: 'maker' } }],
   },
   heldsats: { minutes: 10, parts: { by: 'ONLY', found: /^section\((\d+),/gm, lists: ['1,2,3,4', '5,6,7,8', '9,10,17,11', '12,13,14,18', '19,20,15,16'] } },

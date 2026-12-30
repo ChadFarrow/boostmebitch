@@ -661,6 +661,13 @@ let lastErrorIndeterminate = false;
  */
 export type StreamStoppedReason = 'failures' | 'rail-cannot-pay' | null;
 
+/**
+ * Per track, with nothing owed: why no amount is named for what plays. `'channel'` = the live show
+ * has not said what plays, `'payee'` = nobody knows yet whom this part pays, `'paid'` = it had its
+ * amount, `'nothing'` = it pays none (the seconds between two songs, a block that names nobody).
+ */
+export type StreamIdle = 'channel' | 'payee' | 'paid' | 'nothing';
+
 export interface StreamingStatus {
   /** Streaming is on and accruing for whatever is playing right now. */
   active: boolean;
@@ -682,8 +689,10 @@ export interface StreamingStatus {
   /** What the block that plays costs when it ends, on top of what is owed already. 0 = it earns
    *  no fixed amount. With one, no countdown is shown. */
   endSats: number;
-  /** That block is no song that the app can prove: the show's own part, or a live segment. */
-  talkNow: boolean;
+  /** What ends then. A part = no song that the app can prove: the show's own part, or a live segment. */
+  ends: 'track' | 'part' | 'episode';
+  /** Set while there is no amount and no countdown to name. */
+  idle: StreamIdle | null;
   accruedSats: number;
   msUntilSettle: number;
   settling: boolean;
@@ -734,8 +743,17 @@ export interface StreamingStatus {
 function inGap(c: StreamContext, l: StreamLedger): boolean {
   if (!isShowPart(l.run?.target) || c.episode.liveStatus === 'live') return false;
   const from = partStart(windowsOf(c), l.lastPositionSec) ?? 0;
-  const next = Math.min(...(windowsOf(c) ?? []).flatMap((w) => (w.startTime > l.lastPositionSec ? [w.startTime] : [])));
+  let next = Infinity;
+  for (const w of windowsOf(c) ?? []) if (w.startTime > l.lastPositionSec && w.startTime < next) next = w.startTime;
   return (next - from) * 1000 < STREAM_TRACK_MIN_PLAY_MS;
+}
+
+function idleNow(c: StreamContext, l: StreamLedger): StreamIdle | null {
+  if (c.mode !== 'track' || pendingSettles > 0) return null;
+  // No run: whether the block before is over says nothing of the payee of this one.
+  if (!targetKnown(c, liveTargetSnapshot(), l.lastPositionSec, undefined)) return c.episode.liveStatus === 'live' ? 'channel' : 'payee';
+  if (l.run?.again) return 'paid';
+  return l.billedMs > 0 ? 'nothing' : null; // before its first second an item has said nothing yet
 }
 
 export function streamingStatus(): StreamingStatus {
@@ -757,14 +775,17 @@ export function streamingStatus(): StreamingStatus {
   // The press sends what waits at once, so while it waits for one there is no interval and no
   // next song to name: it is due. A balance under the floor stays, and keeps its countdown.
   const due = !!ctx && !!ledger && (!sounding || pressDue) && payable(ctx, ledger);
+  const endSats = ctx && ledger && !due && !inGap(ctx, ledger) ? songCosts(ledger) : 0;
+  const owed = ledger ? accruedSats(ledger) : 0;
   return {
     active: !!ctx && !!ledger,
     ratePerMin: ctx?.ratePerMin ?? plan?.ratePerMin ?? 0,
     mode: ctx?.mode ?? plan?.mode ?? 'rate',
     amountPerTrack: ctx?.amountPerTrack ?? plan?.amountPerTrack ?? 0,
-    endSats: ctx && ledger && !due && !inGap(ctx, ledger) ? songCosts(ledger) : 0,
-    talkNow: !!ledger?.run && !ledger.run.song,
-    accruedSats: ledger ? accruedSats(ledger) : 0,
+    endSats,
+    ends: !ctx || !ledger?.run || ledger.run.song ? 'track' : ctx.episode.liveStatus === 'live' || windowsOf(ctx)?.length ? 'part' : 'episode',
+    idle: ctx && ledger && !endSats && !owed ? idleNow(ctx, ledger) : null,
+    accruedSats: owed,
     msUntilSettle: ledger && !due ? msUntilSettle(ledger) : 0,
     settling: pendingSettles > 0,
     // Scoped to the item it happened on, exactly like `stopped` below.
@@ -813,7 +834,7 @@ function notifyIfChanged() {
     // (a re-run interstitial) while carrying different covers.
     s.settlesOnBlockChange, s.blockImage,
     // Which amount is on, and what the block that plays costs, are rendered: none may go stale.
-    s.mode, s.amountPerTrack, s.endSats, s.talkNow,
+    s.mode, s.amountPerTrack, s.endSats, s.ends, s.idle,
     // Both qualify the error line's copy, and neither is implied by
     // `s.lastError`: a batch can fail twice with the identical message while
     // the sats-already-sent figure changes underneath it.

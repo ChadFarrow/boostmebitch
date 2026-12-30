@@ -119,7 +119,9 @@ const TRACKS = [7, 8, 9].map((k) => ({
   ...item({ id: 900970 + k, podcastGuid: `bada5500-0000-4000-8000-00000000030${k}`, value: pays(`Artist ${k}`, 40 + k) }, k, `Both track ${k}`),
   duration: SONG_SECONDS, enclosureUrl: `${HOST}/song.wav?k=${k}`,
 }));
-const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: listed(WINDOWS) }), item(SHOW, 1, 'Both item 1'), item(SHOW, 2, 'Both item 2', { valueTimeSplits: listed(LAST) }), item(SHOW, 3, 'Both item 3', { valueTimeSplits: listed(GAP) })];
+const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: listed(WINDOWS) }), item(SHOW, 1, 'Both item 1'), item(SHOW, 2, 'Both item 2', { valueTimeSplits: listed(LAST) }), item(SHOW, 3, 'Both item 3', { valueTimeSplits: listed(GAP) }),
+  // A broadcast whose push channel cannot connect: the test browser refuses each outside socket.
+  item(SHOW, 4, 'Both item 4', { liveStatus: 'live', liveStartTime: Math.floor(Date.now() / 1000) - 600, liveValue: { uri: 'https://channel.example.invalid/event?event_id=e2e', protocol: 'socket.io' } })];
 /** An album of six files of three seconds. */
 const BITS = { id: 900964, podcastGuid: 'bada5500-0000-4000-8000-000000000004', title: 'E2E Bit Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/b4.xml', value: pays('Bits', 60) };
 const BIT_SONGS = [10, 11, 12, 13, 14, 15].map((k) => ({ ...item(BITS, k, `Both bit ${k}`), duration: 3, enclosureUrl: `${HOST}/bit.wav?k=${k}` }));
@@ -157,7 +159,8 @@ page.on(async (m) => {
       '/api/by-guid': { podcast: feed.podcast }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
       '/api/value-splits': { splits: ep === EPISODES[0] ? WINDOWS : ep === EPISODES[2] ? LAST : ep === EPISODES[3] ? GAP : [] },
       '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
-      '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [] },
+      '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [{ guid: EPISODES[4].guid, status: 'live' }] },
+      '/api/live-value': { split: null, signal: 'none', value: SHOW.value, liveStatus: 'live' },
       '/api/btc-usd': { usd: 90_000 },
       '/api/playlist': { podcast: LIST, episodes: TRACKS, total: TRACKS.length, offset: 0, nextOffset: null, notFound: 0, couldNotAsk: 0, sourceShow: null },
     };
@@ -388,6 +391,7 @@ const SECTIONS = {
     await tapRow('Both item 1');
     t.ok('an ordinary podcast plays', await plays());
     await hearTo(100);
+    t.ok('the player says that the end of the episode sends the amount', / · 300 sats when the episode ends$/.test(await says() ?? ''), await says());
     await reopen(0);
     t.ok('the app opens again at its place', await press() && about(await at(), 100, 6), `${await at()}`);
     await hearTo(SECONDS - 4);
@@ -450,6 +454,10 @@ const SECTIONS = {
     t.equal('before its end nothing is paid for song A', paid(), {});
     await hearTo(246);
     t.equal('it is paid at its end, also when the next song names nobody', paid(), { 'Artist A': 270, Show: 30 });
+    await hearTo(270);
+    const NOBODY = / · nobody to pay for this part yet$/;
+    const none = [await says() ?? '', await meter('meter-nobody')];
+    t.ok('...in it the player says that nobody is paid, and names no time of a payment', none.every((x) => NOBODY.test(x)), JSON.stringify(none));
     await hearTo(330);
     t.equal('...and once. The minute of the song that names nobody is no talk: the show gets nothing for it', [paid(), await waiting()], [{ 'Artist A': 270, Show: 30 }, 0]);
     await hearTo(SECONDS - 4);
@@ -462,6 +470,16 @@ const SECTIONS = {
     await goTo(280);
     await hearTo(306);
     t.equal('a drag into that song is a skip of song A: nothing', [paid(), await waiting()], [{}, 0]);
+  },
+  /** Nobody says what plays: nothing is counted, and the player must not name a payment. */
+  async channel(t) {
+    await fresh(PER_TRACK());
+    await tapRow('Both item 4');
+    t.ok('a live show plays, and its push channel cannot connect', await plays());
+    await skip(40_000); await wait(300);
+    const lines = [await says() ?? '', await meter('meter-channel')];
+    t.ok('per track the player says that it waits for that channel, and names no time of a payment', lines.every((x) => / · waiting for the show's live channel, nothing is counted yet$/.test(x)), JSON.stringify(lines));
+    t.equal('...and nothing is paid, and nothing waits', [paid(), await waiting()], [{}, 0]);
   },
   /** A feed says how long its songs are, so it must not say how often the listener pays. */
   async bits(t) {
@@ -749,6 +767,24 @@ const SECTIONS = {
         [...document.querySelectorAll('[data-stream-amount] input, [data-stream-amount] button')].filter((e) => { const r = e.getBoundingClientRect(); return r.height < 44 || r.width < 44 || r.right > document.documentElement.clientWidth; }).length]`), [0, 0]);
     }
     await phone(375);
+    // The default is off and one show is on by itself: it takes the default's amount, or has its own.
+    for (const [what, own, heard] of [
+      ['with no amount of its own', {}, 'Both amounts are off, so nothing streams.'],
+      ['with an amount of its own', { [`bmb:stream_mode:${SHOW.podcastGuid}`]: 'track', [`bmb:stream_amount:${SHOW.podcastGuid}`]: '500' }, 'Both amounts are off by default. A show that you turned on can still stream.'],
+    ]) {
+      await fresh({ 'bmb:stream_mode': 'track', 'bmb:stream_amount': '300', [`bmb:stream_on:${SHOW.podcastGuid}`]: '1', ...own });
+      await goSettings(js, 'wallet');
+      await until(`!!${ROW('track')}`, 8000);
+      const row = (await looks()).track;
+      const CAN = 'Streaming is off by default, but a show that you turned on can still use this.';
+      t.equal(`one show is on by itself, ${what}: the picked row does not say that it pays nothing`, [row.box, row.idle, row.heard], ['Picked', CAN, CAN]);
+      if (!Object.keys(own).length) await shots('settings-one-show-on');
+      await flip('track');
+      t.equal('...and both off says what is true for that show', await said(), heard);
+    }
+    await fresh({ 'bmb:stream_on': '1', 'bmb:stream_mode': 'rate' });
+    await goSettings(js, 'wallet');
+    await until(`!!${ROW('rate')}`, 8000);
     t.ok('a reload keeps the choice', await js('location.reload(), 1') && await until(`!!${ROW('rate')}`, 15000) && (await rows()).minute.on === true && (await rows()).track.on === false, JSON.stringify(await rows()));
   },
   async before(t) {

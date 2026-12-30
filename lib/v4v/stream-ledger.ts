@@ -916,13 +916,16 @@ export function streamTick(
   let run = before.run;
   if (!run) {
     const earned = before.creditedAt?.[target];
+    // All the talk of a live show has one name, and a photo of the hosts can come again: a second
+    // part is a part, so only a flap of some seconds is the same one.
+    const flapMs = isShowPart(target) || payee ? STREAM_END_HEARD_MS : STREAM_TRACK_CREDIT_DEBOUNCE_MS;
     const fromStart = !live && (positionSec - startSec <= STREAM_END_HEARD_MS / 1000 || (!leap && ledger.lastPositionSec <= startSec));
     if (fromStart) before = withoutTimed(before, target);
     run = {
       target, playedMs: 0, sinceJumpMs: 0, dueMsat: 0, song,
       ...(fromStart ? {} : { jumped: true }),
       // A live target says no start, so there the clock tells a flap from the host's second play.
-      ...(earned !== undefined && (live ? nowMs - earned < STREAM_TRACK_CREDIT_DEBOUNCE_MS : !fromStart) ? { again: true } : {}),
+      ...(earned !== undefined && (live ? nowMs - earned < flapMs : !fromStart) ? { again: true } : {}),
     };
   }
 

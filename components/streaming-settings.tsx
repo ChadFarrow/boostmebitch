@@ -9,6 +9,7 @@ import {
   streamShowKey,
   streamingStatus,
   subscribeStreaming,
+  type StreamIdle,
   type StreamingStatus,
 } from '@/lib/v4v/streaming';
 import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, type StreamMode, type StreamName } from '@/lib/v4v/stream-ledger';
@@ -625,11 +626,12 @@ export function StreamRate({
   /** ON turns the other one OFF. OFF leaves both off. */
   function flip(unit: 'rate' | 'track') {
     const next = s.mode === unit ? 'none' : unit;
-    setSaid(next === 'none' ? 'Both amounts are off, so nothing streams.'
-      : s.mode === 'none' ? ''
-      : unit === 'track' ? 'Per minute is now off.' : 'Per track is now off.');
     setMode(next);
     keepTyped();
+    // Counted after the press: a show that is on by itself and has no choice of its own went off with this.
+    setSaid(next === 'none' ? (!showKey && storage.streaming.showsExplicitlyOn() ? 'Both amounts are off by default. A show that you turned on can still stream.' : 'Both amounts are off, so nothing streams.')
+      : s.mode === 'none' ? ''
+      : unit === 'track' ? 'Per minute is now off.' : 'Per track is now off.');
   }
   function setOn(v: boolean) {
     if (showKey) storage.streaming.setShowOn(showKey, v);
@@ -679,7 +681,11 @@ export function StreamRate({
   // per-show rate hid behind "Follows your default", and an override pinned the
   // show ON past a later global OFF from one keystroke. The switch above is the
   // way to give a show its own setting.
-  const idle = on ? null : showKey ? 'Streaming is off for this show, so this pays nothing.' : 'Streaming is off, so this pays nothing.';
+  // "Pays nothing" is a promise, and the default cannot make it while a show is on by itself.
+  const idle = on ? null
+    : showKey ? 'Streaming is off for this show, so this pays nothing.'
+    : s.showsOn > 0 ? 'Streaming is off by default, but a show that you turned on can still use this.'
+    : 'Streaming is off, so this pays nothing.';
   const amounts = (
     <>
       <AmountRow unit="rate" field={minute} on={s.mode === 'rate'} idle={idle} onToggle={() => flip('rate')} usd={streamUsdLabel('rate', minute.shown, usdPerBtc)} readOnly={following} />
@@ -887,6 +893,15 @@ function amountNow(s: StreamingStatus): { unit: 'rate' | 'track'; sats: number; 
     : { unit: 'rate', sats: s.ratePerMin, label: `${s.ratePerMin.toLocaleString()} sats/min` };
 }
 
+const ENDS = { track: 'the track ends', part: 'this part ends', episode: 'the episode ends' };
+/** Per track, why no amount is named: "0 sats accrued · next in 10m" promised a payment that never came. */
+const IDLE: Record<StreamIdle, string> = {
+  channel: "waiting for the show's live channel, nothing is counted yet",
+  payee: 'nobody to pay for this part yet',
+  paid: 'this part is paid already',
+  nothing: 'nothing to pay for this part',
+};
+
 /**
  * What is owed, and what the block that plays adds to it at its end. The two are never one
  * number: "0 sats accrued" for a whole song, and then 100 sats go out, reads as a payment that
@@ -894,8 +909,9 @@ function amountNow(s: StreamingStatus): { unit: 'rate' | 'track'; sats: number; 
  */
 function owedText(s: StreamingStatus): string {
   const sats = (n: number) => `${n.toLocaleString()} sat${n === 1 ? '' : 's'}`;
+  if (s.idle) return IDLE[s.idle];
   if (!s.endSats) return `${sats(s.accruedSats)} accrued`;
-  const ends = s.settlesOnBlockChange ? 'the block changes' : s.talkNow ? 'this part ends' : 'the track ends';
+  const ends = s.settlesOnBlockChange ? 'the block changes' : ENDS[s.ends];
   return `${s.accruedSats ? `${sats(s.accruedSats)} accrued · ` : ''}${sats(s.endSats)} when ${ends}`;
 }
 
@@ -958,8 +974,8 @@ export function StreamMeter({ className = '' }: { className?: string }) {
           {owedText(status)}
           {status.settling
             ? ' · sending…'
-            /* `owedText` names the moment and the sum of a block that pays at its end. */
-            : status.endSats
+            /* `owedText` names the moment and the sum of a block that pays at its end, or why there is none. */
+            : status.endSats || status.idle
             ? null
             /* A live block settles when the host moves on, which is minutes
                sooner than the interval — so showing the interval countdown
