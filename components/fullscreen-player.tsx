@@ -1,6 +1,8 @@
 'use client';
+import { clipTargetFor } from '@/lib/clips';
 import { ClipTile } from './clips/clip-tile';
 import { ClipSheet } from './clips/clip-sheet';
+import { BookmarkButton, BookmarkLine, useBookmarkTap } from './clips/bookmark-tap';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
 import dynamic from 'next/dynamic';
 import { CopyLinkButton } from './copy-link-button';
@@ -9,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { useAnchoredMenu } from './use-anchored-menu';
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { InPortal, OutPortal, createHtmlPortalNode, type HtmlPortalNode } from 'react-reverse-portal';
-import { isMusicItem, useApp } from '@/lib/store';
+import { broughtVideo, isMusicItem, useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import { fmt } from '@/lib/format';
 import { chapterState, buildChapterNav, type ChapterEntry } from '@/lib/chapters';
@@ -637,6 +639,7 @@ function ShareTargets({ podcast, episode }: { podcast: Podcast; episode: Episode
 export function FullscreenPlayer({
   open,
   duration,
+  fileSec,
   onSeek,
   onSkip,
   videoNode,
@@ -670,6 +673,8 @@ export function FullscreenPlayer({
 }: {
   open: boolean;
   duration: number;
+  /** The length of the file that plays now, 0 until that one said it (`duration` can be the last one's). */
+  fileSec: number;
   /** Seek the active media element (audio or video) — owned by <Player>, which
       knows which element is live. Also updates the store position. */
   onSeek: (s: number) => void;
@@ -866,6 +871,7 @@ export function FullscreenPlayer({
   const [clipOpen, setClipOpen] = useState(false);
   // Public clips of what is playing (alpha only; nothing is asked while the switch is off).
   const clips = useEpisodeClips(current?.episode, current?.podcast);
+  const bookmark = useBookmarkTap(current?.episode, current?.podcast, fileSec, isVideo);
 
   // The boxes the cover's size is measured against, plus the cover itself.
   // See the effect below the `everOpened` latch.
@@ -953,6 +959,9 @@ export function FullscreenPlayer({
         r.episode.value,
         r.episode.valueTimeSplits,
       );
+      // `<Player>`'s own read of the item gives up once the value is here, and that read brings
+      // a video clip (or a bookmark of a video) the feed's list of files. This one has the same list.
+      if (broughtVideo(useApp.getState())) useApp.getState().refreshCurrentAlternates(guid, r.episode.alternateEnclosures);
     }).catch(() => {
       // OFFLINE IS THE ORDINARY CASE HERE, not an exception: this is the surface
       // a listener opens to play a DOWNLOADED episode with no connection.
@@ -1363,7 +1372,7 @@ export function FullscreenPlayer({
 
       {episode.socialInteract?.length ? (
         <div className="border-t border-bone/10 pt-5">
-          <Pane id={episode.id} label="EpisodeSocialThread"><EpisodeSocialThread entries={episode.socialInteract} /></Pane>
+          <Pane id={episode.id} label="EpisodeSocialThread"><EpisodeSocialThread entries={episode.socialInteract} feedGuid={clipTargetFor(episode, podcast)?.feedGuid ?? null} /></Pane>
         </div>
       ) : null}
     </>
@@ -1495,7 +1504,8 @@ export function FullscreenPlayer({
           {/* A file's bars, beside a picture that is not 16:9, are the same canvas as the
               cover's (`bg-bone/5`). A stream keeps black, as does the browser's own full
               screen (`.video-stage:fullscreen`). */}
-          {open && videoNode && <OutPortal node={videoNode} />}
+          {/* Out of sight under the cover, which is square: a frame would show at both its sides. */}
+          {open && videoNode && <div className={`w-full h-full ${coverOverVideo ? 'opacity-0' : ''}`}><OutPortal node={videoNode} /></div>}
           {coverOverVideo && <div className="absolute inset-0">{bigCover('w-full h-full text-5xl')}</div>}
           {/* Play/pause lives on the video itself (tap anywhere to toggle).
               The glyph is prominent while paused and fades out while playing
@@ -1855,7 +1865,7 @@ export function FullscreenPlayer({
           </Pane>
         </InPortal>
       )}
-      <div className="flex items-center justify-between px-5 pt-4 pb-2 flex-shrink-0 border-b border-bone/10">
+      <div className="relative flex items-center justify-between px-5 pt-4 pb-2 flex-shrink-0 border-b border-bone/10">
         <div className="flex items-center gap-3">
           {/* ONE CLOSE, a ⌄ at the top left (UI review, 2026-12-08, finding 12).
               ← BACK here and ✕ at the right both ran `onClose`, so the bar had
@@ -1897,6 +1907,12 @@ export function FullscreenPlayer({
               "⚡ NO WALLET — CONNECT ONE" when there is none. So with both logins set this renders nothing
               and the bar is the ⌄ and ⋯ — the account menu belongs to
               <NostrAuth>, which these routes mount hidden. */}
+          {/* ONE TAP MARKS THE PLACE, so it is not in the ⋯ menu (Chad, 2026-12-29: of three places,
+              "3 for bookmarks"). `mr-1.5` keeps its 44px target and that of ⋯ apart. */}
+          {bookmark && <BookmarkButton tap={bookmark} className={`btn-ghost hit-44 px-2 py-1 leading-none flex-shrink-0 mr-1.5 lg:mr-0 ${BAR_CHIP_LG}`} />}
+          {/* Hangs under the BAR (the `relative` one), always in sight: the title scrolls away on a phone.
+              After its button, so UNDO is the next stop of a keyboard and a screen reader. */}
+          {bookmark && <BookmarkLine tap={bookmark} className="absolute top-full right-3 mt-2 max-w-[calc(100%-1.5rem)]" />}
           {/* THE SEVEN SECONDARY ACTIONS, one tap away instead of on the screen.
               The now-playing screen is for the show, the transport and BOOST;
               both favorites, DOWNLOAD, the two SHAREs, STREAM and SPEED are
@@ -2024,9 +2040,12 @@ export function FullscreenPlayer({
           episode={episode}
           podcast={podcast}
           duration={duration}
+          picture={isVideo}
           cues={transcriptCues}
           onSeek={onSeek}
           onSkip={onSkip}
+          audioErr={audioErr}
+          waiting={waiting}
           onClose={() => setClipOpen(false)}
         />
       )}

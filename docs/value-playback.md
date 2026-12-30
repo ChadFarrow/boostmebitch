@@ -59,8 +59,8 @@ predicate, import-free so `check:vpsummary` pins the real thing) and
 `paymentIds`, which is the single source of the identifiers both the boostagram
 and the receipt carry). Opt-ins are `bmb:stream_receipts` and
 `bmb:stream_summaries`, both default **off**; the control is `<StreamReceipts>`
-in `components/streaming-settings.tsx`, shown on the wallet's Streaming screen
-and, since 2026-12-05, in the account menu's "Nostr settings" screen.
+in `components/streaming-settings.tsx`, shown on the settings page, on Wallet and payments
+and on Nostr.
 
 Both publishes name their `owner`: a signature from another account (an extension
 that changed accounts by itself) is not published, and a 33369 under the wrong

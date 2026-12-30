@@ -29,30 +29,32 @@
 //   npm run build && npm start          # in another terminal
 //   npm run e2e:resume                  # add --headed to watch it
 //
-// It needs the network: the episode's own enclosure and chapters JSON, and
-// Podcast Index through the app's routes. If Bowl After Bowl 456 ever leaves
-// the feed, pick any long episode with a chapters JSON and update the constants;
-// if the music feed goes, any `medium=music` feed will do.
+// Its shows are invented (scripts/fixed-feeds.mjs). Until 2026-12-27 it used a real episode, and
+// went red when the show's newest one got a chapter of the same name: the test pressed that one,
+// in the player, and the app rightly played it.
 //
 // The browser comes from scripts/cdp.mjs: CHROME_PATH, else the usual install
 // paths. It is muted and on a free debug port, so a leftover browser can
 // neither answer for this run nor be heard, and it is closed on any exit.
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { ALBUM, LONG_SHOW, fixedMedia, itemOf } from './fixed-feeds.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 
-/** Bowl After Bowl 456: over two hours, with a chapters JSON. */
-const POD = '2d418249-453a-5714-8abc-5b657570b641';
-const EPISODE_GUID = 'https://bowlafterbowl.com/episodes/episode-456/';
-const CHAPTER = 'Behind the Curtain';
-const CHAPTER_START = 9521.629;
-/** A Wavlake single — `medium=music`, so `playsAsTracks`. */
-const MUSIC = '225fa8a9-abc4-53ec-a133-2d3f10f1486e';
+/** Over two hours, with a chapters JSON. */
+const LONG = itemOf(LONG_SHOW, 'A Very Long Evening');
+const POD = LONG_SHOW.guid;
+const EPISODE_GUID = LONG.guid;
+const CHAPTER = 'Behind The Counter';
+const CHAPTER_START = LONG.chapters.find((c) => c.title === CHAPTER).startTime;
+/** `medium=music`, so `playsAsTracks`. */
+const MUSIC = ALBUM.guid;
 
 await requireApp(`${APP}/privacy`,
   `Nothing is serving ${APP}. Start it with \`npm start\` (after \`npm run build\`) in another terminal.`);
 
-const { page } = await launchChrome({ name: 'resume', autoplay: true, args: ['--window-size=1200,900'] });
+const media = await fixedMedia();
+const { page } = await launchChrome({ name: 'resume', autoplay: true, args: ['--window-size=1200,900', ...media.args] });
 const { send, js, until } = page;
 
 const t = checker();
@@ -66,7 +68,7 @@ const go = async (url) => { await send('Page.navigate', { url }); await wait(150
 // `textContent`, not `innerText`: the app uppercases labels in CSS and
 // innerText reports the rendered case.
 const EP_KEY = `::${EPISODE_GUID}`;
-/** The stored entry for episode 456, or null. */
+/** The stored entry for the long episode, or null. */
 const entry = () => js(`(() => { const m = JSON.parse(localStorage.getItem('bmb:resume') || '{}');
   const k = Object.keys(m).find(k => k.endsWith(${JSON.stringify(EP_KEY)})); return k ? m[k] : null; })()`);
 const playButton = `[...document.querySelectorAll('button')].find(b => /^▶ (PLAY|RESUME)/.test(b.textContent.trim()))`;
@@ -82,9 +84,7 @@ const backToList = async () => {
   await until(`document.querySelectorAll('li button[data-row-play][aria-label^="Play "]').length > 1`);
   await revealOwnRow();
 };
-/** The list opens at 10 rows and the show publishes weekly, so by 2026-11
- *  episode 456 had dropped below the fold: every step that looks for its row
- *  failed with "row not in the list". LOAD MORE until the row is there. */
+/** LOAD MORE until the row is there. */
 const revealOwnRow = async () => {
   for (let i = 0; i < 5; i++) {
     if (await js(`[...document.querySelectorAll('li')].some(l => l.textContent.includes(${JSON.stringify(title)}))`)) return true;
@@ -95,7 +95,7 @@ const revealOwnRow = async () => {
   return false;
 };
 let title = '';
-/** Press play on the first row that is not episode 456 and CAN play. The show
+/** Press play on the first row that is not the long episode and CAN play. The show
  *  lists a pending live item first before each broadcast, and its Play is
  *  disabled ("Not started yet"): pressing it changed nothing, so every check
  *  after this one failed on whichever days the feed carried that item. */
@@ -103,7 +103,7 @@ const PLAYABLE = 'button[data-row-play][aria-label^="Play "]:not([disabled])';
 const playOtherRow = () => js(`(() => {
   const li = [...document.querySelectorAll('li')].find(l => l.querySelector('${PLAYABLE}') && !l.textContent.includes(${JSON.stringify(title)}));
   if (!li) return false; li.querySelector('${PLAYABLE}').click(); return true; })()`);
-/** Open episode 456's page from its row. */
+/** Open the long episode's page from its row. */
 const openOwnRow = () => js(`(() => { const li = [...document.querySelectorAll('li')].find(l => l.textContent.includes(${JSON.stringify(title)}));
   const b = li && [...li.querySelectorAll('button')].find(b => b.textContent.includes(${JSON.stringify(title)})); (b || li)?.click(); return !!li; })()`);
 
@@ -333,8 +333,10 @@ await until(`!!${playButton}`);
 const CHAPTERS_TAB = `[...document.querySelectorAll('button, [role="tab"]')].find(b => /^Chapters/i.test(b.textContent.trim()))`;
 await until(`!!${CHAPTERS_TAB}`, 20000);
 await js(`(() => { const t = ${CHAPTERS_TAB}; t && t.click(); return !!t; })()`);
-await until(`[...document.querySelectorAll('button')].some(b => b.textContent.includes(${JSON.stringify(CHAPTER)}))`, 10000);
-const tapped = await js(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.includes(${JSON.stringify(CHAPTER)})); b && b.click(); return !!b; })()`);
+// On the episode's own page: the player lists the chapters of what PLAYS, which can have one of the same name.
+const CHAPTER_ROW = `[...document.querySelectorAll('main button')].find(b => !b.closest('[data-fullscreen-player], ${MINI_BAR}') && b.textContent.includes(${JSON.stringify(CHAPTER)}))`;
+await until(`!!${CHAPTER_ROW}`, 10000);
+const tapped = await js(`(() => { const b = ${CHAPTER_ROW}; b && b.click(); return !!b; })()`);
 check(`the "${CHAPTER}" chapter row exists`, tapped, 'no chapter button');
 await until(playing);
 await wait(4000);

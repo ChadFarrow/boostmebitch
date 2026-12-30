@@ -1,6 +1,31 @@
 'use client';
-import type { ClipNostr, ClipNostrResult } from './use-clip-nostr';
-import type { ClipNostrState } from '@/lib/nostr/clip-event';
+import type { ClipNostr, ClipNostrResult, ClipStanding } from './use-clip-nostr';
+import { useStepFocus } from './use-step-focus';
+
+/** What the device does for a post, with STOP until it is out. */
+export function ClipSendStep({ nostr }: { nostr: ClipNostr }) {
+  const { step } = nostr;
+  const pct = step ? Math.floor(step.part * 100) : 0;
+  const words = !step ? 'Sending to Nostr. Approve it in your signer…'
+    : step.at === 'start' ? 'Getting ready…'
+    : step.at === 'prepare' ? 'Preparing the upload…'
+    : step.at === 'sign-upload' ? 'Approve the upload in your signer…'
+    : pct >= 100 ? 'The server is saving the video…' : `Uploading the video: ${pct}%. Keep this page open.`;
+  return (
+    <div className="basis-full flex flex-col gap-2" data-clip-send-step={step?.at ?? 'send'}>
+      {step?.at === 'upload' && (
+        <div role="progressbar" aria-label="Uploading the video" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-3 rounded bg-line overflow-hidden">
+          <div className="h-full bg-bolt" style={{ width: `${pct}%` }} />
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-3">
+        {/* Each step is said once; the percent is on the bar. */}
+        <span className="text-bone" aria-live={pct > 0 && pct < 100 ? 'off' : 'polite'}>{words}</span>
+        <button type="button" className="btn-ghost min-h-11" onClick={nostr.stop} data-clip-send-stop>STOP</button>
+      </div>
+    </div>
+  );
+}
 
 /** What the last press did. A relay that said no gets a line each; its words are text, never a link. */
 export function ClipNostrResultLines({ result }: { result: ClipNostrResult }) {
@@ -16,40 +41,58 @@ export function ClipNostrResultLines({ result }: { result: ClipNostrResult }) {
   );
 }
 
+/** Where it stands, in words. "Could not check" is never worded as "not on Nostr". */
+function standing({ clip, note }: ClipStanding): string {
+  if (clip === 'checking') return 'Checking Nostr…';
+  const there = clip === 'saved' || clip === 'changed';
+  if (!there) {
+    if (note === 'there') return clip === 'unknown' ? '✓ Posted under the episode. The saved clip could not be checked.' : 'Posted under the episode, but not saved as a clip on Nostr.';
+    return clip === 'unknown' ? 'Nostr could not be checked.' : 'Not on Nostr.';
+  }
+  if (clip === 'changed') return `On Nostr, but changed since.${note === 'none' ? ' Not posted under the episode.' : ''}`;
+  return note === 'there' ? '✓ On Nostr, posted under the episode'
+    : note === 'none' ? 'Saved on Nostr, not posted under the episode.'
+    : '✓ Saved on Nostr. The post under the episode could not be checked.';
+}
+
 /**
- * Where one clip stands on Nostr, and the press that changes it (docs/ui.md, "Clips on
- * Nostr"). `hidden`: "Hide name" is on, so there is no send; a copy that is still out gets
- * its removal. "Could not check" is never shown as "not on Nostr".
+ * Where one clip stands on Nostr, and the presses that change it (docs/ui.md, "Clips on Nostr").
+ * The post itself is made in the video's panel (`<SaveVideo>`), which `children` opens. SEND AGAIN
+ * renews the saved clip only. `hidden`: "Hide name" is on, so there is no send; a copy that is still
+ * out gets its removal. `panelOpen`: the panel shows the post on its way and what came of it.
  */
-export function ClipNostrLine({ id, title, state, hidden = false, nostr, disabled = false }: {
+export function ClipNostrLine({ id, title, state, hidden = false, panelOpen = false, nostr, disabled = false, children }: {
   id: string;
   title: string;
-  state: ClipNostrState | 'checking';
+  state: ClipStanding;
   hidden?: boolean;
+  panelOpen?: boolean;
   nostr: ClipNostr;
   disabled?: boolean;
+  children?: React.ReactNode;
 }) {
   const busy = nostr.busy?.id === id ? nostr.busy.op : null;
-  const result = nostr.results[id];
-  const there = state === 'saved' || state === 'changed';
+  const box = useStepFocus(busy ?? 'idle'); // the pressed button, STOP too, goes away
+  const last = nostr.results[id];
+  const result = panelOpen && last?.op === 'post' ? undefined : last;
+  const saved = state.clip === 'saved' || state.clip === 'changed';
+  const there = saved || state.note === 'there';
   const off = disabled || !!nostr.busy;
-  const words = busy === 'send' ? 'Sending to Nostr…'
+  const words = busy === 'renew' || (busy === 'post' && !panelOpen) ? ''
     : busy === 'remove' ? 'Removing from Nostr…'
     : hidden && there ? 'Still on Nostr with your name.'
-    : hidden ? (state === 'unknown' ? 'Nostr could not be checked.' : '')
-    : state === 'checking' ? 'Checking Nostr…'
-    : state === 'saved' ? '✓ On Nostr'
-    : state === 'changed' ? 'On Nostr, but changed since.'
-    : state === 'unknown' ? 'Nostr could not be checked.'
-    : 'Not on Nostr.';
-  if (!words && !result) return null;
+    : hidden ? (state.clip === 'unknown' ? 'Nostr could not be checked.' : '')
+    : standing(state);
+  if (!words && !result && !busy && !children) return null;
   return (
-    <div className="basis-full mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted" data-clip-nostr={state} data-clip-nostr-busy={busy ?? undefined}>
+    <div ref={(el) => { box.current = el; }} tabIndex={-1} className="basis-full mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted" data-clip-nostr={state.clip} data-clip-note={state.note} data-clip-nostr-busy={busy ?? undefined}>
+      {(busy === 'renew' || (busy === 'post' && !panelOpen)) && <ClipSendStep nostr={nostr} />}
       {words && <span role={busy ? 'status' : undefined}>{words}</span>}
-      {!hidden && !busy && state !== 'saved' && state !== 'checking' && (
-        <button type="button" className="btn-mini min-h-11 sm:min-h-6 text-bone" disabled={off} onClick={() => void nostr.send(id)}
-          aria-label={`${state === 'changed' ? 'Send again' : 'Send to Nostr'}: ${title}`} data-clip-nostr-send>
-          {state === 'changed' ? 'SEND AGAIN' : 'SEND TO NOSTR'}
+      {children}
+      {!hidden && !busy && (state.clip === 'changed' || (state.clip === 'none' && state.note === 'there')) && (
+        <button type="button" className="btn-mini min-h-11 sm:min-h-6 text-bone disabled:opacity-40" disabled={off} onClick={() => void nostr.send(id, { parts: ['clip'] })}
+          aria-label={`Send again: ${title}`} data-clip-nostr-send>
+          SEND AGAIN
         </button>
       )}
       {!busy && there && (

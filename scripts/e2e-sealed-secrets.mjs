@@ -204,7 +204,7 @@ async function openPickerNwc() {
   await js(`[...${TOP}.querySelectorAll('button')].find((b) => /^\\s*⚡ NWC/.test(b.textContent ?? '')).click(), 1`);
 }
 /** The screen with Disconnect: the card itself, or (in the two-screen card on
- *  ui-batch) its Wallet settings row. */
+ *  ui-batch) its Backup and disconnect row. */
 const discShown = `[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /^\\s*Disconnect\\s*$/.test(b.textContent ?? '') && b.getClientRects().length > 0)`;
 /** Open the connected card on its FIRST screen: the only screen of main's
  *  one-screen card, the balance-and-warnings screen of ui-batch's two-screen

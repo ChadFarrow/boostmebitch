@@ -23,6 +23,11 @@ import {
 } from '@/components/lists/grouping';
 import type { FavoriteEpisode, FavoritePodcast } from '@/lib/types';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
+import { usePageStep } from '@/lib/page-step';
+import { settingsHref } from '@/lib/settings-groups';
+
+const HERE = { path: '/favorites', label: 'favorites' };
+const FAV_SETTINGS = settingsHref('favorites');
 
 /**
  * The favorites library at `/favorites`.
@@ -49,7 +54,7 @@ export function FavoritesPage() {
   const favorites = useApp((s) => s.favorites);
   const favoriteEpisodes = useApp((s) => s.favoriteEpisodes);
   const identity = useApp((s) => s.identity);
-  const setFavSettings = useApp((s) => s.setFavSettings);
+  const toSettings = usePageStep(HERE, FAV_SETTINGS);
   const privateHalf = useApp((s) => s.favoritesPrivateHalf);
   const { mode: favMode } = useFavoritesMode();
   // Signed in AND the relay read came back untrustworthy. Same expression
@@ -452,19 +457,18 @@ export function FavoritesPage() {
             <span className="text-[11px] uppercase tracking-widest text-muted">{total} saved</span>
           )}
           {/* The settings that lived on this page (who can see the list,
-              BACKUP, CHECK PRIVATE FAVORITES, RESTORE, OPML) are in the "Your
-              favorites" window since PR 4, opened from the account menu and
-              from here (components/favorites-settings.tsx). Signed out, only
+              BACKUP, CHECK PRIVATE FAVORITES, RESTORE, OPML) are on Settings ›
+              Favorites (components/favorites-settings.tsx). Signed out, only
               OPML is there. */}
           {mounted && (
-            <button
-              type="button"
+            <Link
+              href={FAV_SETTINGS}
               data-fav-settings-open=""
-              onClick={() => setFavSettings(true)}
+              onClick={(e) => toSettings(e, FAV_SETTINGS)}
               className="btn-mini min-h-6"
             >
               {identity ? '⇅ backup · restore · OPML' : '⇅ OPML'}
-            </button>
+            </Link>
           )}
         </div>
       </div>
@@ -514,7 +518,7 @@ export function FavoritesPage() {
           shows (see <PrivateFavoritesTool> in components/favorites-settings.tsx:
           its control was deleted as clutter once and restored the same night,
           because with it gone nobody could SEE that state). The tool is in the
-          window now, which is closed by default, so the state itself stays on
+          settings now, so the state itself stays on
           this page: one line, and the button to the tool.
 
           NOT in Private mode: there the encrypted half IS the list (the
@@ -524,9 +528,9 @@ export function FavoritesPage() {
       {mounted && identity && privateHalf === 'present' && favMode !== 'private' && (
         <p data-fav-private-half="" className="text-[11px] text-muted">
           Your list on Nostr also has an encrypted half.{' '}
-          <button type="button" onClick={() => setFavSettings(true)} className="btn-inline min-h-6 underline underline-offset-2 hover:text-bone">
+          <Link href={FAV_SETTINGS} onClick={(e) => toSettings(e, FAV_SETTINGS)} className="btn-inline min-h-6 underline underline-offset-2 hover:text-bone">
             Check private favorites
-          </button>
+          </Link>
         </p>
       )}
 

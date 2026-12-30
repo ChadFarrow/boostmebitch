@@ -7,7 +7,7 @@
 // address from both sites, as the community playlists' feeds are (`COMMUNITY_FEED_ORIGIN`,
 // lib/curated-playlists.ts). The Buddy clip page then offers "Open in Boost Me Bitch"
 // ("Clip link 1"), for a listener whose wallet and sign-in are on the other site. The
-// one exception is a clip EVENT on Nostr, while clips are on alpha only (`CLIP_EVENT_ORIGIN`).
+// one exception is what a clip sends to NOSTR, while clips are on alpha only (`CLIP_EVENT_ORIGIN`).
 //
 // Both origins come from `BRANDS` (lib/brand.ts), never a literal: the table is the one
 // place a brand's origin is written, and its `www` form is the one that does not redirect.
@@ -32,14 +32,14 @@ export function clipPublicUrl(id: string): string {
 }
 
 /**
- * Where a clip EVENT on Nostr links (kind 35333, its `r` tag): the alpha site, the only one
- * where clips are on (Chad, 2026-12-20). A constant, never `location.origin`: the same clip
+ * Where a clip's two EVENTS on Nostr link (kind 35333 and the note, kind 1): the alpha site,
+ * the only one where clips are on (Chad, 2026-12-20). A constant, never `location.origin`: the same clip
  * must make the same event on every device.
  *
  * WHEN CLIPS GO LIVE: change this to `CLIP_LINK_ORIGIN` and make alpha's `/clip/<id>` redirect
  * to that address, in the same change. Only the maker can sign their event again, so an old
- * one keeps the alpha link until they press SEND AGAIN on My clips (`clipEventIsCurrent`
- * reads a moved link as changed); the redirect covers those that nobody presses.
+ * saved clip keeps the alpha link until they press SEND AGAIN on My clips (`clipEventIsCurrent`
+ * reads a moved link as changed), and A NOTE KEEPS IT FOR GOOD. So the redirect must stay.
  */
 export const CLIP_EVENT_ORIGIN = 'https://alpha.boostmebitch.com';
 

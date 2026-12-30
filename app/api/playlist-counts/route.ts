@@ -14,9 +14,9 @@ import { readPlaylistChannel } from '@/lib/community/channel';
  * `makers` names, for a feed read from RSS, the keys its `<podcast:txt
  * purpose="npub">` claims as its maker (`parseFeedMakers`); a feed that names
  * none has no key. `/playlists` lists a curated feed that names the signed-in
- * key under "Your music playlists" (Chad, 2026-12-14). It rides on this read
+ * key under "My music playlists" (Chad, 2026-12-14). It rides on this read
  * because the route already reads every row's channel, so it costs no request.
- * Never for a playlist this site hosts: "Your music playlists" reads those from
+ * Never for a playlist this site hosts: "My music playlists" reads those from
  * the store by owner.
  *
  * `/playlists` prints "N tracks" under each row. It used to ask `/api/playlist`

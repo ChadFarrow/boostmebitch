@@ -56,7 +56,7 @@
  */
 import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
-  redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, boostNoteTrack,
+  redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, isProvenSong, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
   trackSharePct, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
 } from '../lib/util.ts';
@@ -601,6 +601,37 @@ check('a window that DOES declare music is auto',
 check('an album leg stays auto under a chapter block',
   streamAction(ALBUM, { blockType: 'chapter' }), 'auto');
 
+// ── isProvenSong — which of the two streaming amounts counts ────────────────
+// With both on, a song pays the fixed amount per track and all else pays per minute, so a
+// wrong yes here charges 100 sats for a promo, and a wrong no charges minutes for a song.
+// The windows are real ones: Lightning Thrashes 111 (medium on the remote feed only, as on
+// every marker measured) and Bowl After Bowl's 7,220 s of the Podcasting 2.0 show.
+console.log('\nisProvenSong — only what the code can prove is music');
+{
+  const window = (o) => ({ split: { remoteItem: { feedGuid: 'f', itemGuid: 'i', ...o.item }, feedMedium: o.feedMedium, ...('parent' in o ? { parentFeedGuid: o.parent } : {}) }, blockType: o.blockType });
+  for (const [why, args, want] of [
+    ['talk is no song', [TALK, false], false],
+    ['a show with no medium is no song', [{}, false], false],
+    ['an album\'s item is one', [ALBUM, false], true],
+    ['a playlist\'s item is one', [PLAYLIST, false], true],
+    ['a list of podcast episodes is not music', [{ medium: 'podcastL' }, false], false],
+    ['a LIVE show on a music feed is not one song', [ALBUM, true], false],
+    ['a window whose feed says music', [TALK, false, window({ feedMedium: 'music' })], true],
+    ['…whatever the case', [TALK, false, window({ feedMedium: 'Music' })], true],
+    ['a window whose feed says podcast (a cross-promotion)', [TALK, false, window({ feedMedium: 'podcast' })], false],
+    ['a window that nobody says anything about', [TALK, false, window({})], false],
+    ['a window that the host calls music', [TALK, false, window({ item: { medium: 'music' } })], true],
+    ['a feed that names the PUBLISHER and not the album proves nothing', [TALK, false, window({ feedMedium: 'music', parent: 'album' })], false],
+    ['…nor when the album is known to have no guid', [TALK, false, window({ feedMedium: 'music', parent: null })], false],
+    ['a Split Kit song', [TALK, true, window({ blockType: 'music' })], true],
+    ['…whatever the case', [TALK, true, window({ blockType: 'MUSIC' })], true],
+    ['a promo is the host\'s', [TALK, true, window({ blockType: 'chapter' })], false],
+    ['…also on a music feed', [ALBUM, true, window({ blockType: 'chapter' })], false],
+    ['…also when it names a music feed', [TALK, true, window({ blockType: 'chapter', feedMedium: 'music', item: { medium: 'music' } })], false],
+    ['the show\'s default block is not a song', [TALK, true, window({ blockType: 'podcast' })], false],
+    ['a live block of no kind proves nothing', [TALK, true, window({})], false],
+  ]) check(why, isProvenSong(...args), want);
+}
 
 // ── boostedFeedGuid ─────────────────────────────────────────────────────────
 // The feed a boost names for the track it pays (`remote_feed_guid`, and the
