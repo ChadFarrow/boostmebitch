@@ -123,7 +123,7 @@ await type('densi');
 const music = await sec('music');
 t.ok('a song inside an album: the album is open and shows it', /Tinderbox/.test(music) && /Density/.test(music), music);
 t.ok('...and not its other songs', !/Analysis|Creatives/.test(music), music);
-t.ok('...and says 1 of 4', /1 of 4 downloaded/.test(music), music);
+t.ok('...and says 1 of 4', /1 of 4 found/.test(music), music);
 t.ok('...the heading says 1 of 8', /1 of 8 downloads/.test(music), music);
 t.equal('Podcasts has none, so it is not drawn', await sec('podcasts'), null);
 await press('Tinderbox', 'document');
@@ -201,7 +201,7 @@ t.equal('every match is drawn, not one row of tiles', await js(`[...document.que
 await type('density');
 t.equal('no DELETE left over for a song that is gone', await sec('music-downloaded'), null);
 await type('analys');
-t.ok('DOWNLOADED shows the song in its album, with DELETE for it alone', /1 of 3 downloaded/.test(await sec('music-downloaded')) && await has('Delete the 1 found of 3 downloads of Tinderbox'), await sec('music-downloaded'));
+t.ok('DOWNLOADED shows the song in its album, with DELETE for it alone', /1 of 3 found/.test(await sec('music-downloaded')) && await has('Delete the 1 found of 3 downloads of Tinderbox'), await sec('music-downloaded'));
 await type('copenhagen');
 t.ok('one search, two sections', /1 of 30/i.test(await sec('music|feeds')) && /Copenhagen Time/.test(await sec('music-downloaded')));
 await shot('library-found-phone', { width: 375, height: 667, mobile: true });
@@ -246,6 +246,7 @@ t.equal('its text is 16px, so iOS does not zoom', m.font, '16px');
 // An iPhone SE's keyboard with its bar leaves about 360 of the 667px.
 t.ok('the first result is above the keyboard', m.box.top >= 60 && m.first.top + 40 < 360, JSON.stringify(m));
 await type('analys');
+t.ok('"1 of 4 found" ends before SHOW', await js(`(() => { const c = document.querySelector('[data-group-count]'); const show = [...c.closest('li').querySelectorAll('button')].find((b) => b.textContent === 'SHOW'); return c.textContent === '1 of 4 found' && c.getBoundingClientRect().right <= show.getBoundingClientRect().left; })()`));
 await shot('downloads-found-phone', { width: 375, height: 667, mobile: true });
 await js(`(localStorage.setItem('bmb:theme', 'light'), true)`);
 await go('/downloads');

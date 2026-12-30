@@ -724,7 +724,8 @@ function ShowGroup({
   const size = fmtBytes(records.reduce((n, r) => n + (r.sizeBytes || 0), 0));
   const some = records.length < all.length;
   const ofAll = some ? `${records.length} of ${all.length}` : `${records.length}`;
-  const count = `${ofAll} downloaded`;
+  // "found", not "downloaded": five letters more ran under SHOW at 375px.
+  const count = `${ofAll} ${some ? 'found' : 'downloaded'}`;
   const holdsCurrent = all.some((r) => r.key === currentKey);
   // The stored cover of any member: an album's tracks share their art, and a
   // group must paint offline exactly as its rows do.
@@ -760,7 +761,7 @@ function ShowGroup({
                 truncate here ate "17 MB" at 390px, and the size is the number
                 someone reads before pressing DELETE on a whole album. */}
             <span className="flex flex-wrap gap-x-2 font-mono text-[11px] sm:text-xs text-muted">
-              <span className="whitespace-nowrap">{count}</span>
+              <span data-group-count className={some ? '' : 'whitespace-nowrap'}>{count}</span>
               {size && <span className="whitespace-nowrap">{size}</span>}
             </span>
             {artist && <FoundArtist name={artist} />}
