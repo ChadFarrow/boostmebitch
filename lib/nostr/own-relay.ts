@@ -94,10 +94,11 @@ export async function withOwnRelay(
     if (!events.length && !anyConnected(pool, relays)) {
       await ask;
     } else {
-      const left = Date.now() < slowUntil ? 0 : until - Date.now();
+      const paused = Date.now() < slowUntil;
+      const left = paused ? 0 : until - Date.now();
       if (left > 0) await Promise.race([ask, new Promise((r) => setTimeout(r, left))]);
       // A read in the pause did not wait. That says nothing about the relay, so it is no new pause.
-      if (!answered() && Date.now() >= until) slowUntil = Date.now() + SLOW_PAUSE_MS;
+      if (!answered() && (!paused || Date.now() >= until)) slowUntil = Date.now() + SLOW_PAUSE_MS;
     }
   }
   return [...events, ...(held ?? [])];
