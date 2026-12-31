@@ -293,6 +293,7 @@
     "e2e:weblnrail": "node scripts/e2e-webln-rail.mjs",
     "e2e:weblnprompt": "node scripts/e2e-webln-balance-prompt.mjs",
     "e2e:zapsigner": "node scripts/e2e-zap-signer.mjs",
+    "e2e:signerwait": "node scripts/e2e-signer-wait.mjs",
     "e2e:explorerzaps": "node scripts/e2e-explorer-zaps.mjs",
     "e2e:feedbuttons": "node scripts/e2e-feed-note-buttons.mjs",
     "e2e:albumpanel": "node scripts/e2e-album-panel-owner.mjs",
