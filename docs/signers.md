@@ -2049,7 +2049,7 @@ Be precise about what that buys: `extractable: false` is enforced by **WebCrypto
 **It also sits above `doLoadProfile`'s `await Promise.all([profilePromise, relayListPromise])`, not below.** The derive touches no network: it needs the IndexedDB key plus `npub`/`pubkey`, which are identical on the bare `id` and the `enriched` identity (enriching only adds `profile` and `writeRelays`), so below the `Promise.all` the fast path was gated on a 4 s round trip it had no dependency on. Three knock-ons:
 
 - `!hasSpark()` is captured **once** into `shouldRestoreSpark` — after a successful derive `hasSpark()` flips true, so re-evaluating below would skip the backup check that exists to notice a user's own pasted seed.
-- The promise re-checks `storage.npub.get()` before initializing: a failed signer restore runs `sparkDisconnect()`, and a wallet landing after it would outlive its session.
+- The promise re-checks `storage.npub.get()` before initializing: a failed signer restore runs `sparkDisconnect()`, and a wallet landing after it would outlive its session. `sparkInitFromMnemonic` asks the same itself since 2026-12-31 ([`wallets.md`](wallets.md), "The Spark wallet closes at once").
 - Because the derive sits above the `bmb:npub` guard, **Spark can come up for a session whose profile/settings hydration bailed** — that combination is a debugging signal, not a coincidence.
 
 The backup stays authoritative: the relay read continues and **re-inits only when the stored mnemonic differs from the derived one** (the pasted-own-seed case). Mirrors Wisp, where the derived wallet is the *default*, reachable from the nsec alone with no relay backup.
