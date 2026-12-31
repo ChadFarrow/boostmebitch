@@ -99,6 +99,8 @@ function faults(src) {
   const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?keeps it only in memory, for a day at most, to stop\s+floods, and never writes it to a disk or a log\.[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
   says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'None of it is sent to us\. '\}[\s\S]{0,200}\{OWN_RELAY && \(\s+<p>\s+When you are signed in, the app&apos;s own Nostr relay also keeps/]);
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);
+  // In an outage a name comes from the read index, so its key goes to our server. A mute can be private.
+  if (!/fetchProfilesFor\(unresolved, undefined, \{ index: false \}\)/.test(src['components/nostr-auth/muted-accounts.tsx'])) out.push('the names of muted people are asked of the read index');
   // A caller that names its relays gets those and no other, so each publish passes that on.
   const notes = src['lib/nostr/boost-notes.ts'];
   if (!/ownSend\(exact, receipt\)/.test(notes)) out.push("a person's note does not wait for its receipt");
@@ -136,6 +138,7 @@ for (const [what, src] of [
   ['/llms.txt says it on every site', edit('app/llms.txt/route.ts', '${OWN_RELAY ? `', '${true ? `')],
   ['a one-time key sends there', edit('lib/nostr/boost-notes.ts', "state.signer === 'site' ? ownSend(!!opts.relays) : null", 'ownSend(!!opts.relays)')],
   ['the note does not wait for its receipt', edit('lib/nostr/boost-notes.ts', 'ownSend(exact, receipt)', 'ownSend(exact)')],
+  ['the names of muted people come from the read index', edit('components/nostr-auth/muted-accounts.tsx', ', undefined, { index: false }', '')],
 ]) ok(`...and it finds this fault: ${what}`, faults(src).length > 0);
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');

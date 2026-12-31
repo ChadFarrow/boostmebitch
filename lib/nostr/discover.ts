@@ -1176,13 +1176,17 @@ const EMPTY_PROFILES: Map<string, ProfileMetadata> = new Map();
  *
  * Cached hits and cached misses are served without any network at all, so it
  * is safe to hand it the whole list every time.
+ *
+ * `index: false` for keys that our server must not see, such as a mute list: in
+ * an outage the names of the others come from the read index, which is ours.
  */
 export function fetchProfilesFor(
   pubkeys: string[],
   relays?: string[],
+  { index = true }: { index?: boolean } = {},
 ): Promise<Map<string, ProfileMetadata>> {
   const useRelays = relays ?? DEFAULT_RELAYS;
-  return withPool(useRelays, (pool) => fetchProfiles(pool, useRelays, pubkeys));
+  return withPool(useRelays, (pool) => fetchProfiles(pool, useRelays, pubkeys, undefined, index));
 }
 
 async function fetchProfiles(
@@ -1195,6 +1199,7 @@ async function fetchProfiles(
    *  whose profile is not on the default set. Never fired when there is
    *  nothing to add. */
   onPartial?: (profiles: Map<string, ProfileMetadata>) => void,
+  index = true,
 ): Promise<Map<string, ProfileMetadata>> {
   const out = new Map<string, ProfileMetadata>();
   if (!authors.length) return out;
@@ -1238,7 +1243,7 @@ async function fetchProfiles(
   //     knows the people who boosted. A dynamic import, because that file takes
   //     `assembleFromBundle` from this one.
   const silent = !firstRes.gotAnyEvent && firstRes.timedOut;
-  if (OWN_RELAY && missing.length && (silent || !anyConnected(pool, relays))) {
+  if (OWN_RELAY && index && missing.length && (silent || !anyConnected(pool, relays))) {
     const { indexProfiles } = await import('./index-client');
     for (const [pubkey, profile] of await indexProfiles(missing)) out.set(pubkey, profile);
     if (onPartial && out.size) onPartial(out);

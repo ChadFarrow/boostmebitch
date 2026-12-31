@@ -80,7 +80,7 @@ const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const { besideOwn } = await import('../lib/nostr/relays.ts');
 const pl = await import('../lib/nostr/playlists.ts');
 const cl = await import('../lib/nostr/clips.ts');
-const { buildClipTombstone } = await import('../lib/nostr/clip-event.ts');
+const { buildClipTombstone, clipAddress } = await import('../lib/nostr/clip-event.ts');
 const records = await import('../lib/nostr/quiet-record-run.ts');
 
 const t = checker();
@@ -362,6 +362,8 @@ const CASES = {
     t.ok('...also not by the read before the press', !cl.noneInRead(await cl.readClipEvents(me.id), w.clip));
     await network({});
     t.ok('...and it does answer: a clip that is nowhere is on no relay', cl.noneInRead(await cl.readClipEvents(me.id), crypto.randomUUID()));
+    const never = crypto.randomUUID();
+    t.equal('...and a removal of it is not remembered as one that failed', [(await cl.removeClipEvent(never, me.id)).state, storage.askedGone.has(clipAddress(me.id.pubkey, never))], ['absent', false]);
 
     await w.fresh();
     await network({ others: 'gone' });
@@ -404,12 +406,17 @@ const CASES = {
     await network({ own: 'silent' });
     t.equal('the edit form cannot say that it is not on Nostr', await pl.playlistOnNostr(me.id.pubkey, w.d), 'unknown');
     t.equal('...nor can its DELETE', await press('skip'), 'unknown');
+    const opened = async () => (await pl.loadNostrPlaylistPage({ feedUrl: w.naddr })).error;
+    const saved = () => pl.saveNostrPlaylist(w.naddr, draft('Edited'), { createdAt: w.note.created_at ?? nowSec(), id: w.note.id }, me.id).then(() => 'saved', (e) => e.name);
+    t.equal('...nor the playlist when somebody opens it, and a SAVE does not say that it is gone', [await opened(), await saved()], ['The relays did not answer. Try again.', 'PlaylistUnreadableError']);
     t.equal('REMOVE IT FROM NOSTR: the others take the removal', [await press('delete'), FOUR.every((r) => got(r, 5).length > 0)], ['sent', true]);
     await network({});
     await sendRemovals(me.id.pubkey);
     t.ok('...and this relay gets it when it is back', await until(() => !w.serves(OWN)));
     await w.fresh();
-    t.equal('all answer, and it is nowhere: nothing is signed', [await press('delete'), FIVE.flatMap((r) => net.get(r).got).length], ['none', 0]);
+    t.equal('all answer, and it is nowhere: both say so', [await opened(), await saved()], ['This playlist was not found on the relays', 'PlaylistGoneError']);
+    t.equal('...and nothing is signed', [await press('delete'), FIVE.flatMap((r) => net.get(r).got).length], ['none', 0]);
+    t.ok('...nor remembered as a removal that failed', !storage.askedGone.has(`32333:${me.id.pubkey}:${w.d}`));
   },
   /** Two outages in one tab: what was saved in the second one goes to the others too. */
   async twice(w) {
@@ -666,6 +673,8 @@ if (!ONLY.length || ONLY.includes('rest')) {
     t.equal('...but the read that a payment is made on does not take it', (await fetchProfileDetailed(b.id.pubkey)).profile, null);
     const all = await fetchProfilesFor([b.id.pubkey, c.id.pubkey]);
     t.equal('...also those of a feed, and never one that its key did not sign', [all.get(b.id.pubkey)?.name, all.has(c.id.pubkey)], ['bob', false]);
+    indexAsked.length = 0;
+    t.equal('...but for a muted person the index is not asked, because it is our server', [(await fetchProfilesFor([b.id.pubkey], undefined, { index: false })).size, indexAsked], [0, []]);
     // `resolveStreamV4V` takes a cached profile with no read, so the cache must not have the index's.
     t.equal('...and a boost of their live stream does not take the address of the index', await resolveStreamV4V({ payees: [a, b].map((p) => ({ pubkey: p.id.pubkey, weight: 50 })) }), { value: null, trustworthy: false });
     const quietOne = person();

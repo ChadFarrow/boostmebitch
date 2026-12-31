@@ -404,7 +404,11 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
   const relays = read.ownOnly?.has(id) ? [] : all;
   const own = read.own.get(id);
   const notes = (read.notes.get(id) ?? []).map((e) => e.id);
-  if (!own?.event && !notes.length) return { state: noneInRead(read, id) ? 'absent' : 'unknown' };
+  if (!own?.event && !notes.length) {
+    if (!noneInRead(read, id)) return { state: 'unknown' };
+    storage.askedGone.set(address, false); // it stands nowhere, so there is nothing to hold back
+    return { state: 'absent' };
+  }
   let at = nowSec();
   let tomb: ClipSent | null = null;
   let tombRefused: string[] = [];

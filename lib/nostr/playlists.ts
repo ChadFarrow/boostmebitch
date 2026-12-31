@@ -192,7 +192,7 @@ function readCached(p: NostrPlaylistPointer, opts: { fresh?: boolean }): Promise
   if (!opts.fresh && held && Date.now() - held.at < READ_TTL_MS) return held.p;
   const run = readPlaylist(p);
   reads.set(p.address, { at: Date.now(), p: run });
-  void run.then((r) => { if (r.state === 'unreadable' && reads.get(p.address)?.p === run) reads.delete(p.address); });
+  void run.then((r) => { if (cannotTell(r) && reads.get(p.address)?.p === run) reads.delete(p.address); });
   return run;
 }
 
@@ -357,7 +357,7 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
   const template = buildPlaylistTemplate(nostrDraftFrom(p.d, draft), nextCreatedAt(nowSec(), base.createdAt), clientTag());
   if (overBudget(template)) throw new PlaylistTooLargeError();
   const r = await fetchNostrPlaylist(naddr, { fresh: true });
-  if (r.state === 'unreadable') throw new PlaylistUnreadableError();
+  if (cannotTell(r)) throw new PlaylistUnreadableError();
   if (r.state !== 'found') throw new PlaylistGoneError();
   if (r.playlist.feed) throw new PlaylistIsCopyError(r.playlist.feed);
   if (r.event.id !== base.id) throw new PlaylistChangedError(r.playlist, base);
@@ -368,7 +368,7 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
 }
 
 /** Nobody can say "it is not there": a relay did not answer, the app's own one included. */
-const cannotTell = (r: NostrPlaylistRead): boolean => r.state === 'unreadable' || (r.state === 'missing' && !!r.ownSilent);
+export const cannotTell = (r: NostrPlaylistRead): boolean => r.state === 'unreadable' || (r.state === 'missing' && !!r.ownSilent);
 
 /** What the playlist form knows about a playlist's own entry on Nostr. */
 export type NostrEntry = 'on-nostr' | 'not-on-nostr' | 'unknown';
@@ -421,7 +421,10 @@ export async function deleteNostrAddress(d: string, identity: NostrIdentity, sig
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes, unless told not to.
   const unread = cannotTell(r);
-  if (opts.onlyIfPresent && !unread && (r.state === 'missing' || r.state === 'deleted')) return 'none';
+  if (opts.onlyIfPresent && !unread && (r.state === 'missing' || r.state === 'deleted')) {
+    storage.askedGone.set(address, false); // it stands nowhere, so there is nothing to hold back
+    return 'none';
+  }
   if (opts.unread === 'skip' && unread) return 'unknown';
   const also = r.state === 'found' ? r.answered : [];
   const tomb = await send(buildTombstoneTemplate(d, nextCreatedAt(nowSec(), writeBase(r)), clientTag()), identity, also, signal, undefined, assertRemoved);
@@ -576,8 +579,8 @@ export async function loadNostrPlaylistPage(source: { feedUrl: string; offset?: 
   if (!NOSTR_PLAYLISTS_ON) return { error: 'Nostr playlists are off on this site' };
   const r = await fetchNostrPlaylist(source.feedUrl);
   if (r.state === 'deleted') return { error: 'This playlist was deleted' };
-  if (r.state === 'missing') return { error: 'This playlist was not found on the relays' };
-  if (r.state === 'unreadable') return { error: 'The relays did not answer. Try again.' };
+  if (cannotTell(r)) return { error: 'The relays did not answer. Try again.' };
+  if (r.state !== 'found') return { error: 'This playlist was not found on the relays' };
   // A hide on this site (spec, "Moderation without the database"). A hide list
   // that cannot be read shows the playlist: the link was shared on purpose, and
   // withholding it on a flaky relay reads as "gone" (plan, Task 4 ruling).
