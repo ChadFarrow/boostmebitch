@@ -36,7 +36,7 @@ const PROBLEMS: Record<MakeProblem, string> = {
   cancelled: 'Stopped.',
 };
 
-/** The title and the show are asked before the press, so a secret that the maker finds is in the words. */
+/** The names are asked before the press, so a secret that the maker finds is in the words. */
 const SECRET_WORDS = 'The words of the transcript hold a secret key or a wallet connection, so no video was made. Turn off “Show the words” to make it without them.';
 
 /** Words were asked for, and the video has none. */
@@ -158,7 +158,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
 
   const whole = clip.endSec - clip.startSec;
   const seconds = Math.min(whole, MAKE_MAX_SEC);
-  const { title, show } = clipFileWords(clip);
+  const names = clipFileWords(clip);
   const busy = step !== null;
   const [taken, setTaken] = useState(false);
   /** A post that is at the signer has its video on the server already. */
@@ -184,7 +184,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
   useEffect(() => { aboutNow.current = about; }, [about]);
   const box = useStepFocus(busy ? 'busy' : made ? 'made' : 'ready');
   /** Both are drawn into the picture, where no later check can read them. */
-  const secret = textHoldsSecret(`${title} ${show}`);
+  const secret = textHoldsSecret(Object.values(names).join(' '));
 
   const make = async () => {
     const control = new AbortController();
@@ -200,7 +200,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
     try {
       const out = await makeClipFile(clip, url, look, onProgress, signal, { again: made?.look === look, spoken: words, about: video ? dataUse.picture : null });
       if (signal.aborted) return;
-      setMade({ clip: out, file: new File([out.blob], fileName(title), { type: 'video/mp4' }), src: URL.createObjectURL(out.blob), look });
+      setMade({ clip: out, file: new File([out.blob], fileName(names.title || names.episode || names.show), { type: 'video/mp4' }), src: URL.createObjectURL(out.blob), look });
     } catch (e) {
       const problem = (e as { problem?: MakeProblem }).problem;
       if (problem !== 'cancelled') console.warn('[clip-video] not made', e);

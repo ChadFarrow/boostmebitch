@@ -278,12 +278,55 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   const peaks = Array.from({ length: 120 }, (_, i) => (i % 7) / 6);
   const draw = (id, title, w, h, t, more = {}) => {
     const { ctx, calls } = canvas();
-    drawLook(ctx, { getContext: () => ctx }, LOOKS.find((l) => l.id === id), { picture: { image: 'picture', w, h }, words: { title, show: `Bowl After Bowl · ${title}`, site: 'boostmebuddy.com', displayFont: 'x' }, t, length: 10, peaks, colors: PLAIN, ...more });
+    drawLook(ctx, { getContext: () => ctx }, LOOKS.find((l) => l.id === id), { picture: { image: 'picture', w, h }, words: { title, show: 'Bowl After Bowl', episode: title, site: 'boostmebuddy.com', displayFont: 'x' }, t, length: 10, peaks, colors: PLAIN, ...more });
     return calls;
   };
   const over = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
-  const ends = Array.from({ length: 70 }, (_, n) => draw('square', 'Hi', 1920, 1080, 1, { words: { title: 'Hi', show: `${'S'.repeat(n + 8)} · ${'E'.repeat(60)}`, site: 'boostmebuddy.com', displayFont: 'x' } })).flat().filter((c) => c.do === 'text' && c.s.endsWith('…')).map((c) => c.s);
-  check('a show and an episode that do not fit: never " ·…" at the end', ends.length > 5 && !ends.some((x) => /[\s·]…$/.test(x)), String(ends.filter((x) => /[\s·]…$/.test(x))));
+  // The show and the whole title of the episode are the heading, and the clip's name is smaller, under them, with a mark
+  // (Chad, 2026-12-31: "The clip name here makes it look like it's the show/epiosde title", "Also the full show title should
+  // be shown"). Real names of that day, the longest of each show.
+  const REAL = [
+    ['Bowl After Bowl', 'Episode 468 ★ Want to Buy the Bite', 'Episode 364 ★ Bowls With Buds ★ Jon Breaks Bad News & SirSeatSitter'],
+    ['Homegrown Hits', 'Homegrown Hits - Episode 112 HITSGIVING 2025'],
+    ['Lightning Thrashes', 'Lightning Thrashes 24hr Pre-recorded Livestream'],
+    ['Behind the SchƎmƎs', 'S02E25: We Will Announce An Official Carcass Picking If It’s Going To Happen', "S02E22: This Is A Kid’s Show If You're A Bad Parent (Or A Great Parent)"],
+    ['LINUX Unplugged', '646: The Great Holiday Homelab Special 🎄'],
+    ['The Joe Rogan Experience', 'JRE MMA Show #192 - John Danaher & Gordon Ryan'],
+    ['Huberman Lab', 'Dr. Andy Galpin_ Optimize Your Training Program for Fitness & Longevity _ Huberman Lab Guest Series', 'Optimize & Control Your Brain Chemistry to Improve Health & Performance _ Huberman Lab Podcast #80', 'Dr. Andy Galpin_ How to Assess & Improve All Aspects of Your Fitness _ Huberman Lab Guest Series'],
+    ['What Bitcoin Did', 'The Coldcard Disaster: Everything You Need to Know | Lloyd Fournier & Nick Farrow', 'The AI Bubble Is About to Force the Biggest Money Print Yet | Lawrence Lepard'],
+    ['The History of Punk Rock Podcast: Bands, Scenes, Hardcore, DIY Culture, Record Labels, Clubs, and Punk Music History', 'Minor Threat’s Breakup at the Peak – How a Tiny Band’s End Defined Washington, D.C. Hardcore', "Fresh Fruit for Rotting Vegetables: Dead Kennedys' Satirical Assault on Reagan‑Era America"],
+    ['Citadel Dispatch', 'CD202: EUGENE JARECKI - ASSANGE AND WIKILEAKS - THE SIX BILLION DOLLAR MAN FILM', 'CD204: ANJAN SUNDARAM - INDEPENDENT JOURNALISM - STRINGER FOUNDATION UPDATE'],
+    ['No AIgenda: an AI tribute to the No Agenda Show', 'Fake Company Doing Fake Company'],
+    ['Sovereign Feeds Tutorials', 'Mike Neumann Builds a Feed from Scratch using Sovereign Feeds'],
+    ['Worship 2.0 Podcast - Spirit-Filled...Spirit Led...Spirit-anointed', "What Did You Say Was the Baby's Name?"],
+  ].flatMap(([show, ...episodes]) => episodes.map((episode) => ({ show, episode })));
+  const NAMED = ['square', 'vertical', 'sound', 'sound-tall'];
+  /** The lines of the names, top to bottom, and the mark. */
+  const namesOn = (id, words, cover = { image: 'cover', w: 640, h: 640 }, [w, h] = [1920, 1080]) => {
+    const calls = draw(id, '', w, h, 1, { cover, words: { title: '', show: '', episode: '', site: 'boostmebuddy.com', displayFont: 'x', ...words } });
+    const texts = calls.filter((c) => c.do === 'text' && c.s !== 'boostmebuddy.com');
+    return { mark: texts.filter((c) => c.s === 'CLIP'), lines: texts.filter((c) => c.s !== 'CLIP') };
+  };
+  const faults = [];
+  for (const id of NAMED) for (const cover of [null, { image: 'cover', w: 640, h: 640 }]) for (const shape of [[1920, 1080], [608, 1080]]) for (const real of REAL) for (const title of ['', 'What the woot!!', long]) {
+    const { mark, lines } = namesOn(id, { ...real, title }, cover, shape);
+    const where = `${id} ${shape} ${cover ? 'cover' : 'no cover'} "${real.episode.slice(0, 20)}" "${title.slice(0, 9)}"`;
+    const said = lines.map((c) => c.s).join(' ');
+    if (!said.startsWith(`${real.show} ${real.episode}`)) faults.push(`${where}: the heading is not whole: ${said}`);
+    if (mark.length !== (title ? 1 : 0)) faults.push(`${where}: ${mark.length} marks`);
+    if (title.length < 20 && said !== `${real.show} ${real.episode} ${title}`.trim()) faults.push(`${where}: a short name of a clip is cut: ${said}`);
+    if (title && lines.at(-1).h > Math.min(...lines.map((c) => c.h))) faults.push(`${where}: the clip's name is larger than the heading`);
+    for (const [i, c] of lines.slice(1).entries()) if (c.y < lines[i].y + lines[i].h) faults.push(`${where}: "${c.s}" on "${lines[i].s}"`);
+  }
+  check(`the names of ${REAL.length} real episodes: show and episode whole, the clip's name under them, not larger, and marked (${faults.length})`, REAL.length >= 20 && !faults.length);
+  for (const b of faults.slice(0, 5)) console.error('      ' + b);
+  check('...no name of its own: no mark; no episode: no hole', NAMED.every((id) => {
+    const one = namesOn(id, { show: 'Bowl After Bowl' });
+    const two = namesOn(id, { show: 'Bowl After Bowl', title: 'Hi' });
+    return !one.mark.length && one.lines.length === 1 && two.mark.length === 1 && two.lines.length === 2 && two.lines[1].y - two.lines[0].y < 80;
+  }));
+  const words150 = `${long} ${long}`.slice(0, 150);
+  check("...150 characters of an episode are whole beside a clip's name of 100", NAMED.every((id) => [[1920, 1080], [608, 1080]].every((shape) => namesOn(id, { show: 'Bowl After Bowl', episode: words150, title: long }, undefined, shape).lines.map((c) => c.s).join(' ').startsWith(`Bowl After Bowl ${words150}`))));
   const PLAIN_TITLE = `rgb(${PLAIN.title.join(', ')})`;
   const LAST = { square: 1080, sound: 1080, vertical: 1520, 'sound-tall': 1520 };
   const bad = [];
@@ -314,7 +357,7 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   const wrong = [];
   for (const id of ['sound', 'sound-tall']) for (const [w, h] of [[640, 640], [640, 360], [360, 640], [80, 80]]) for (const title of titles) {
     const calls = draw(id, title, w, h, 5);
-    const bars = calls.filter((c) => c.do === 'round');
+    const bars = calls.filter((c) => c.do === 'round' && c.w === 13);
     const texts = calls.filter((c) => c.do === 'text');
     const top = Math.min(...bars.map((c) => c.y));
     const under = Math.max(...bars.map((c) => c.y + c.h));
@@ -332,7 +375,7 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
     if (contrast([245, 241, 232], [255, 255, 255].map((v) => v * (1 - dark) + 8 * dark)) < 4.5) wrong.push(`${where}: the title cannot be read on white`);
   }
   // 30 pictures a second: whole pixels, and the same step from each to the next (5.33 px made ragged bars).
-  const places = [150, 151, 152, 153].map((i) => draw('sound', 'Hi', 640, 640, i / 30).filter((c) => c.do === 'round'));
+  const places = [150, 151, 152, 153].map((i) => draw('sound', 'Hi', 640, 640, i / 30).filter((c) => c.do === 'round' && c.w === 13));
   const uneven = places.flat().filter((c) => [c.x, c.y, c.w, c.h].some((v) => !Number.isInteger(v)));
   check(`...each bar on whole pixels of the file (${uneven.length})`, !uneven.length, JSON.stringify(uneven[0]));
   check('...and 8 of them further in each picture', places.slice(1).every((now, i) => places[i].some((c) => c.x - now[5].x === 8 && c.h === now[5].h)));
