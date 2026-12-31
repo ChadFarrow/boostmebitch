@@ -61,6 +61,12 @@ const MAY = {
   'lib/nostr/bookmark-list.ts': 'kind 30078, `boostmebitch:bookmarks`',
   'lib/nostr/now-playing.ts': 'kind 30078, `boostmebitch:now-playing`',
   'lib/nostr/queue-list.ts': 'kind 32334, Up Next',
+  'lib/nostr/interactions.ts': 'kind 1, a comment, a reply or a quote about a podcast',
+  'lib/nostr/likes.ts': 'kinds 17 and 5, the like of an episode and its removal',
+  'lib/nostr/playlists.ts': 'kinds 32333 and 5, a playlist, and 30078, the list of the moderator',
+  'lib/nostr/clips.ts': 'kinds 35333, 1 and 5, a clip',
+  'lib/nostr/quiet-record-run.ts': 'kind 3369, the record of streamed sats',
+  'lib/nostr/profile.ts': 'the names in an outage come from the read index',
   'app/privacy/page.tsx': 'says it',
   'app/llms.txt/route.ts': 'says it',
 };
