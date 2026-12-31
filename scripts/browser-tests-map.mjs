@@ -122,6 +122,7 @@ export const TESTS = {
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,9', '2,8', '4', '6,7', '10'] },
   },
   askback: { profile: 'switches', needs: ['pi'] },
+  headerpicturewebkit: { needs: ['webkit'] },
   askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
