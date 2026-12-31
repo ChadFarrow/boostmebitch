@@ -25,6 +25,7 @@ import { BRAND, type Brand } from '@/lib/brand';
 import { activeNostr } from './signer';
 import { publishSignedEvent, unlessStopped } from './publish';
 import { DEFAULT_RELAYS } from './relays';
+import { ownSend } from './own-relay';
 import { zapRequestTags, type Nip73Refs, type SummarySpec } from './zap-request';
 
 /** The summary receipt, ready to be quoted by the boost note. */
@@ -64,6 +65,7 @@ export async function mintSummaryReceipt(args: {
   /**
    * Where the receipt is published, and what its request names, for `as: 'self'`.
    * A site-authored receipt goes to DEFAULT_RELAYS, like the note that quotes it.
+   * Both go to the app's own relay beside them; the request does not name it.
    */
   relays: string[];
   /** Who authors the request — the same answer as who signs the note. */
@@ -137,7 +139,7 @@ export async function mintSummaryReceipt(args: {
     // key is a test key (e2e:sitestamp).
     if (brand.id !== BRAND.id && event.pubkey !== site) return null;
 
-    const published = await publishSignedEvent(event, relays);
+    const published = await publishSignedEvent(event, relays, 'all', undefined, ownSend());
     // A receipt nobody holds is not worth quoting: the quote would point every
     // reader at an empty answer. Same rule as `assertPublished`, without the
     // throw, because nothing here may fail the boost.

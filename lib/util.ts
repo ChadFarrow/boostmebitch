@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks, EarlierRow,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks, PlaylistMark, EarlierRow,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -1882,13 +1882,212 @@ export function capDismissed(keys: readonly string[]): string[] {
  * every row carries: `buildEpisode` fills `podcastGuid` from Podcast Index's
  * record and PI leaves it out often enough that a guid match would silently
  * empty the list.
+ *
+ * A row that a playlist brought (`viaPlaylist`) stays while the PLAYLIST is a
+ * favorite: the show it names is often not one.
  */
 export function pruneNewRows(
   rows: readonly Episode[],
   liveFeedIds: readonly number[],
+  liveGuids: readonly string[] = [],
 ): Episode[] {
   const live = new Set(liveFeedIds);
-  return rows.filter((e) => live.has(e.feedId));
+  const guids = new Set(liveGuids);
+  return rows.filter((e) => rowIsFollowed(e, live, guids));
+}
+
+/** Whether a row's show, or the playlist that brought it, is still a favorite. */
+export function rowIsFollowed(
+  row: Pick<Episode, 'feedId' | 'viaPlaylist'>,
+  feedIds: { has(id: number): boolean },
+  guids: ReadonlySet<string>,
+): boolean {
+  return feedIds.has(row.feedId) || (!!row.viaPlaylist && guids.has(row.viaPlaylist));
+}
+
+/*
+ * FAVORITED PODCAST PLAYLISTS in NEW EPISODES (docs/feeds.md, "New episodes of
+ * a favorited podcast playlist"). Podcast Index has no episode for a feed that
+ * only refers to other feeds, so the pass reads the playlist itself. A
+ * reference has no date: "new" is "this device has not dealt with it", and the
+ * order of the list proves nothing (some are newest first, some oldest first).
+ */
+
+/** Playlists one pass may read, one after the other, against 30 a minute. */
+export const NEW_PLAYLISTS_PER_PASS = 12;
+/** References a playlist's FIRST check looks up, half from each end. */
+export const PLAYLIST_FIRST_ASK = 24;
+/** References a later check looks up: one `/api/episode-by-guid/batch`. */
+export const PLAYLIST_NEW_ASK = 100;
+/** Rows one playlist may add in one pass. A rebuilt list must not flood. */
+export const PLAYLIST_NEW_MAX = 20;
+/** References one device remembers per playlist: `MAX_PLAYLIST_REFS`. */
+export const PLAYLIST_SEEN_CAP = 5000;
+const WEEK_SECS = 7 * 86_400;
+
+type PlaylistRef = { feedGuid: string; itemGuid: string };
+/** What `/api/episode-by-guid/batch` answers. An ABSENT key: could not ask. */
+type PlaylistAnswers = Readonly<Record<string, Episode | null>>;
+const refAnswerKey = (r: PlaylistRef) => `${r.feedGuid}:${r.itemGuid}`;
+
+/** A reference in seven characters: a list of 1,000 is 8 KB on the device. */
+export function playlistRefKey(r: PlaylistRef): string {
+  return fnvHash(refAnswerKey(r)).toString(36);
+}
+
+/** Known to be a podcast playlist: by its medium, or because it was read as one. */
+export function isKnownPodcastPlaylist(medium: string | undefined, mark: PlaylistMark | undefined): boolean {
+  return medium?.trim().toLowerCase() === 'podcastl' || mark?.seen !== undefined;
+}
+
+/**
+ * The favorites to read as a playlist, the stalest first.
+ *
+ * Podcast Index holds most playlists as `podcast`, and a favorite keeps that
+ * word. So a favorite with that medium, or with none, counts too when its first
+ * check was ANSWERED and brought no episode at all (`seeded` with no mark).
+ */
+export function playlistsToCheck<F extends { podcastGuid: string; medium?: string; url?: string }>(
+  favorites: readonly F[],
+  record: Pick<NewEpisodeMarks, 'marks' | 'seeded' | 'playlists'>,
+  nowSec: number,
+  force = false,
+): { ask: F[]; waiting: F[] } {
+  const mark = (f: F) => record.playlists?.[f.podcastGuid];
+  const ask: F[] = [];
+  /** The ones whose feed did not answer and is not asked now. They were not
+   *  checked, and the page must say so. A press (`force`) asks them. */
+  const waiting: F[] = [];
+  for (const f of favorites) {
+    if (!/^https?:\/\//i.test(f.url ?? '')) continue;
+    const medium = f.medium?.trim().toLowerCase() ?? '';
+    const may = isKnownPodcastPlaylist(f.medium, mark(f))
+      || ((medium === '' || medium === 'podcast')
+        && f.podcastGuid in (record.seeded ?? {}) && !(f.podcastGuid in record.marks));
+    if (!may) continue;
+    if ((mark(f)?.next ?? 0) <= nowSec || (force && mark(f)?.fails)) ask.push(f);
+    else if (mark(f)?.fails) waiting.push(f);
+  }
+  ask.sort((a, b) => (mark(a)?.at ?? 0) - (mark(b)?.at ?? 0));
+  return { ask, waiting };
+}
+
+/**
+ * How many playlists a pass leaves for the next one: past its limit, and not
+ * asked in the last `freshSec`. Without that second half a library of 13 said
+ * "1 more show has not been checked yet" after every press, for ever. A favorite
+ * that only MAY be a playlist is not counted: Podcast Index answered for it.
+ */
+export function playlistsLeftOver(
+  ask: readonly { podcastGuid: string; medium?: string }[],
+  playlists: NewEpisodeMarks['playlists'],
+  nowSec: number,
+  freshSec: number,
+): number {
+  return ask.slice(NEW_PLAYLISTS_PER_PASS).filter((f) => {
+    const mark = playlists?.[f.podcastGuid];
+    return isKnownPodcastPlaylist(f.medium, mark) && (mark?.at ?? 0) <= nowSec - freshSec;
+  }).length;
+}
+
+/**
+ * The references to look up: on a first check the two ends of the list, where
+ * its newest episode stands in either order; after that the ones not in `seen`.
+ */
+export function playlistRefsToAsk<R extends PlaylistRef>(refs: readonly R[], mark: PlaylistMark | undefined): R[] {
+  const first = mark?.seen === undefined;
+  const seen = new Set(mark?.seen?.split('.'));
+  const fresh = first ? refs : refs.filter((r) => !seen.has(playlistRefKey(r)));
+  const max = first ? PLAYLIST_FIRST_ASK : PLAYLIST_NEW_ASK;
+  return fresh.length <= max ? [...fresh] : [...fresh.slice(0, max / 2), ...fresh.slice(-max / 2)];
+}
+
+/**
+ * The rows a playlist adds, newest first. A first check adds the latest episode
+ * if it is under 90 days old, the rule a show has (`selectLatestEpisodes`).
+ * After that an old episode counts too: what is new is its place on the list.
+ */
+export function selectPlaylistEpisodes(
+  asked: readonly PlaylistRef[],
+  answers: PlaylistAnswers,
+  playlistGuid: string,
+  first: boolean,
+  nowMs: number,
+): Episode[] {
+  const floor = first ? Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000) : 0;
+  return asked
+    .map((r) => answers[refAnswerKey(r)])
+    .filter((e): e is Episode => !!e && isPlayableRow(e) && !e.liveStatus && (e.datePublished ?? 0) > floor)
+    .sort((a, b) => (b.datePublished ?? 0) - (a.datePublished ?? 0))
+    .slice(0, first ? 1 : PLAYLIST_NEW_MAX)
+    .map((e) => ({ ...e, viaPlaylist: playlistGuid }));
+}
+
+/**
+ * The mark after a playlist was read. A reference is dealt with, unless:
+ *
+ * - nobody could be asked about it (its key is ABSENT);
+ * - Podcast Index does not hold it YET. A curator can be faster than the crawl,
+ *   so it is asked again for a week, then given up;
+ * - its row was offered and the full list had no room (`kept` says no).
+ *
+ * A first check settles the whole list. A key is never taken out because the
+ * list lost it: a list that comes back short once and then whole is not new.
+ */
+export function nextPlaylistMark(
+  mark: PlaylistMark | undefined,
+  refs: readonly PlaylistRef[],
+  asked: readonly PlaylistRef[],
+  answers: PlaylistAnswers,
+  offered: readonly Episode[],
+  kept: (e: Episode) => boolean,
+  nowSec: number,
+): PlaylistMark {
+  const all = refs.map(playlistRefKey);
+  const before = mark?.seen ? mark.seen.split('.') : [];
+  if (mark?.seen === undefined) return { at: nowSec, seen: all.slice(0, PLAYLIST_SEEN_CAP).join('.') };
+  const lost = new Set(offered.filter((e) => !kept(e)).map(epKey));
+  const open = new Set<string>();
+  const wait: Record<string, number> = {};
+  for (const r of asked) {
+    const k = playlistRefKey(r);
+    const answer = answers[refAnswerKey(r)];
+    if (answer === undefined) open.add(k);
+    else if (answer && lost.has(epKey(answer))) open.add(k);
+    else if (answer === null) {
+      const since = mark.wait?.[k] ?? nowSec;
+      if (nowSec - since < WEEK_SECS) { wait[k] = since; open.add(k); }
+    }
+  }
+  // The list's own references first, so the cap forgets the ones it lost.
+  const seen = [...new Set([...all, ...before])].filter((k) => !open.has(k)).slice(0, PLAYLIST_SEEN_CAP);
+  return { at: nowSec, seen: seen.join('.'), ...(Object.keys(wait).length && { wait }) };
+}
+
+/** A feed that answered and is no podcast playlist: asked again in a week. One
+ *  that was a playlist before keeps what it knows, and is asked next pass. */
+export function notAPlaylistMark(mark: PlaylistMark | undefined, nowSec: number): PlaylistMark {
+  return mark?.seen !== undefined ? { ...mark, at: nowSec } : { at: nowSec, next: nowSec + WEEK_SECS };
+}
+
+/**
+ * The mark after a list was read and Podcast Index could not be asked about it.
+ * Nothing counts as seen, and the next pass asks again. Only the time moves, so
+ * the lists that fail do not take every place of a pass.
+ */
+export function triedPlaylistMark(mark: PlaylistMark | undefined, nowSec: number): PlaylistMark {
+  return { ...(mark?.seen !== undefined && { seen: mark.seen }), ...(mark?.wait && { wait: mark.wait }), at: nowSec };
+}
+
+/**
+ * The mark after the FEED did not answer. A known playlist is asked again next
+ * pass. One that was never read as one is often a show whose host is gone, so
+ * from its second failure it waits: 1 hour, 4, 16… up to a week.
+ */
+export function failedPlaylistMark(medium: string | undefined, mark: PlaylistMark | undefined, nowSec: number): PlaylistMark {
+  if (isKnownPodcastPlaylist(medium, mark)) return triedPlaylistMark(mark, nowSec);
+  const fails = (mark?.fails ?? 0) + 1;
+  return { at: nowSec, fails, ...(fails > 1 && { next: nowSec + Math.min(900 * 4 ** (fails - 1), WEEK_SECS) }) };
 }
 
 /*
@@ -1939,6 +2138,12 @@ export function packEarlierRow(e: Episode | EarlierRow, own = false): EarlierRow
     enclosureUrl,
     ...(e.enclosureType && { enclosureType: e.enclosureType.slice(0, 100) }),
     ...(kept && { own: true as const }),
+    // Its show is not a favorite, so the row carries the show's name and guid.
+    ...(e.viaPlaylist && {
+      viaPlaylist: e.viaPlaylist,
+      ...(e.podcastGuid && { podcastGuid: e.podcastGuid }),
+      ...(e.feedTitle && { feedTitle: e.feedTitle.slice(0, 300) }),
+    }),
   };
 }
 
@@ -1985,8 +2190,8 @@ export function mergeEarlierRows(
 }
 
 /**
- * The rows EARLIER paints: `followed` shows only (Podcast Index id -> guid),
- * and never a row NEW EPISODES holds. A row newer than its show's MARK is one
+ * The rows EARLIER paints: `followed` shows only (Podcast Index id -> guid), or
+ * a row that a followed playlist brought to NEW EPISODES, and never a row NEW EPISODES holds. A row newer than its show's MARK is one
  * the check has not taken yet, so it waits for that list — unless it stood
  * there already (`own`, or in `removed`, the keys `bmb:newmarks` remembers), or
  * is past the window the check asks for (`sinceForBatch`): no check will ever
@@ -2002,11 +2207,12 @@ export function paintedEarlierRows(
 ): EarlierRow[] {
   const floor = Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000);
   const checkFloor = Math.floor((nowMs - FAV_NEW_WINDOW_MS) / 1000);
+  const guids = new Set(followed.values());
   return rows.filter((r) => {
     const guid = followed.get(r.feedId);
     const key = epKey(r);
-    if (guid === undefined || (r.datePublished ?? 0) < floor || inNew.has(key)) return false;
-    return !!r.own || removed.has(key) || !(guid in marks) || (r.datePublished ?? 0) <= Math.max(marks[guid], checkFloor);
+    if (!rowIsFollowed(r, followed, guids) || (r.datePublished ?? 0) < floor || inNew.has(key)) return false;
+    return !!r.own || removed.has(key) || guid === undefined || !(guid in marks) || (r.datePublished ?? 0) <= Math.max(marks[guid], checkFloor);
   });
 }
 

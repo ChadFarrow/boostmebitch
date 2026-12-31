@@ -3165,6 +3165,11 @@ function episodeFromRssItem(inner: string, rssUrl: string, idx: number, feedId: 
   };
 }
 
+/** Whether the feed answers now, and with a feed. One read, nothing parsed. */
+export async function isReadableFeed(rssUrl: string): Promise<boolean> {
+  return /<channel\b/i.test((await fetchFeedXml(rssUrl)) ?? '');
+}
+
 export async function getFeedFromRss(
   rssUrl: string,
 ): Promise<{ podcast: Podcast; episodes: Episode[] } | null> {

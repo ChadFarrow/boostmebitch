@@ -211,7 +211,7 @@ function GroupList({ box, current, group, open }: {
       {identity ? (
         <MenuRowFrame
           id="group-account"
-          glyph={<Avatar own pubkey={identity.pubkey} picture={identity.profile?.picture} name={name} className="w-7 h-7 shrink-0 rounded-full border border-nostr/40 text-xs" />}
+          glyph={<Avatar own pubkey={identity.pubkey} picture={identity.profile?.picture} name={name} className="w-7 h-7 max-w-none shrink-0 rounded-full border border-nostr/40 text-xs" />}
           label={<span className="block truncate">{name || shortNpub(identity.npub, 6)}</span>}
           value={SETTINGS_GROUPS.account}
           href={settingsHref('account')}

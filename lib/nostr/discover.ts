@@ -2,6 +2,7 @@ import { nip19, type Event, type Filter, type SimplePool } from 'nostr-tools';
 import { withPool, withExtraRelays, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS, QUERY_MAX_WAIT_MS } from './pool';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
 import { BOOST_NOTE_RELAY } from './boost-relay';
+import { ownRelay, withOwnRelay } from './own-relay';
 import { storage } from '../storage';
 import { parseProfileContent, type ProfileMetadata } from './auth';
 import { collectEventsByAuthors } from './event-queries';
@@ -287,14 +288,16 @@ function fetchBoostFeed(relays: string[], filter: Filter, opts: FetchOpts): Prom
     // Drop dead/penalty-boxed relays so the scan isn't pinned by one of them,
     // then race the live set with a quiet-period early resolve.
     const live = await warmRelays(pool, relays);
+    const own = ownRelay(!!opts.relays);
     let events: Event[] = [];
     try {
-      ({ events } = await collectEventsByAuthors(pool, live, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
+      events = await withOwnRelay(pool, own, live, filter,
+        collectEventsByAuthors(pool, live, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
     } catch {
       return [];
     }
-    // assembleNotes dedupes by id, so a note both reads hold is one note.
-    return await assembleNotes(pool, live, [...events, ...beside()], opts.onRoots, opts.onDeleted);
+    // assembleNotes dedupes by id, so a note that two reads hold is one note.
+    return await assembleNotes(pool, live, own, [...events, ...beside()], opts.onRoots, opts.onDeleted);
   });
 }
 
@@ -403,12 +406,11 @@ export async function fetchSocialInteractThread(
     // leave them querying a relay set the anchor was not found on.
     return withExtraRelays(pool, baseRelays, cappedHints, async (allRelays) => {
       let rootEvents: Event[] = [];
+      const own = ownRelay(!!opts.relays);
+      const filter: Filter = { ids: [eventId] };
       try {
-        rootEvents = await pool.querySync(
-          allRelays,
-          { ids: [eventId] },
-          { maxWait: QUERY_MAX_WAIT_MS },
-        );
+        rootEvents = await withOwnRelay(pool, own, allRelays, filter,
+          pool.querySync(allRelays, filter, { maxWait: QUERY_MAX_WAIT_MS }).then((events) => ({ events })));
       } catch (e) {
         throw new Error('socialInteract thread fetch failed', { cause: e });
       }
@@ -420,7 +422,7 @@ export async function fetchSocialInteractThread(
         opts.onRoot(buildNote(r, allRelays, storage.profile.get, new Map()));
       }
       // The anchor by its id: the note a feed names may be a reply itself.
-      return assembleNotes(pool, allRelays, rootEvents, undefined, opts.onDeleted, eventId);
+      return assembleNotes(pool, allRelays, own, rootEvents, undefined, opts.onDeleted, eventId);
     });
   });
 }
@@ -512,14 +514,15 @@ export async function fetchBoostsSentBy(
     // user waits before the real scan even opens.
     const extras = (await fetchAuthorWriteRelays(pool, live, [pubkey], QUERY_MAX_WAIT_MS))
       .slice(0, MAX_AUTHOR_RELAYS);
+    const own = ownRelay(!!opts.relays);
     let events: Event[] = [];
     try {
-      ({ events } = await withExtraRelays(pool, live, extras, (queryRelays) =>
+      events = await withExtraRelays(pool, live, extras, (queryRelays) => withOwnRelay(pool, own, queryRelays, filter,
         collectEventsByAuthors(pool, queryRelays, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)));
     } catch {
       return [];
     }
-    const notes = await assembleNotes(pool, live, [...events, ...beside()].filter(eventLooksLikeBoost), undefined, opts.onDeleted);
+    const notes = await assembleNotes(pool, live, own, [...events, ...beside()].filter(eventLooksLikeBoost), undefined, opts.onDeleted);
     return notes.filter((n) => n.isBoost);
   });
 }
@@ -557,18 +560,19 @@ export async function fetchBoostsReceivedBy(
   return withPool(relays, async (pool) => {
     const beside = filters.map((filter) => askBoostRelay(pool, filter, opts));
     const live = await warmRelays(pool, relays);
+    const own = ownRelay(!!opts.relays);
     let events: Event[] = [];
     try {
-      const reads = await Promise.all(filters.map((filter) =>
-        collectEventsByAuthors(pool, live, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)));
-      events = [...reads.flatMap((r) => r.events), ...beside.flatMap((held) => held())];
+      const reads = await Promise.all(filters.map((filter) => withOwnRelay(pool, own, live, filter,
+        collectEventsByAuthors(pool, live, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS))));
+      events = [...reads.flat(), ...beside.flatMap((held) => held())];
     } catch {
       return [];
     }
     // assembleNotes dedupes by id, so the overlap between the two filters —
     // which is most of a BoostMeBitch note, carrying both `k` and `t` tags —
     // costs nothing here.
-    const notes = await assembleNotes(pool, live, events.filter(eventLooksLikeBoost), undefined, opts.onDeleted);
+    const notes = await assembleNotes(pool, live, own, events.filter(eventLooksLikeBoost), undefined, opts.onDeleted);
     return notes.filter((n) => n.isBoost);
   });
 }
@@ -665,6 +669,8 @@ export async function fetchZapsReceivedBy(
 async function assembleNotes(
   pool: import('nostr-tools').SimplePool,
   relays: string[],
+  /** `ownRelay` of the caller: asked beside `relays` for the receipts that the notes quote. */
+  own: string | null,
   events: Event[],
   onRoots?: (roots: DiscoveredNote[]) => void,
   onDeleted?: (ids: string[]) => void,
@@ -784,7 +790,7 @@ async function assembleNotes(
   // it adds no round trip of its own.
   const [replyMap, quoted, deletions] = await Promise.all([
     fetchProfiles(pool, relays, authors),
-    fetchQuotedEvents(pool, relays, allTreeEvents),
+    fetchQuotedEvents(pool, relays, own, allTreeEvents),
     fetchDeletionRequests(pool, relays, allTreeEvents),
   ]);
   const profiles = new Map([...rootMap, ...replyMap]);
@@ -1024,6 +1030,7 @@ async function fetchReplyTree(
 async function fetchQuotedEvents(
   pool: import('nostr-tools').SimplePool,
   relays: string[],
+  own: string | null,
   notes: Event[],
 ): Promise<Map<string, Event>> {
   const out = new Map<string, Event>();
@@ -1043,12 +1050,11 @@ async function fetchQuotedEvents(
   // hint relays are taken from feed-supplied `q` tags and addresses, so this is the one
   // stage whose relay set an author we've never met gets to choose. A single
   // silent hint used to cost the full window.
+  const filter: Filter = { ids: Array.from(ids) };
   const events = await withExtraRelays(pool, relays, cappedHints, async (queryRelays) => {
     try {
-      const res = await collectEventsByAuthors(pool, queryRelays, {
-        ids: Array.from(ids),
-      }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS);
-      return res.events;
+      return await withOwnRelay(pool, own, queryRelays, filter,
+        collectEventsByAuthors(pool, queryRelays, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
     } catch {
       return [] as Event[];
     }
