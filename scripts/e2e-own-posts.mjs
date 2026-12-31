@@ -6,7 +6,7 @@
 //   npm run e2e:ownposts                          # ONLY=clip,outage for some posts or cases
 //   ONLY=good OWN_RELAY_URL=ws://127.0.0.1:4071 npm run e2e:ownposts   # does the real relay take
 //       each one? Then `outage` and `removal`. It takes 10 new keys a day from one address:
-//       `docker restart relaytest-relay-1` before each run.
+//       `docker restart relaytest-relay-1` before each run, and one case in a run.
 //
 // Needs no dev server and no browser, and NOTHING LEAVES THIS MACHINE: own-relay-net.mjs.
 //
@@ -76,6 +76,10 @@ const t = checker();
 const nowSec = () => Math.floor(Date.now() / 1000);
 const FIVE = [OWN, ...FOUR];
 /** The events that a relay got, an id once. The real one: what it said OK to. */
+/** What the real relay refused in the cases that are done. */
+const refusals = [];
+/** `deleted:` is the right answer to a version that its author removed. */
+const refusedNow = () => wire.filter(([, ok, why]) => !ok && !/^deleted:/.test(why));
 const has = (at, id) => (at === OWN && REAL ? wire.some(([w, ok]) => w === id && ok) : net.get(at).relay.events.has(id));
 const got = (at, kind) => net.get(at).got.filter((e) => e.kind === kind);
 const on = (relays, id, ms) => until(() => relays.every((r) => has(r, id)), ms);
@@ -273,6 +277,7 @@ async function world(name) {
       await quiet();
       await network({});
       emptyRelays();
+      refusals.push(...refusedNow());
       wire.length = 0;
       device(person());
       await p.before?.(w);
@@ -449,6 +454,6 @@ console.log('\n--- The run itself ---');
 await quiet();
 t.equal('no unhandled rejection', unhandled, []);
 t.equal('the fence refused nothing, so every address had a map entry', relayGuard.refused, []);
-if (REAL) t.equal('the real relay refused nothing', wire.filter(([, ok]) => !ok), []);
+if (REAL) t.equal('the real relay refused nothing', [...refusals, ...refusedNow()], []);
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 await exit(t.fails ? 1 : 0);
