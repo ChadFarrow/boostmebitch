@@ -60,6 +60,9 @@
 //  17. The two extra relays never answer: "Published to 4/4" within two seconds, and the
 //      modal closes, on both signing paths.
 //  Last: every boost note of the run went to relay.onlyboosts.social before any other relay.
+//  `ALPHA=1` with a build of the alpha site (NEXT_PUBLIC_ALPHA=1): every note of the site and of
+//  the person also went to the app's own relay, a person's after its receipt, and no note of a
+//  one-time key did. Without it: nothing at all went there.
 //
 // The page talks to the public relays through a WebSocket stand-in installed
 // before any script runs: it answers the four DEFAULT_RELAYS,
@@ -87,6 +90,9 @@ const REQUIRE_STAMP = process.env.E2E_REQUIRE_STAMP === 'on';
 const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const runs = (n) => ONLY.length === 0 || ONLY.includes(String(n));
 const STAMP_PORT = 3418;
+const ALPHA = process.env.ALPHA === '1';
+/** Written out: this test must not learn from the app which address is its own. */
+const OWN_RELAY = 'wss://relay.boostmebitch.com';
 
 if (!/^[0-9a-f]{64}$/.test(SITE_SK_HEX)) {
   console.error('E2E_SITE_SK must be the 64-hex throwaway key the server was started with (see the header).');
@@ -231,7 +237,7 @@ page.on(async (m) => {
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
     // The public relays, answered in the page: OK for an EVENT, EOSE for a REQ.
-    const STAND_IN = new Set(${JSON.stringify([...DEFAULT_RELAYS, BOOST_NOTE_RELAY, OWNER_RELAY])});
+    const STAND_IN = new Set(${JSON.stringify([...DEFAULT_RELAYS, BOOST_NOTE_RELAY, OWNER_RELAY, OWN_RELAY])});
     const Real = window.WebSocket;
     window.__published = [];
     class StandIn extends EventTarget {
@@ -252,11 +258,11 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
         let m; try { m = JSON.parse(data); } catch { return; }
         // __relaysDown: every relay refuses, as on a phone between networks.
         if (m[0] === 'EVENT' && window.__relaysDown) this._reply(['OK', m[1].id, false, 'e2e: relay down']);
-        // __besideSilent: the two extra relays take the note and never answer.
+        // __besideSilent: the two extra relays and the app's own take the event and never answer.
         else if (m[0] === 'EVENT') {
           window.__published.push({ url: this.url, event: m[1] });
-          window.bmbSent(JSON.stringify({ url: this.url, kind: m[1].kind, id: m[1].id, boost: String(m[1].content).startsWith('⚡ Boost ⚡') }));
-          if (!(window.__besideSilent && /onlyboosts|chadf/.test(this.url))) this._reply(['OK', m[1].id, true, '']);
+          window.bmbSent(JSON.stringify({ url: this.url, kind: m[1].kind, id: m[1].id, pubkey: m[1].pubkey, quotes: m[1].tags.filter((x) => x[0] === 'q').map((x) => x[1]), boost: String(m[1].content).startsWith('⚡ Boost ⚡') }));
+          if (!(window.__besideSilent && /onlyboosts|chadf|boostmebitch/.test(this.url))) this._reply(['OK', m[1].id, true, '']);
         }
         else if (m[0] === 'REQ') this._reply(['EOSE', m[1]]);
       }
@@ -552,6 +558,8 @@ async function pressSend(button = SEND) {
   return true;
 }
 /** Every boost note the page published, once each (it goes to four relays). */
+/** Notes of a person whose receipt got no answer from the app's own relay: they wait for it. */
+const noReceiptAnswer = new Set();
 const notes = async () => {
   const all = (await js(`window.__published.map((p) => p.event)`)) ?? [];
   return [...new Map(all.filter((e) => e.kind === 1 && String(e.content).startsWith('⚡ Boost ⚡')).map((e) => [e.id, e])).values()];
@@ -566,12 +574,13 @@ async function noteAfter(ms = 30000) {
 }
 const paidLog = async () => (await js('window.__paid')) ?? [];
 /** The relays the page published an event to, sorted. Both modals name no
- *  relay list, so this must stay the four DEFAULT_RELAYS, BOOST_NOTE_RELAY and OWNER_RELAY. */
+ *  relay list, so this must stay the four DEFAULT_RELAYS, BOOST_NOTE_RELAY and OWNER_RELAY.
+ *  The app's own relay has its own check, at the end: the count on the screen leaves it out. */
 async function relaysOf(id) {
   let got = [];
   for (let i = 0; i < 20; i += 1) {
     const urls = (await js(`window.__published.filter((p) => p.event.id === ${JSON.stringify(id ?? '')}).map((p) => p.url)`)) ?? [];
-    got = [...new Set(urls.map((u) => String(u).replace(/\/+$/, '')))].sort();
+    got = [...new Set(urls.map((u) => String(u).replace(/\/+$/, '')))].filter((u) => u !== OWN_RELAY).sort();
     if (got.length >= ALL_SIX.length) break;
     await wait(250);
   }
@@ -791,6 +800,7 @@ if (runs(17)) {
     t.ok(`...and the modal says "Published to 4/4 relays" (${Date.now() - at} ms)`, counted === true && Date.now() - at < 2000, await dialogText());
     t.ok('...and it closes on its own', !!(await until(`!${DIALOG}`, 8000)));
     t.equal('...though the note went to both of them too', await relaysOf(note?.id), ALL_SIX);
+    if (opts.signedIn) noReceiptAnswer.add(note?.id);
   }
 }
 
@@ -908,11 +918,13 @@ if (runs(11)) {
   t.ok('the boost modal opens', await openBoost());
   await typeAmount('100');
   let m = mark();
+  const sentBefore = sentAll.length;
   t.ok('SEND is pressed', await pressSend());
   t.ok('the legs pay', !!(await until(`(window.__paid ?? []).length > 0`, 30000)));
   await wait(4000);
   t.equal('no stamp asked or minted', [since(m).asks, since(m).minted], [0, 0]);
   t.equal('no note posted', (await notes()).length, 0);
+  t.equal('...and no receipt: no relay got anything', sentAll.slice(sentBefore), []);
 
   t.ok('signed in, My feed: the episode page opens', await openEpisode({ signedIn: true, shareAs: 'self' }));
   await until(`!!window.nostr`, 20000);
@@ -962,6 +974,20 @@ for (const host of ['onlyboosts', 'chadf']) {
   t.equal(`${host} got boost notes only (${there.length} of ${sentAll.length} events)`, notBoosts, []);
   const missed = sentAll.filter((e) => e.boost && !there.some((x) => x.id === e.id));
   t.equal('...and every boost note that went to another relay', missed, []);
+}
+const own = sentAll.filter((e) => e.url.startsWith(OWN_RELAY));
+if (!ALPHA) t.equal('not alpha: nothing went to the app\'s own relay', own, []);
+else {
+  const place = (id) => own.findIndex((e) => e.id === id);
+  const first = [...new Map(sentAll.filter((e) => e.boost).map((e) => [e.id, e])).values()];
+  const [known, oneTime] = [first.filter((e) => [sitePk, userPk].includes(e.pubkey)), first.filter((e) => ![sitePk, userPk].includes(e.pubkey))];
+  t.ok(`the app's own relay got notes of the site, of the person, and none of the ${oneTime.length} of a one-time key`,
+    known.some((e) => e.pubkey === sitePk) && known.some((e) => e.pubkey === userPk) && oneTime.length > 0 && oneTime.every((e) => place(e.id) < 0));
+  t.equal('...every note of the site and of the person but one whose receipt got no answer',
+    known.filter((e) => (place(e.id) < 0) !== noReceiptAnswer.has(e.id)), []);
+  t.equal('...a person\'s after the receipt that it quotes',
+    known.filter((e) => e.pubkey === userPk && place(e.id) >= 0 && !e.quotes.some((q) => place(q) >= 0 && place(q) < place(e.id))), []);
+  t.equal('...and nothing but boost notes and receipts', own.filter((e) => !e.boost && e.kind !== 9735), []);
 }
 t.equal('no uncaught exception in the page', exceptions, []);
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

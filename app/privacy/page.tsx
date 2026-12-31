@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { IS_ALPHA } from '@/lib/beta';
+import { IS_ALPHA, OWN_RELAY } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
 
 // Required for Google OAuth app verification: the privacy policy has to be
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = '24 December 2026';
+const UPDATED = OWN_RELAY ? '31 December 2026' : '24 December 2026';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -207,6 +207,14 @@ export default function PrivacyPage() {
             a boost note, your browser also sends it there. It sees the note and your IP
             address, also when you post as Anonymous and when it does not keep the note.
           </li>
+          {OWN_RELAY && (
+            <li>
+              <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
+              when you post a boost note, your browser also sends it there, with its receipt. It
+              reads boost notes from there too. The relay sees your IP address and does not store
+              it. Your wallet backups do not go there.
+            </li>
+          )}
           <li>
             <strong>The live chat gateway</strong> — when you open the player on a live show
             that has an IRC chat, your browser connects to our chat gateway to show the

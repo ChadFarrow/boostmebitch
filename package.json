@@ -317,6 +317,7 @@
     "check:cache": "node --experimental-strip-types scripts/check-bounded-cache.mjs",
     "check:testfence": "node --experimental-strip-types scripts/check-test-fence.mjs",
     "check:relaysocket": "node --experimental-strip-types scripts/check-relay-socket.mjs",
+    "check:ownrelay": "node --experimental-strip-types scripts/check-own-relay.mjs",
     "check:boostrelay": "node --experimental-strip-types scripts/check-boost-relay.mjs",
     "check:liveread": "node scripts/check-live-read.mjs",
     "check:mainvideo": "node --experimental-strip-types scripts/check-main-video.mjs",
