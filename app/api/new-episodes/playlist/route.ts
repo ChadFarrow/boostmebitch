@@ -40,7 +40,8 @@ export async function GET(req: Request) {
   return withErrorHandling(async () => {
     // First whether the feed answers, in ONE read: `readPlaylistChannel` says
     // `null` for a dead feed and for one that is no playlist, and a failed read
-    // is not cached. Its own read is then a hit in the feed cache.
+    // is not cached. Its own read is then a hit in the feed cache, unless the
+    // host is down and we hold an older copy.
     const down = () => NextResponse.json({ error: 'the feed did not answer' }, { status: 502, headers: NO_STORE });
     const ours = communityIdFromFeedUrl(url);
     if (!ours && !(await isReadableFeed(url))) return down();

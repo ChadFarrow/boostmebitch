@@ -249,8 +249,9 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
     // BEFORE the throttle can return, so a throttled pass cannot claim "nothing
     // new" over a tail it never asked about. These two need no request.
     const listMarks: Record<string, PlaylistMark> = { ...stored.playlists };
-    const passSec = Math.floor(Date.now() / 1000);
-    const listsLeft = playlistsLeftOver(playlistsToCheck(asked, stored, passSec, force).ask, listMarks, passSec, CHECK_MIN_MS / 1000);
+    // The last pass's own number, as `uncovered` is: worked out again here, the
+    // three lists that a pass of 12 left were forgotten by a reload.
+    const listsLeft = stored.listsLeft ?? 0;
     out.setDeferred(askable.length - asked.length + listsLeft);
     out.setChecked(asked.length - listsLeft);
 
@@ -596,6 +597,7 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
         dismissed: allDismissed?.size ? capDismissed([...allDismissed]) : undefined,
         seeded: nextSeeded,
         playlists: nextLists,
+        listsLeft: left,
       };
       const saved = storage.newEpisodeMarks.set(npub, next);
       out.setMarksSaved(saved);

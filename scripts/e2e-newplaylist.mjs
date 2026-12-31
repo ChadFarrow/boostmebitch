@@ -41,6 +41,8 @@ let stand = null;
 /** Episodes for references that no fixed show has. */
 let extra = null;
 let lookDown = false;
+/** Podcast Index holds no episode for any favorite. */
+let noShows = false;
 const asked = { list: 0, look: [] };
 const errors = [];
 page.on(async (m) => {
@@ -49,6 +51,10 @@ page.on(async (m) => {
   const { requestId, request } = m.params;
   const json = (body, responseCode = 200) => send('Fetch.fulfillRequest', { requestId, responseCode, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body)).toString('base64') });
   try {
+    if (request.url.includes('/api/new-episodes?')) {
+      if (!noShows) return await send('Fetch.continueRequest', { requestId });
+      return await json({ episodes: [], covered: new URL(request.url).searchParams.get('feeds').split(',').map(Number), truncated: false });
+    }
     if (request.url.includes('/api/new-episodes/playlist')) {
       asked.list += 1;
       if (stand === 'down') return await json({ error: 'the feed did not answer' }, 502);
@@ -65,14 +71,14 @@ page.on(async (m) => {
 await send('Page.enable');
 await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 await send('Runtime.enable');
-await send('Fetch.enable', { patterns: ['*/api/new-episodes/playlist*', '*/api/episode-by-guid/batch*'].map((urlPattern) => ({ urlPattern })) });
+await send('Fetch.enable', { patterns: ['*/api/new-episodes?*', '*/api/new-episodes/playlist*', '*/api/episode-by-guid/batch*'].map((urlPattern) => ({ urlPattern })) });
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 
 /** As an old device has it: the medium that Podcast Index gave. */
 const favorite = (S, medium = 'podcast') => ({ id: S.id, podcastGuid: S.guid, title: S.title, author: S.author, url: S.url, image: S.image, medium, addedAt: 1700000000000 + S.id });
 const KEY = 'bmb:newmarks:guest';
 const disk = (k) => js(`JSON.parse(localStorage.getItem(${JSON.stringify(k)}) || 'null')`);
-async function open({ favs, clear = false } = {}) {
+async function open({ favs, clear = false, later = true } = {}) {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   // `checkedAt: 0` is "15 minutes later".
@@ -81,7 +87,7 @@ async function open({ favs, clear = false } = {}) {
     const favs = ${JSON.stringify(favs ? Object.fromEntries(favs.map((f) => [f.podcastGuid, f])) : null)};
     if (favs) localStorage.setItem('bmb:favorites:guest', JSON.stringify(favs));
     const r = JSON.parse(localStorage.getItem('${KEY}') || 'null');
-    if (r) localStorage.setItem('${KEY}', JSON.stringify({ ...r, checkedAt: 0 }));
+    if (r && ${later}) localStorage.setItem('${KEY}', JSON.stringify({ ...r, checkedAt: 0 }));
     return true; })()`);
   asked.list = 0; asked.look = [];
   await send('Page.navigate', { url: `${APP}/podcasts` });
@@ -177,6 +183,17 @@ t.equal('...and no second wave', [(await fresh()).filter((x) => x.startsWith('Re
 t.ok('no sideways scroll at 390', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
 await open({ favs: [favorite(FRESH_SHOW)] });
 t.equal('the playlist is no favorite any more: its rows are gone', [await fresh(), Object.keys((await disk(KEY)).playlists ?? {}), asked.list], [['Fresh Hour 3'], [], 0]);
+
+console.log('\n6. more playlists than one check reads');
+noShows = true;
+stand = [];
+await open({ favs: Array.from({ length: 15 }, (_, i) => ({ ...favorite(FILED_LIST, 'podcastL'), id: 1_000_000 + i, podcastGuid: `many-${i}`, title: `List ${i}`, url: `https://many-${i}.fixed.e2e.example/feed.xml` })), clear: true });
+const left = async () => /3 more shows have not been checked yet/.test(await main());
+t.equal('12 are read, and the page says that 3 are not', [asked.list, await left()], [12, true]);
+await open({ later: false });
+t.equal('a reload within 15 minutes reads nothing, and still says it', [asked.list, await left(), /Nothing new since/.test(await main())], [0, true, false]);
+await press('Check the rest');
+t.ok('Check the rest reads them, and the sentence goes', await until(`/Nothing new since/.test(document.querySelector('main').innerText) && !/not been checked yet/.test(document.querySelector('main').innerText)`, 15000), (await main()).slice(0, 400));
 
 t.equal('no script error', errors, []);
 media.close();

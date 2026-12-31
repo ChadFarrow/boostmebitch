@@ -722,6 +722,8 @@ export interface NewEpisodeMarks {
   seeded?: Record<string, number>;
   /** podcastGuid -> what this device knows of a favorite read as a PLAYLIST. */
   playlists?: Record<string, PlaylistMark>;
+  /** Playlists that the last pass had no place for. Absent reads as 0. */
+  listsLeft?: number;
 }
 
 /**

@@ -3430,6 +3430,7 @@ export const storage = {
           checkedAt: typeof parsed.checkedAt === 'number' ? parsed.checkedAt : 0,
           marks,
           playlists,
+          listsLeft: typeof parsed.listsLeft === 'number' ? parsed.listsLeft : 0,
           rows,
           uncovered: Number.isInteger(parsed.uncovered) && parsed.uncovered > 0 ? parsed.uncovered : 0,
           failed: parsed.failed === true,
