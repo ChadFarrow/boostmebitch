@@ -1739,8 +1739,7 @@ function releaseContext(settle: boolean) {
  *
  * Records end here, as they always did: one over a day old (`isStaleLedger`; not this item's
  * own, heard in this page), and what this page left of another item that no press can send,
- * because no bucket is over the floor or because it is for that item only. Not what another
- * account heard: that waits for its next sign-in.
+ * because no bucket is over the floor or because it is for that item only.
  */
 function openContext(c: StreamContext) {
   const now = Date.now();
@@ -1750,8 +1749,10 @@ function openContext(c: StreamContext) {
   // skipped away can't retarget the item now playing.
   if (c.episode.valueTimeSplits?.length) startSplitLoad(c, 0);
   for (const { id, balance: b } of storage.streamPending.list()) {
+    // Another account heard it, and its press can send it.
+    if (b.npub && b.npub !== accountHere() && !isStaleLedger(b, now)) continue;
     const left = b.tab === TAB && b.key !== c.key;
-    const spent = left && (!b.npub || b.npub === accountHere()) && (b.itemOnly || !b.item || !payable(contextOf(b), leaveSong(ledgerOf(b))));
+    const spent = left && (b.itemOnly || !b.item || !payable(contextOf(b), leaveSong(ledgerOf(b))));
     if (spent || (isStaleLedger(b, now) && (left || b.tab !== TAB))) storage.streamPending.take(id);
   }
   c.npub = accountHere() ?? undefined;
