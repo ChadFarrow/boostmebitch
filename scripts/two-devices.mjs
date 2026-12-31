@@ -120,8 +120,8 @@ export async function makeSigner(RELAY, p, time = REAL) {
 }
 
 /**
- * One device. `answer(path, query, d)` answers an /api/ request: a value, null for a 404, a
- * number for that status, undefined for `{}`. `source` runs first on each page. `time`: the
+ * One device. `answer(path, query, d, request)` answers an /api/ request: a value, null for a 404, a
+ * number for that status, undefined for `{}` (a 503 under /api/nostr and /api/lightning). `source` runs first on each page. `time`: the
  * `worldTime()` that this device shares with the others of its world.
  */
 export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '', time = REAL }) {
@@ -134,8 +134,8 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
     if (m.method !== 'Fetch.requestPaused') return;
     const { requestId, request } = m.params;
     const u = new URL(request.url);
-    const a = answer(u.pathname, [...u.searchParams.values()], d);
-    const code = /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : typeof a === 'number' ? a : a === null ? 404 : 200;
+    const a = answer(u.pathname, [...u.searchParams.values()], d, request);
+    const code = typeof a === 'number' ? a : a === null ? 404 : a === undefined && /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : 200;
     const body = a === null || typeof a === 'number' ? { error: 'e2e' } : a ?? {};
     await send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body)).toString('base64') }).catch(() => {});
   });
