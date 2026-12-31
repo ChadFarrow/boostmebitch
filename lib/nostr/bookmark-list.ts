@@ -104,10 +104,11 @@ export async function sendBookmarkList(identity: NostrIdentity, plaintext: strin
       mayStill();
     }
   };
+  const base = look.event && look.event.created_at >= known ? look.event : { id: '', created_at: known };
   const { event } = assertPublished(await askSignerOnce(() => signAndPublish(
     template(content, noteDate(Math.floor(Date.now() / 1000), Math.max(known, look.event?.created_at ?? 0))),
     look.relays,
-    { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: sendOverOwn(look.own, look.event && look.event.created_at >= known ? look.event : { id: '', created_at: known }) },
+    { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: sendOverOwn(look.own, base) },
   )).catch((e: unknown) => {
     throw signed ? e : new SignerQuietError(Date.now() - at > ms * 2 + 5_000);
   }), 'bookmarks');
