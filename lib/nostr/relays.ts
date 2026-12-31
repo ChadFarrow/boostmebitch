@@ -2,7 +2,6 @@ import { withPool, QUERY_MAX_WAIT_MS } from './pool';
 import { storage } from '../storage';
 import type { NostrIdentity } from './auth';
 import { OWN_RELAY } from '../beta';
-import { bare } from './boost-relay';
 
 // Every read query in the app fans out to these, and `SimplePool.querySync` /
 // `collectEventsByAuthors` resolve on AGGREGATE eose — so a relay that connects
@@ -91,6 +90,11 @@ export function sanitizeRelays(urls: string[]): string[] {
   return out;
 }
 
+/** The relays that the author of this kind:10002 writes to: marked `write`, or with no mark. */
+export function writeRelaysOf(list: { tags: string[][] }): string[] {
+  return sanitizeRelays(list.tags.filter(([name, url, mark]) => name === 'r' && url && (!mark || mark === 'write')).map((tag) => tag[1]!));
+}
+
 // NIP-65 relay list (kind:10002). We only consume the write side — we never
 // read events from arbitrary relays based on someone's read list, so the
 // parser drops it.
@@ -122,20 +126,17 @@ export async function fetchRelayList(
       }, { maxWait: QUERY_MAX_WAIT_MS });
       if (!events.length) return null;
       const newest = events.sort((a, b) => b.created_at - a.created_at)[0];
-      const write = new Set<string>();
-      for (const tag of newest.tags) {
-        if (tag[0] !== 'r' || !tag[1]) continue;
-        const url = tag[1].trim().replace(/\/$/, '');
-        if (!url) continue;
-        const marker = tag[2];
-        if (!marker || marker === 'write') write.add(url);
-      }
-      return { write: sanitizeRelays(Array.from(write)) };
+      return { write: writeRelaysOf(newest) };
     } catch {
       return null;
     }
   });
 }
+
+/** A list with no `OWN_RELAY` in it: a link or a person's own list can name it, and then its "none"
+ *  or its old copy would count as the answer of a relay of the list. */
+export const besideOwn = (relays: string[]): string[] => (OWN_RELAY ? relays.filter((r) => hostOf(r) !== hostOf(OWN_RELAY!)) : relays);
+const hostOf = (url: string): string => { try { return new URL(url).host.replace(/\.(?=:|$)/, ''); } catch { return url; } };
 
 /**
  * Effective relay set for publishing the user's events.
@@ -192,7 +193,7 @@ export function resolvePublishRelays(identity: NostrIdentity | null): string[] {
   // a malformed entry. If sanitizing empties the list, fall back to defaults.
   const chosen = override
     ? sanitizeRelays(override)
-    : sanitizeRelays([...write, ...DEFAULT_RELAYS]).filter((r) => !OWN_RELAY || bare(r) !== OWN_RELAY);
+    : besideOwn(sanitizeRelays([...write, ...DEFAULT_RELAYS]));
   return (chosen.length ? chosen : DEFAULT_RELAYS).slice(0, 20);
 }
 
