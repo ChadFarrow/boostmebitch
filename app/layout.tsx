@@ -44,6 +44,7 @@ import { TopBlurGuard } from '@/components/top-blur-guard';
 import { WhatsNew } from '@/components/whats-new';
 import { SiteSettings } from '@/components/nostr-auth/site-settings';
 import { WalletModalHost } from '@/components/wallet-modal-host';
+import { HeaderBalanceProvider } from '@/components/wallet-balance';
 import { BlockHost, BlockedFooterLink } from '@/components/block-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
 import { ErrorBoundary } from '@/components/error-boundary';
@@ -326,7 +327,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               itself inside itself. A Fragment has no place in the HTML. The key is needed:
               without one the server leaves the Fragment out. React 19.3 repairs it.
               docs/ui.md; `npm run e2e:hydration`. */}
-          <Fragment key="page">{children}</Fragment>
+          <HeaderBalanceProvider>
+            <Fragment key="page">{children}</Fragment>
+          </HeaderBalanceProvider>
           {/* Google OAuth verification requires the privacy policy to be linked
               from the homepage, with the same URL entered on the consent
               screen. Living in the layout means it's on every page including

@@ -286,6 +286,7 @@
     "e2e:settings": "node scripts/e2e-settings.mjs",
     "e2e:sheetfit": "node scripts/e2e-sheet-fit.mjs",
     "e2e:modalclose": "node scripts/e2e-modal-close.mjs",
+    "e2e:wallettabs": "node scripts/e2e-wallet-tabs.mjs",
     "e2e:walletrail": "node scripts/e2e-wallet-balance-rail.mjs",
     "e2e:weblnrail": "node scripts/e2e-webln-rail.mjs",
     "e2e:weblnprompt": "node scripts/e2e-webln-balance-prompt.mjs",
