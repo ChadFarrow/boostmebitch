@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Event as NostrEvent } from 'nostr-tools';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
@@ -27,44 +27,10 @@ import {
 } from '@/lib/podcast-meta';
 import { FavoritesPrivacyControl } from '@/components/favorites-privacy';
 import { OpmlLibraryImport, useOpmlImport } from '@/components/favorites-opml';
-import { FavoritesBusyContext, useReportFavoritesBusy } from '@/components/favorites-busy';
-import { ModalShell } from '@/components/modal-shell';
+import { Section } from '@/components/settings/parts';
 import { saveFile } from '@/lib/save-file';
 import { useDeviceFavorites } from '@/lib/device-favorites';
 import type { Podcast } from '@/lib/types';
-
-/**
- * "Your favorites": where the list lives, and getting a copy of it out or
- * putting one back. One window, mounted once in app/layout.tsx and opened by
- * the store's `favSettings` — from the account menu (both its forms) and from
- * /favorites' header button. docs/superpowers/specs/2026-12-08-favorites-menu-design.md.
- *
- * **Why a window and not rows in the menu, as the mockup drew it.** The menu is
- * a dropdown that closes on any press outside it, and the controls here publish
- * the shared kind:10333 event from dialogs of their own. A dialog portals to
- * `<body>`, outside the menu, so the press that lands in it would close the menu
- * and unmount the dialog mid-publish — and a refusal from the cycle is a `null`
- * the dialog shows, so nobody would see it. Here nothing that publishes is a
- * child of a menu, the player or a page.
- *
- * **It cannot be closed BY ACCIDENT while something in it works**
- * (`FavoritesBusyContext`, components/favorites-busy.ts): no Escape, backdrop
- * or back. The × stays live, as `<ModalShell>` says every × must: a signer that
- * never answers would otherwise leave no way out but a reload. A press on it
- * mid-publish is deliberate; the publish runs on in lib/nostr, and only the
- * sentence that would report it is lost — as on the page these tools came
- * from, which had no lock at all.
- *
- * Everything below the window is MOVED, not rewritten, from components/
- * favorites-page.tsx (PR 4): the reasoning in each comment still holds, with
- * "this page" now meaning this window.
- */
-export function FavoritesSettingsHost() {
-  const open = useApp((s) => s.favSettings);
-  const setOpen = useApp((s) => s.setFavSettings);
-  if (!open) return null;
-  return <FavoritesSettings onClose={() => setOpen(false)} />;
-}
 
 /**
  * The count the account menu shows beside All favorites, and /favorites shows
@@ -85,81 +51,55 @@ function stillSignedInAs(pubkey: string): boolean {
   return useApp.getState().identity?.pubkey === pubkey;
 }
 
-function FavoritesSettings({ onClose }: { onClose: () => void }) {
+/**
+ * Settings › Favorites: where the list lives, and getting a copy of it out or putting one back.
+ * Until 2026-12-27 it was a window of its own, "Your favorites". The controls here publish the
+ * shared kind:10333 event, so they are on a page and never in the account menu: a menu closes on
+ * any press outside it, which would unmount the tool and lose the answer of a refused publish.
+ * A step to another page loses that answer too, and only that: the publish runs on in lib/nostr.
+ *
+ * Signed out there is no event, no key and no signer: favorites are on this device only, and
+ * OPML is the one thing here for them.
+ */
+export function FavoritesSettings() {
   const identity = useApp((s) => s.identity);
   // Its own importer, held HERE for the reason the page held one: the result
   // panel must survive what the import changes under it (`useOpmlImport`).
   const opml = useOpmlImport();
-  const [working, setWorking] = useState<ReadonlySet<string>>(() => new Set());
-  const report = useCallback((key: string, on: boolean) => {
-    setWorking((prev) => {
-      if (prev.has(key) === on) return prev;
-      const next = new Set(prev);
-      if (on) next.add(key); else next.delete(key);
-      return next;
-    });
-  }, []);
-  const busy = working.size > 0 || opml.busy;
-
   return (
-    <ModalShell
-      onClose={onClose}
-      label="Your favorites"
-      dismissable={!busy}
-      closeButton
-      className="w-full max-w-lg p-5"
-    >
-      <FavoritesBusyContext.Provider value={report}>
-        {/* `data-busy`: the lock is state, not DOM, so e2e:accountmenu reads it
-            here before it presses Escape. */}
-        <div data-fav-settings="" data-busy={busy ? '' : undefined} className="flex flex-col gap-5">
-          <h2 className="font-display text-xl pr-8">Your favorites</h2>
-          {/* Signed out there is no event, no key and no signer: favorites are
-              on this device only, and OPML is the one thing here for them. */}
-          {/* No `mounted` gate here: the window only ever renders after a
-              press, never on the server. The mode control gates itself. */}
-          {identity && (
-            <>
-              <section aria-labelledby="fav-settings-who" data-fav-settings-section="privacy">
-                <h3 id="fav-settings-who" className="text-[11px] uppercase tracking-widest text-muted mb-1.5">
-                  Who can see them
-                </h3>
-                <FavoritesPrivacyControl />
-              </section>
-              <section aria-labelledby="fav-settings-backup" data-fav-settings-section="backup">
-                <h3 id="fav-settings-backup" className="text-[11px] uppercase tracking-widest text-muted mb-1.5">
-                  Backup and restore
-                </h3>
-                <div className="flex flex-wrap items-start gap-2">
-                  {/* Keyed by account: the extension's focus check can switch
-                      the store from A straight to B with this window open, and
-                      a restore plan or a private-half finding read for A must
-                      not stay on screen to be pressed as B (e2e:restorecheck §6). */}
-                  <RelayTools key={identity.pubkey} />
-                </div>
-              </section>
-            </>
-          )}
-          <section aria-labelledby="fav-settings-opml" data-fav-settings-section="opml">
-            <h3 id="fav-settings-opml" className="text-[11px] uppercase tracking-widest text-muted mb-1.5">
-              OPML
-            </h3>
-            <OpmlLibraryImport importer={opml} />
-          </section>
+    <div data-fav-settings="">
+      {identity && (
+        <>
+          <div className="mt-5 border-t border-bone/15" data-fav-settings-section="privacy">
+            <FavoritesPrivacyControl />
+          </div>
+          <Section title="Copy">
+            <div data-fav-settings-section="backup">
+              {/* Keyed by account: the extension's focus check can switch the store from A
+                  straight to B with this page open, and a restore plan or a private-half finding
+                  read for A must not stay on screen to be pressed as B (e2e:restorecheck §6). */}
+              <RelayTools key={identity.pubkey} />
+            </div>
+          </Section>
+        </>
+      )}
+      <Section title="From another app">
+        <div data-fav-settings-section="opml">
+          <OpmlLibraryImport importer={opml} />
         </div>
-      </FavoritesBusyContext.Provider>
-    </ModalShell>
+      </Section>
+    </div>
   );
 }
 
 /**
- * The three controls that ask the RELAYS something, on one row.
+ * The three controls that ask the RELAYS something, in one place.
  *
  * They are siblings rather than one widget because they answer different
  * questions and cost different things: `⇩ BACKUP` writes a file from a plain
  * read, `⌕ CHECK PRIVATE FAVORITES` spends a signer prompt to open the
  * encrypted half and, where there is something to repair, repairs it, and
- * `⇧ RESTORE FROM BACKUP` puts a file back. Sharing a row is what says they
+ * `⇧ RESTORE FROM BACKUP` puts a file back. Standing together is what says they
  * are about the same subject — the list as stored, not the list as painted.
  *
  * **The private-half controls were deleted on 2026-09-03 as clutter and
@@ -184,19 +124,13 @@ function RelayTools() {
   const identity = useApp((s) => s.identity);
   // Signed out there is no event, no key that signed one, and no signer.
   if (!identity) return null;
-  // A FRAGMENT, not a wrapper. These sit in the window's "Backup and restore"
-  // flex row (they were <FavoritesPrivacyControl>'s `trailing`, beside the
-  // privacy menu, until PR 4), so a container of their own would make the
-  // three of them one item that wraps as a block instead of three controls that
-  // wrap individually. Each tool is
-  // still its own column span, because each renders its refusal or result
-  // sentence directly under its own button.
+  // Each tool shows its refusal or its result directly under its own button.
   return (
-    <>
+    <div className="flex flex-col items-start gap-3 py-3 border-b border-bone/15">
       <DownloadFavorites />
       <PrivateFavoritesTool />
       <RestoreBackup />
-    </>
+    </div>
   );
 }
 
@@ -287,7 +221,7 @@ interface Finding {
  *     and no other (`movePrivateToPublic`). Nothing bespoke publishes here: the
  *     cycle sees a store holding everything and a private baseline claiming the
  *     half. A private favorite that is on this device only was not counted, so
- *     the cycle publishes nothing and the window says why.
+ *     the cycle publishes nothing and the page says why.
  *
  * **What it deliberately cannot reach.** `baselineOfList` claims GROUPS only,
  * so a loose node in the private half — an identifier kind outside our table,
@@ -320,8 +254,6 @@ function PrivateFavoritesTool() {
   const [problem, setProblem] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState<string | null>(null);
-  // The repair publishes (`movePrivateToPublic`): the window stays open until it answers.
-  useReportFavoritesBusy('private-half', busy);
 
   const needed = privateHalf === 'present' || sync === 'degraded';
   if (!identity || (!needed && !engaged)) return null;
@@ -418,14 +350,14 @@ function PrivateFavoritesTool() {
       // 3. One cycle, as the answer Public for what the confirmation named. A
       //    private favorite that is only on this device is not in that count.
       const out = await movePrivateToPublic(identity, f.audit.privateClaims);
-      // The × stays live (see the window), so the account can change or sign
+      // The rest of the app stays live, so the account can change or sign
       // out while the cycle runs. What follows describes THIS account's list:
       // written into another account's store, it would be false there.
       if (!stillSignedInAs(identity.pubkey)) return;
       if (out.kind !== 'published') {
         setProblem(out.kind === 'refused' && out.reason === 'private-missing'
           ? 'Nothing was published. This device also holds a private favorite that is not in this '
-            + 'list. Close this window and answer the notice about it first, then try again.'
+            + 'list. Open All favorites in the top right menu, answer the notice about it first, then try again.'
           : 'The merge was not published — the app refused the cycle rather than write over '
             + 'something it could not verify. Nothing on the relays changed. Try again in a moment.');
         return;
@@ -628,8 +560,6 @@ function RestoreBackup() {
   // Which file the check in flight belongs to. A second file chosen while the
   // first is still being checked must not receive the first one's findings.
   const checkFor = useRef(0);
-  // RESTORE publishes: the window stays open until it answers.
-  useReportFavoritesBusy('restore', busy);
 
   // What RESTORE publishes, recomputed as the boxes change, so the numbers on
   // screen are always the numbers of the list that would land.
@@ -729,7 +659,7 @@ function RestoreBackup() {
         return;
       }
       await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt, p.event.pubkey);
-      // The × stays live (see the window), so the user can sign out and in as
+      // The rest of the app stays live, so the user can sign out and in as
       // someone else while the publish runs. The steps below empty the STORE
       // and hydrate this account into it: after a switch that store is the
       // other account's, and its cached list was emptied (e2e:restorecheck §4

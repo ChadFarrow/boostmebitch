@@ -15,12 +15,13 @@
 // NOT HERE: a real signer app, a real relay, and what a phone does to a page it froze.
 import { writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, wait } from './cdp.mjs';
-import { AU, SHOTS, TRIGGER, closeHost, item, makeSigner, now, openDevice, own, person, runWorlds, show, till } from './two-devices.mjs';
+import { checker, exit, launchChrome } from './cdp.mjs';
+import { AU, SHOTS, TRIGGER, closeHost, item, makeSigner, openDevice, own, person, runWorlds, show, worldTime } from './two-devices.mjs';
 import { finalizeEvent, nip44 } from 'nostr-tools';
+import { goSettings, openFineTune, postCell } from './settings-nav.mjs';
 
 const print = (l) => console.log(l);
-const browser = await launchChrome({ name: 'sitesettings', args: ['--disable-gpu'], autoplay: true });
+const browser = await launchChrome({ name: 'sitesettings', args: ['--disable-gpu'], autoplay: true, clock: true });
 const SHOW = show(1, 'podcast', 'E2E Settings Show');
 const EP = item(SHOW, 1);
 const EPS = Array.from({ length: 10 }, (_, i) => item(SHOW, i + 1));
@@ -31,6 +32,8 @@ const CARD = `document.querySelector('[data-site-settings]')`;
 const MEET = `document.querySelector('[data-site-meeting]')`;
 
 async function world(section) {
+  const time = worldTime(); // the two devices share one time, and every wait below is of it
+  const { wait, till, now } = time;
   const lines = [];
   const t = checker((l) => lines.push(l));
   const console = { log: (l) => lines.push(l) };
@@ -48,7 +51,7 @@ async function world(section) {
   const val = (p, name) => set(p)[name]?.[0];
   const notes = () => arrived.filter((e) => dOf(e) === D);
   /** What some other device of `p` sent: `{ name: value }`, or a whole text. */
-  const plant = (p, values, { d = D, at = now() - 60, ms = Date.now() - 60_000 } = {}) => {
+  const plant = (p, values, { d = D, at = now() - 60, ms = time.ms() - 60_000 } = {}) => {
     const body = d === SHARED ? values : typeof values === 'string' ? values : { v: 1, site: 'alpha', app: 'e2e', set: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, [v, ms]])) };
     const e = finalizeEvent({ kind: 30078, created_at: at, tags: [['d', d]], content: nip44.v2.encrypt(typeof body === 'string' ? body : JSON.stringify(body), own(p)) }, p.sk);
     for (const [id, o] of relay.events) if (dOf(o) === d && o.pubkey === p.pk) relay.events.delete(id);
@@ -61,7 +64,7 @@ async function world(section) {
       '/api/by-guid': { podcast: SHOW }, '/api/feed': { podcast: SHOW, episodes: EPS }, '/api/episode-by-guid': null, '/api/audio-probe': { status: 206 },
       '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: null }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
     }[path]);
-    const d = await openDevice(browser, { name, width, signerRelay: RELAY, answer });
+    const d = await openDevice(browser, { name, width, time, signerRelay: RELAY, answer });
     const { js, tap, until } = d;
     const row = (id) => `document.querySelector('[data-menu-row="${id}"]')`;
     const press = async (el) => { await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await tap(el); };
@@ -80,10 +83,10 @@ async function world(section) {
       rec: async (p = d.p) => JSON.parse((await d.ls(`bmb:site_settings:${p.npub}`)) ?? 'null'),
       joined: (p = d.p) => till(async () => (await d.rec(p))?.joined === true, 20000),
       quiet: (p = d.p) => till(async () => { const r = await d.rec(p); return r?.joined && !r.wait.length; }, 20000),
-      async menu() { if (!(await js(`!!document.querySelector('[data-menu-row]')`))) { await tap(TRIGGER); await until(`!!${row('theme')}`, 8000); } },
-      async close() { await escape(); if (await js(`!!document.querySelector('[data-menu-row]')`)) await tap(TRIGGER); await wait(150); },
-      /** A press on a row of the account menu: theme, spam, new-badge. */
-      async flip(id) { await d.menu(); await press(row(id)); await wait(150); await d.close(); },
+      /** Back to the page before the settings. */
+      close: () => d.leave(),
+      /** A press on a row of Settings › General: theme, spam, new-badge. */
+      async flip(id) { await goSettings(js, 'general'); await press(row(id)); await wait(150); await d.close(); },
       theme: () => js(`document.documentElement.dataset.theme ?? 'dark'`),
       card: () => js(`${CARD}?.innerText ?? ''`),
       state: () => js(`${CARD}?.getAttribute('data-site-settings') ?? null`),
@@ -124,10 +127,10 @@ async function world(section) {
       await wait(8000);
       t.equal('then it is quiet: no answer from the computer', [notes().length, phone.s.calls.length, mac.s.calls.length], [1, 2, 1]);
       await mac.settings();
-      await mac.press(mac.button('Anonymous')); await mac.press(`document.querySelector('[data-nostr-send="playlists"]')`);
+      await openFineTune(mac.js); await mac.press(postCell('boosts', 'Anonymous')); await mac.press(postCell('playlists', 'My feed'));
       t.ok('the choices of "Nostr settings" too', await till(() => val(me, 'postAs') === 'site' && val(me, 'sendPlaylists') === true, 15000), await mac.said());
-      await phone.settings(); await phone.front();
-      t.ok('a screen that is open shows them', await till(() => phone.js(`document.querySelector('[data-nostr-send="playlists"]')?.getAttribute('aria-checked') === 'true'`), 15000), await phone.said());
+      await phone.settings(); await phone.front(); await openFineTune(phone.js);
+      t.ok('a screen that is open shows them', await till(() => phone.js(`!!${postCell('playlists', 'My feed')}?.querySelector(':checked') && !!${postCell('boosts', 'Anonymous')}?.querySelector(':checked')`), 15000), await phone.said());
       t.equal('the shared note was never touched', held(me, SHARED)?.id, shared.id);
       t.equal('only the note of alpha went out', [...new Set(arrived.map(dOf))], [D]);
     },
@@ -214,7 +217,7 @@ async function world(section) {
       await phone.settings();
       t.ok('...and is counted', /[12] changes? waits?\./.test(await phone.card()), await phone.card());
       const place = await phone.js(`document.querySelector('[data-now-sync]')?.innerText ?? ''`);
-      t.ok('"Keep my place" is off here, and says why', /Off here. Your other devices have it on/.test(place) && (await phone.ls(`bmb:now_sync:${me.npub}`)) === null, place);
+      t.ok('"Keep my place" is off here, and says why', /Your other devices have it on/.test(place) && (await phone.ls(`bmb:now_sync:${me.npub}`)) === null, place);
       phone.s.delay = 0; phone.s.calls.length = 0;
       await phone.press(phone.button('SYNC NOW'));
       t.ok('the next press sends them all', await till(() => val(me, 'newCount') === false, 15000), await phone.said());
@@ -264,7 +267,7 @@ async function world(section) {
       await phone.close(); reads = 0; phone.s.calls.length = 0;
       await phone.flip('theme'); await wait(8000); await phone.open(); await wait(4000);
       t.equal('no read, no request, no note', [reads, phone.s.calls.length, notes().length], [0, 0, 0]);
-      await phone.settings(); await phone.press(phone.button('REMOVE FROM NOSTR'));
+      await phone.settings(); await phone.press(phone.row('copies')); await phone.press(phone.button('REMOVE FROM NOSTR'));
       t.ok('it empties the note of alpha', await till(() => held(me)?.content === '', 15000), await phone.said());
       t.ok('...and says that the favorites choice stays', /stays on Nostr/.test(await phone.js(`document.querySelector('[data-settings-remove]')?.innerText ?? ''`)));
       t.equal('the shared note stays', held(me, SHARED)?.id, shared.id);
@@ -278,7 +281,7 @@ async function world(section) {
     async accounts() {
       console.log('\naccounts: another account on the same phone, and a sign-out');
       const me = await pair({ theme: 'light', zap: 900 }); const you = person();
-      const s = await makeSigner(RELAY, you);
+      const s = await makeSigner(RELAY, you, time);
       const become = async (p, session) => { await phone.js(`localStorage.setItem('bmb:npub', ${JSON.stringify(p.npub)}); localStorage.setItem('bmb:bunker', ${JSON.stringify(session)}); localStorage.setItem('bmb:nostr_sync:settings:${p.npub}', '1'); localStorage.setItem('bmb:nostr_sync:mutes:${p.npub}', '0'); localStorage.setItem('bmb:site_signer:${p.npub}', 'bunker'); 1`); await phone.open(); await phone.until(`!!${TRIGGER}`, 20000); };
       const mine = phone.s.session; const old = phone.s;
       // My change, seconds before the other person signs in.
@@ -319,7 +322,7 @@ async function world(section) {
       t.equal('the amount is here, and streaming is still off', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:stream_on')], ['50', null]);
       await phone.start(me, { extra: { 'bmb:stream_on': '1', 'bmb:stream_rate': '50', 'bmb:now_playing': JSON.stringify({ episode: EP, podcast: SHOW }), [`bmb:site_settings:${me.npub}`]: JSON.stringify(await phone.rec()) } });
       await phone.quiet(); await wait(2500);
-      plant(me, { streamRate: 200, rail: 'spark', theme: 'light' }, { ms: Date.now(), at: now() + 1 });
+      plant(me, { streamRate: 200, rail: 'spark', theme: 'light' }, { ms: time.ms(), at: now() + 1 });
       await phone.front();
       t.ok('with an item in the engine the theme comes', await till(async () => (await phone.theme()) === 'light', 15000), await phone.said());
       t.equal('...and the amount and the wallet wait', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:rail_pref')], ['50', null]);
@@ -341,7 +344,7 @@ async function world(section) {
       console.log('\nlater: a device that streams looked before there was a note with an amount');
       const amount = () => mac.js(`${MEET}?.innerText.replace(/\\s+/g, ' ') ?? ''`);
       const pays = async () => [await mac.ls('bmb:stream_rate'), await mac.ls('bmb:stream_on')];
-      const come = async (who, rate, more = {}) => { plant(who, { streamRate: rate, ...more }, { ms: Date.now(), at: now() + 1 }); await mac.front(); };
+      const come = async (who, rate, more = {}) => { plant(who, { streamRate: rate, ...more }, { ms: time.ms(), at: now() + 1 }); await mac.front(); };
       let me = person();
       await mac.start(me, { extra: { 'bmb:stream_on': '1', 'bmb:stream_rate': '10' } }); await mac.joined(); await mac.quiet();
       t.equal('it streams at the default, and had nothing to say', [notes().length, (await mac.rec()).doc], [0, {}]);
@@ -385,7 +388,7 @@ async function world(section) {
       const waits = () => mac.js(`document.querySelector('[data-waits-here]')?.innerText ?? ''`);
       const open1 = { 'bmb:stream_on': '1', 'bmb:stream_rate': '10', 'bmb:now_playing': JSON.stringify({ episode: EP, podcast: SHOW }) };
       const has = async () => [await mac.ls('bmb:stream_name'), await mac.ls('bmb:rail_pref')];
-      const come = async (who, values) => { plant(who, values, { ms: Date.now(), at: now() + 1 }); await wait(5600); await mac.front(); }; // it looks at most each 5 s
+      const come = async (who, values) => { plant(who, values, { ms: time.ms(), at: now() + 1 }); await wait(5600); await mac.front(); }; // it looks at most each 5 s
       let me = person(); plant(me, { streamName: 'name', rail: 'spark' });
       await mac.start(me, { extra: { ...open1, 'bmb:stream_name': 'anonymous', 'bmb:rail_pref': 'nwc' } }); await mac.meeting();
       t.ok('the window says what starts later', await till(async () => /the other device.s name on streamed sats and wallet for boosts start when you load the app again/.test(await mac.js(`${MEET}?.innerText ?? ''`))), await mac.said());
@@ -422,7 +425,7 @@ async function world(section) {
       t.equal('...and the box says so', await mac.state(), 'self');
 
       me = person(); await mac.start(me, { on: false }); await mac.settings(); await mac.press(`document.querySelector('[data-nostr-reset]')`);
-      t.ok('RESET TO DEFAULTS turns "App settings" on, and reads at once', await mac.joined(), await mac.said());
+      t.ok('RESET TO DEFAULTS turns "My settings" on, and reads at once', await mac.joined(), await mac.said());
 
       me = person(); await mac.start(me, { extra: { 'bmb:now_playing': open1['bmb:now_playing'] } }); await mac.joined();
       const rate = () => mac.js(`${AU}?.playbackRate`); const control = (l) => mac.press(`[...document.querySelectorAll('button[aria-label="${l}"]')].find((b) => b.offsetParent)`);
@@ -514,7 +517,7 @@ async function world(section) {
       t.ok('a setting of the phone reaches the computer', await till(() => val(me, 'theme') === 'light', 15000) && (await mac.front(), await till(async () => (await mac.theme()) === 'light')), await mac.said());
       t.equal('...the switch of the queue does not, and nothing goes on the list from there', [await sw(mac), await queue(mac), Object.keys(set(me)).filter((n) => /queue/i.test(n))], [null, [8], []]);
       await mac.settings();
-      t.ok('its row says so', /this switch: this device only/.test(await mac.js(`${Q}?.innerText ?? ''`)), await mac.js(`${Q}?.innerText ?? ''`));
+      t.ok('its row says so', /Each device needs this switch on/.test(await mac.js(`${Q}?.innerText ?? ''`)), await mac.js(`${Q}?.innerText ?? ''`));
       await mac.close();
       t.ok('it comes on there by a press there', await turnOn(mac), await mac.said());
       t.ok('...and the queue is one', await till(async () => same(await queue(mac), [1, 2, 3, 4, 5, 6, 7, 8]), 20000) && (await phone.front(), await till(async () => same(await queue(phone), [1, 2, 3, 4, 5, 6, 7, 8]), 20000)), `${await queue(phone)} ${await queue(mac)}`);

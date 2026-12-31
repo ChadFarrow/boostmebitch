@@ -45,7 +45,7 @@ import {
   BOOSTR_BOT, FOUNTAIN_KEY, ECHO_WINDOW_SEC, LATE_WINDOW_SEC, SHOW_BOT_WINDOW_SEC, YATA_BOT,
 } from '../lib/nostr/boost-echo.ts';
 import { GROUPS, REAL } from './boost-echo-events.mjs';
-import { parseQuoteRefs } from '../lib/nostr/note-payment.ts';
+import { notePayment, parseQuoteRefs } from '../lib/nostr/note-payment.ts';
 import { BRANDS } from '../lib/brand.ts';
 import { nip73GuidsFromTags } from '../lib/nostr/zap-request.ts';
 import { boostSentence, notePageLine } from '../lib/util.ts';
@@ -214,12 +214,11 @@ const CHADF_BOT_COPY = {
 // ── Building notes the way `buildNote` does, and editing one field ───────────
 
 function note(e, amountMsat) {
-  const tagAmount = Number(e.tags.find((t) => t[0] === 'amount')?.[1]);
   return {
     id: e.id,
     pubkey: e.pubkey,
     createdAt: e.created_at,
-    amountMsat: amountMsat !== undefined ? amountMsat : (tagAmount > 0 ? tagAmount : null),
+    amountMsat: amountMsat !== undefined ? amountMsat : notePayment(e, new Map(), () => null).amountMsat,
     episodeGuids: nip73GuidsFromTags(e.tags).episodeGuids,
     receipt: fountainReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => REAL.find((x) => x.id === id) ?? [])),
     rawEvent: e,
@@ -652,6 +651,66 @@ pinned('one bot between two payers joins them never', [r('5aa93e51'), r('243dad5
   r('54a11461', { ...at('5aa93e51', 5), msat: 1111000, content: `⚡ Boost ⚡\n\n${announcedBoost(r('243dad59')).message}\n\nBoosted 1111 sats → Homegrown Hits`,
     tags: [...real('243dad59').tags.filter((t) => 'ik'.includes(t[0])), ['app', 'Fountain'], ['amount', '1111000'], ['sender', STRANGER]] })],
 [r('243dad59')]);
+// Hopp's boostagram carries a name and no key, so candr_boost_bot can name nobody. What says who
+// paid is chadf_boostbot: it posts only what ChadF's own node SENT, so nobody else can get a note
+// from it. Without that, words and a name prove nothing: anybody can copy both.
+const [HOPP, HOPP_CANDR, HOPP_NODE] = [r('cad387e4'), r('9864e95a'), r('72eb1581')];
+const hopp = (seconds, over = {}) => again('cad387e4', seconds, over);
+const hoppCandr = (seconds, from = '', to = '', over = {}) => again('9864e95a', seconds, { ...said('9864e95a', from, to), ...over });
+const hoppNode = (seconds, over = {}) => again('72eb1581', seconds, over);
+const [NAME, OTHER] = ['ChadF and 33 others', 'Somebody Else'];
+pinned('Hopp: the listener’s own note stays, and no bot’s', [HOPP, HOPP_CANDR, HOPP_NODE], [HOPP_CANDR, HOPP_NODE], MUST_WORK);
+pinned('Hopp: …without the note of the payer’s node nothing says who paid: two cards', [HOPP, HOPP_CANDR], []);
+const NOT_THE_NODE = hoppNode(0, { pubkey: STRANGER });
+pinned('Hopp: …the same text and the same `sender` under another key says nothing either',
+  [HOPP, HOPP_CANDR, NOT_THE_NODE], [NOT_THE_NODE]);
+pinned('Hopp: …and without the listener’s own note one bot’s card stays', [HOPP_CANDR, HOPP_NODE], [HOPP_NODE], MUST_WORK);
+pinned('Hopp: a stranger copies the listener’s note: it takes no bot’s card',
+  [hopp(1, { pubkey: STRANGER }), HOPP_CANDR, HOPP_NODE], [HOPP_NODE]);
+pinned('Hopp: …and beside the listener’s own it stands alone',
+  [HOPP, hopp(1, { pubkey: STRANGER }), HOPP_CANDR, HOPP_NODE], [HOPP_CANDR, HOPP_NODE], MUST_WORK);
+pinned('Hopp: a stranger copies the note of a boost that only candr_boost_bot tells of',
+  [hopp(1, { pubkey: STRANGER }), hoppCandr(0, NAME, OTHER)], []);
+// MSP_bot writes the payer that the boostagram states, so for 1 sat it writes anybody's key and any words.
+const hoppPlanted = again('72eb1581', 3, { pubkey: MSP_ECHO.pubkey, ...said('72eb1581', NAME, OTHER),
+  tags: [...withTag(real('72eb1581').tags, 'sender', STRANGER), ['app', 'Hopp']] });
+pinned('Hopp: …also with a cheap boost that puts their key, the words and the name into another bot’s note',
+  [hopp(1, { pubkey: STRANGER }), hoppCandr(0, NAME, OTHER), hoppPlanted], [hoppPlanted]);
+pinned('Hopp: …and if ever the bot of ChadF’s node names another payer, that proves nothing',
+  [hopp(1, { pubkey: STRANGER }), HOPP_CANDR, hoppNode(0, { tags: withTag(real('72eb1581').tags, 'sender', STRANGER) })], null, { cards: 2 });
+pinned('Hopp: two people, the same words and the same sats in the same minute: the other one’s card stays',
+  [HOPP, HOPP_CANDR, HOPP_NODE, hoppCandr(4, NAME, OTHER)], [HOPP_CANDR, HOPP_NODE]);
+pinned('Hopp: …also when candr_boost_bot has not told of the listener’s boost yet',
+  [HOPP, HOPP_NODE, hoppCandr(4, NAME, OTHER)], [HOPP_NODE]);
+pinned('Hopp: …and with a note of their own as well, which nothing ties to the bot’s: three cards',
+  [HOPP, HOPP_CANDR, HOPP_NODE, hopp(4, { pubkey: STRANGER }), hoppCandr(4, NAME, OTHER)], [HOPP_CANDR, HOPP_NODE]);
+pinned('Hopp: a name that an app gives everybody is no name', [HOPP, hoppCandr(0, NAME, 'hopp.app user'), hoppNode(0, said('72eb1581', NAME, 'hopp.app user'))],
+  null, { cards: 2 });
+pinned('Hopp: one person boosts twice with the same words and sats: two cards',
+  [HOPP, HOPP_CANDR, HOPP_NODE, hopp(90), hoppCandr(90), hoppNode(90)], null, { cards: 2, ...MUST_WORK });
+pinned('Hopp: …and the second one with no public note keeps a bot’s card',
+  [HOPP, HOPP_CANDR, HOPP_NODE, hoppCandr(90), hoppNode(90)], null, { cards: 2 });
+for (const sats of ['101', '200', '1']) pinned(`Hopp: ${sats} sats in the bot’s note is another boost than 100`,
+  [HOPP, HOPP_NODE, hoppCandr(0, '100 sats', `${sats} sats`)], [HOPP_NODE]);
+pinned('Hopp: a third bot that only another bot’s note ties to the node’s is not proved by it',
+  [HOPP, HOPP_NODE, hoppCandr(450, '', '', { pubkey: real('243dad59').pubkey }), hoppCandr(800)], null, { cards: 2 });
+pinned('Hopp: other words are another boost', [HOPP, HOPP_NODE, hoppCandr(0, 'testing hopp', 'testing hopp 2')], [HOPP_NODE]);
+pinned('Hopp: another episode is another boost', [HOPP, HOPP_NODE, hoppCandr(0, '', '', { tags: withItem(real('9864e95a').tags, 'another') })], [HOPP_NODE]);
+pinned('Hopp: the listener’s note states other sats: not the boost of the two bots',
+  [hopp(0, said('cad387e4', '⚡ 100 sats', '⚡ 200 sats')), HOPP_CANDR, HOPP_NODE], [HOPP_NODE]);
+const HOPP_COMMENT = hopp(0, said('cad387e4', '\n\n⚡ 100 sats', ''));
+pinned('Hopp: a comment of the payer with no payment takes no card, also with the very words of the boost',
+  [HOPP_COMMENT, HOPP_NODE], []);
+pinned('Hopp: …and two bots’ notes beside it are one card as ever', [HOPP_COMMENT, HOPP_CANDR, HOPP_NODE], [HOPP_NODE]);
+const quiet = (over, from, to) => again(over, 0, said(over, from, to));
+pinned('Hopp: a boost with no message: the name, the sats and the node', [quiet('cad387e4', 'testing hopp\n\n', ''),
+  quiet('9864e95a', ' saying "testing hopp"', ''), quiet('72eb1581', 'testing hopp\n\n', '')], null, { cards: 1, ...MUST_WORK });
+pinned('Hopp: …and of two people, the other one’s card stays', [quiet('cad387e4', 'testing hopp\n\n', ''),
+  quiet('9864e95a', `${NAME} boosted 100 sats saying "testing hopp"`, `${OTHER} boosted 100 sats`), quiet('72eb1581', 'testing hopp\n\n', '')], null, { cards: 2 });
+// The payer boosts twice, the second time without an account: the website's note is that boost's only card.
+const WRATH_NODE = r('649e6cfa', { pubkey: real('72eb1581').pubkey, tags: withTag(real('649e6cfa').tags, 'sender', real('72eb1581').tags.find((t) => t[0] === 'sender')[1]) });
+pinned('the bot of the payer’s node takes no website’s note off the page',
+  [r('fec1ae10', { pubkey: real('cad387e4').pubkey }), written('649e6cfa', BRANDS.buddy, WRATHFUL), WRATH_NODE], [WRATH_NODE]);
 const call = (impl, v) => {
   try {
     const hidden = impl === 'real' ? boostEchoIds(...v.args) : (v.kind === 'text' ? naiveText : naive)(...v.args);

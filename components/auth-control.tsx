@@ -7,9 +7,13 @@ import { isGoogleAuthConfigured, preloadGis, startGoogleSignIn } from '@/lib/nos
 import { isLikelyAndroid, isLikelyIOS } from '@/lib/nostr';
 import { hasAnyWallet } from '@/lib/v4v/wallets';
 import { WalletBalanceChip } from './wallet-balance';
-import { ThemeMenuRow, ThemeToggle } from './theme-toggle';
-import { SpamMenuRow } from './spam-toggle';
-import { NewBadgeMenuRow } from './new-badge-toggle';
+import { usePathname, useRouter } from 'next/navigation';
+import { rememberListPlace } from '@/lib/list-place';
+import { putStep } from '@/lib/page-step';
+import { SETTINGS_PATH, originOf } from '@/lib/settings-groups';
+import { BugIcon } from './icons';
+import { MenuRowFrame, RowChevron } from './menu-row';
+import { ThemeRow } from './theme-toggle';
 import { BugReportModal } from './bug-report-modal';
 import { useRoomAboveDock } from './use-room-above-dock';
 import { ScrollCue, useScrollCue } from './scroll-cue';
@@ -19,8 +23,9 @@ import { ScrollCue, useScrollCue } from './scroll-cue';
 // Nostr identity. This component renders:
 //   • the wallet balance chip inline once a wallet is connected (opens the
 //     wallet modal),
-//   • a single "Sign in ▾" dropdown listing both options when NOTHING is
-//     connected, or a direct button for whichever one remains,
+//   • a "Sign in ▾" dropdown while there is no Nostr account, with the two sign-ins,
+//     the wallet (where none is connected), the theme and the way to the settings,
+//   • a direct "Connect wallet" button where only the wallet is missing,
 //   • nothing (delegating to <NostrAuth>'s AccountMenu) once both are set.
 // The Nostr account menu itself is still owned/rendered by <NostrAuth>, which
 // sits right after this in the header; both modals' open-state lives in the
@@ -84,6 +89,19 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
       document.removeEventListener('keydown', onKey);
     };
   }, [menuOpen]);
+
+  const router = useRouter();
+  const pathname = usePathname();
+  const onSettings = pathname === SETTINGS_PATH || pathname.startsWith(`${SETTINGS_PATH}/`);
+  useEffect(() => { if (menuOpen) router.prefetch(SETTINGS_PATH); }, [menuOpen, router]);
+  function openSettings() {
+    setMenuOpen(false);
+    if (!onSettings) {
+      putStep(SETTINGS_PATH, originOf(pathname, window.location.search));
+      rememberListPlace();
+    }
+    router.push(SETTINGS_PATH);
+  }
 
   const authTriggerRef = useRef<HTMLButtonElement | null>(null);
   const authMenuRef = useRef<HTMLDivElement | null>(null);
@@ -155,8 +173,11 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
         </button>
       )}
 
-      {/* Nothing connected → one combined dropdown with both logins. */}
-      {!walletConnected && needNostr && (
+      {/* No account → one dropdown, with a wallet or without one. Until 2026-12-27 a connected
+          wallet turned it into a bare "Sign in" button and a theme icon, so that state had no way
+          to report a bug, and would have had none to the settings. Over the player a connected
+          wallet keeps the plain button: its menu would hold one row. */}
+      {needNostr && !(overlay && walletConnected) && (
         <>
           <button
             ref={authTriggerRef}
@@ -168,62 +189,46 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
               if (googleConfigured) preloadGis();
               setMenuOpen((o) => !o);
             }}
-            className={`${trigger} gap-[calc(0.25*var(--header-rem))]${overlay ? '' : ' hit-44'}`}
+            className={`${trigger} gap-[calc(0.25*var(--header-rem))]${overlay ? '' : ' hit-44'} ${walletConnected ? 'max-sm:text-[length:calc(0.875*var(--header-rem))]' : ''}`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
           >
-            <span>Sign in</span>
-            <span className="opacity-50 text-[11px]">{menuOpen ? '▴' : '▾'}</span>
+            {/* Beside the wallet chip a phone has room for the ◆ alone. */}
+            {walletConnected && <span aria-hidden className="text-nostr">◆</span>}
+            <span className={walletConnected ? 'sr-only sm:not-sr-only' : ''}>Sign in</span>
+            <span aria-hidden className="opacity-50 text-[11px]">{menuOpen ? '▴' : '▾'}</span>
           </button>
           {menuOpen && (
             <div
               ref={authMenuRef}
               role="menu"
-              className="absolute right-0 top-full mt-2 w-60 card bg-ink p-2 z-40 shadow-xl overflow-y-auto overscroll-contain"
+              className="absolute right-0 top-full mt-2 w-[min(300px,calc(100vw-2rem))] card bg-ink p-4 z-40 shadow-xl overflow-y-auto overscroll-contain"
               style={authMenuRoom ? { maxHeight: authMenuRoom } : undefined}
             >
               {/* Order: the two Nostr-identity options first (Nostr proper, then
                   Google, which also ends in a Nostr identity — it just mints the
                   key for you), wallet last since it's a different axis entirely:
                   Lightning with no identity at all. */}
-              <button
-                role="menuitem"
-                onClick={() => { setMenuOpen(false); setSignInOpen(true); }}
-                className="w-full text-left px-3 py-2 rounded hover:bg-bone/5 transition flex items-start gap-2 text-sm"
-              >
-                {/* Fixed-width, centred glyph column: ◆ / ◉ / ⚡ have different
-                    advance widths (⚡ is an emoji and widest), so without it the
-                    three labels start at three different x positions. leading-5
-                    matches text-sm's line box, so items-start lands the glyph on
-                    the TITLE's line rather than centring it against the whole
-                    two-line block — which is what put it beside the subtitle. */}
-                <span className="text-nostr w-4 shrink-0 text-center leading-5">◆</span>
-                <span className="flex flex-col">
-                  <span>Sign in with Nostr</span>
-                  {/* Names the prerequisite rather than the benefit. The benefits
-                      ("notes, favorites, sync") are identical to the Google
-                      option's, so leading with them gave no basis to choose.
+              {/* The subtitle names the prerequisite rather than the benefit. The benefits
+                  ("notes, favorites, sync") are identical to the Google option's, so leading with
+                  them gave no basis to choose.
 
-                      NAMING THE PHONE'S SIGNER HERE IS WHY THERE IS NO SECOND
-                      ROW. Clave had one of its own for a while, on the argument
-                      that reaching it cost three taps. It did not: this row
-                      already lands on the Remote Signer tab — an iPhone has no
-                      extension, so `hasExt` is false and that is the default
-                      view — and the Clave box is the first thing in it. The
-                      extra row was a second door into the same room, and the
-                      cost of one was a menu that listed the same sign-in twice.
-                      So the signer goes in the subtitle instead, where it does
-                      the one job the row actually did: telling someone who owns
-                      Clave that this is their way in. */}
-                  <span className="text-[11px] text-muted">
-                    {ios
-                      ? 'Already have a key — Clave, Primal or an extension'
-                      : android
-                        ? 'Already have a key — Amber, Primal or an extension'
-                        : 'Already have a key — extension or signer'}
-                  </span>
-                </span>
-              </button>
+                  NAMING THE PHONE'S SIGNER HERE IS WHY THERE IS NO SECOND ROW. Clave had one of
+                  its own for a while; it was a second door into the same room, because this row
+                  already lands on the Remote Signer tab on an iPhone. So the signer goes in the
+                  subtitle, where it tells someone who owns Clave that this is their way in. */}
+              <MenuRowFrame
+                role="menuitem"
+                id="sign-in"
+                glyph="◆"
+                label="Sign in with Nostr"
+                value={ios
+                  ? 'Already have a key — Clave, Primal or an extension'
+                  : android
+                    ? 'Already have a key — Amber, Primal or an extension'
+                    : 'Already have a key — extension or signer'}
+                onClick={() => { setMenuOpen(false); setSignInOpen(true); }}
+              />
               {/* A peer of the option above, not a detail inside it. This used to
                   live only INSIDE the sign-in modal, which meant the people it
                   exists for had to first pick "Sign in with Nostr" to reach the
@@ -235,8 +240,19 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
                   screen, not two screens: the wording is shared verbatim, so
                   change it in one place and change it in both. */}
               {googleConfigured && (
-                <button
+                <MenuRowFrame
                   role="menuitem"
+                  id="google"
+                  glyph="◉"
+                  glyphClass="text-bone"
+                  label="Continue with Google"
+                  // Names the wallet as well as the account, because the new-account branch really
+                  // does provision one (`provisionSparkFromKey`) — and without it this option reads
+                  // as strictly less capable than "Connect wallet" below, the only row that
+                  // mentions a wallet at all. A person who came to boost picked that one and ended
+                  // up with a wallet and no identity. "New here?" carries the condition: a
+                  // returning user restores the wallet they have.
+                  value="New here? Creates an account and wallet for you"
                   onClick={() => {
                     // FIRST and synchronously: this click is the only moment
                     // the browser will let the consent popup open. The panel
@@ -246,65 +262,44 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
                     setMenuOpen(false);
                     setSignInOpen(true, 'google');
                   }}
-                  className="w-full text-left px-3 py-2 rounded hover:bg-bone/5 transition flex items-start gap-2 text-sm"
-                >
-                  <span className="text-bone w-4 shrink-0 text-center leading-5">◉</span>
-                  <span className="flex flex-col">
-                    <span>Continue with Google</span>
-                    {/* Names the wallet as well as the account, because the
-                        new-account branch really does provision one
-                        (`provisionSparkFromKey`) — and without it this option
-                        reads as strictly less capable than "Connect wallet"
-                        below, the only row that mentions a wallet at all. A
-                        person who came to boost picked that one and ended up
-                        with a wallet and no identity. Only the NEW-account
-                        branch derives a wallet; a returning user restores the
-                        one they have, so "New here?" carries the condition for
-                        both halves of the sentence, not just the account. */}
-                    <span className="text-[11px] text-muted">New here? Creates an account and wallet for you</span>
-                  </span>
-                </button>
+                />
               )}
-              <button
-                role="menuitem"
-                onClick={() => { setMenuOpen(false); setWalletOpen(true); }}
-                className="w-full text-left px-3 py-2 rounded hover:bg-bone/5 transition flex items-start gap-2 text-sm"
-              >
-                <span className="text-bolt w-4 shrink-0 text-center leading-5">⚡</span>
-                <span className="flex flex-col">
-                  <span>Connect wallet</span>
-                  <span className="text-[11px] text-muted">Boost with Lightning — no Nostr needed</span>
-                </span>
-              </button>
-              {/* Below a rule, because it is not a fourth way to sign in. It is
-                  here at all because search, playback and favorites all work
-                  signed out, so hosting the theme control only where an
-                  identity exists would take it away from every visitor who
-                  hasn't got one — the same reason the tab bar's Favorites tab is not gated
-                  on `identity`. Leaves the menu open: you want to see the
-                  palette land. */}
-              {/* Not in the overlay form: the fullscreen player is a media
-                  surface with its own chrome, and a palette switch inside it
-                  was asked to go. Every route that renders this menu without
-                  `overlay` still carries it. */}
+              {!walletConnected && (
+                <MenuRowFrame
+                  role="menuitem"
+                  id="connect-wallet"
+                  glyph="⚡"
+                  glyphClass="text-bolt"
+                  label="Connect wallet"
+                  value="Boost with Lightning — no Nostr needed"
+                  onClick={() => { setMenuOpen(false); setWalletOpen(true); }}
+                />
+              )}
+              {/* The rest needs no account, like search, playback and favorites, so it is here for
+                  every visitor. Not in the overlay form: the fullscreen player is a media surface
+                  with its own chrome. */}
               {!overlay && (
-                <div className="border-t border-bone/15 mt-1 pt-1">
-                  <ThemeMenuRow />
-                  <SpamMenuRow />
-                  <NewBadgeMenuRow />
-                  <button
+                <>
+                  <ThemeRow />
+                  <MenuRowFrame
                     role="menuitem"
-                    type="button"
+                    id="settings"
+                    glyph="⚙"
+                    glyphClass="text-bone"
+                    label="Settings"
+                    value="Payments, favorites, what you see"
+                    onClick={openSettings}
+                    trailing={<RowChevron />}
+                  />
+                  <MenuRowFrame
+                    role="menuitem"
+                    id="bug"
+                    glyph={<BugIcon />}
+                    glyphClass="text-bone"
+                    label="Report a bug"
                     onClick={() => { setMenuOpen(false); setReporting(true); }}
-                    className="w-full text-left px-3 py-2 rounded hover:bg-bone/5 transition flex items-start gap-2 text-sm"
-                  >
-                    <span className="text-bone w-4 shrink-0 text-center leading-5">✎</span>
-                    <span className="flex flex-col">
-                      <span>Report a bug</span>
-                      <span className="text-[11px] text-muted">Tell us what went wrong</span>
-                    </span>
-                  </button>
-                </div>
+                  />
+                </>
               )}
               <ScrollCue shown={authMenuCue.shown} bottom={authMenuCue.bottom} />
             </div>
@@ -333,25 +328,11 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
         </button>
       )}
 
-      {/* Only Nostr is missing → direct sign-in button.
-          This is the ONE state with no dropdown anywhere in the header:
-          <AccountMenu> needs an identity and the combined sign-in menu only
-          renders when nothing at all is connected. So the bare theme icon
-          comes back here, and only here — moving a control into a menu is an
-          improvement only where the menu exists. The overlay form drops it
-          with the rest of the theme control; the header on `/` is one tap
-          away and still carries it. */}
-      {walletConnected && needNostr && (
-        <>
-          <button
-            onClick={() => setSignInOpen(true)}
-            className={`${trigger} gap-2 ${overlay ? '' : 'max-sm:text-[length:calc(0.875*var(--header-rem))]'}`}
-          >
-            <span className="text-nostr">◆</span>
-            <span className="hidden sm:inline">Sign in</span>
-          </button>
-          {!overlay && <ThemeToggle />}
-        </>
+      {overlay && walletConnected && needNostr && (
+        <button onClick={() => setSignInOpen(true)} className={`${trigger} gap-2`}>
+          <span className="text-nostr">◆</span>
+          <span className="hidden sm:inline">Sign in</span>
+        </button>
       )}
 
       {/* Outside the menu's `menuOpen &&` block, like <AccountMenu>'s profile

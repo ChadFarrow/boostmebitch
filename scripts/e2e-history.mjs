@@ -25,8 +25,8 @@
 // Alt+← and ⌘← — the browser's back keys — as "previous tab" (14). Section 13
 // opens the BOOST modal and sends nothing: no wallet is connected.
 //
-// It talks to Podcast Index through the app, like a visitor: a search, a show,
-// its newest episodes and the playlists collection. Run it against a build:
+// It reads through the app, like a visitor: a search, a show, its newest episodes
+// and the playlists collection. Run it against a build:
 //
 //   npm run build && npm start          # in another terminal
 //   npm run e2e:history                 # APP_URL=… to point it elsewhere
@@ -35,27 +35,20 @@
 // The browser comes from scripts/cdp.mjs: CHROME_PATH, else the usual install
 // paths; muted, on a free debug port, and closed on any exit.
 import { MINI_BAR, WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { ALBUM, PUBLISHER as PUBLISHER_FEED, SINGLES, TALK_A, TALK_B, fixedMedia } from './fixed-feeds.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const MOBILE = process.argv.includes('--mobile');
 await requireApp(`${APP}/privacy`,
   `Nothing is serving ${APP}. Start it with \`npm start\` (after \`npm run build\`) in another terminal.`);
 
-/**
- * A PODCAST, not music: a music feed's rows are tracks, and a tap plays the
- * track instead of opening an episode view. "podcasting 2.0" was the first
- * query tried, and its top hit was the "Top 100 (Music)" playlist. Podnews
- * Weekly Review publishes every week; any other non-music hit is the fallback.
- * A playlist row is told by its stamp's `data-stamp`, not by a `♫` in its text:
- * the stamp's glyph is an SVG now, so no row's text carries one.
- */
-const QUERY = 'podnews weekly review';
-const PICK_SHOW = `(() => {
-  const rows = [...document.querySelectorAll('aside li > button')];
-  return rows.find((b) => /podnews weekly review/i.test(b.textContent)) ?? rows.find((b) => !b.querySelector('[data-stamp="playlist"]'));
-})()`;
+// A PODCAST, not music: a music feed's rows are tracks, and a tap plays the track instead of opening
+// an episode view. The shows are invented (scripts/fixed-feeds.mjs); /playlists is the real list.
+const QUERY = TALK_A.title;
+const PICK_SHOW = `[...document.querySelectorAll('aside li > button')].find((b) => b.textContent.includes(${JSON.stringify(TALK_A.title)}))`;
 
-const browser = await launchChrome({ name: 'history', args: ['--window-size=1200,900'] });
+const media = await fixedMedia();
+const browser = await launchChrome({ name: 'history', args: ['--window-size=1200,900', ...media.args] });
 const t = checker();
 const exceptions = [];
 
@@ -122,7 +115,7 @@ async function tab(page) {
     const ok = await click(`[...document.querySelectorAll('section.card button')].find((b) => !b.getAttribute('aria-label') && b.textContent.trim().startsWith(${JSON.stringify(title.slice(0, 30))}))`);
     return ok ? title : null;
   };
-  return { send, js, until, view, step, behind, count, click, clickBack, openFirstEpisode };
+  return { on: page.on, send, js, until, view, step, behind, count, click, clickBack, openFirstEpisode };
 }
 
 const A = await tab(browser.page);
@@ -261,7 +254,10 @@ console.log('8. a reload, then back: the URL restore takes over');
 await A.send('Page.reload');
 t.ok('the reload restored the episode view', await A.until(`document.readyState === 'complete' && ${EPISODE_UP}`, 30000));
 await A.step(-1);
-t.ok('back → the show view', await A.until(SHOW_UP, 30000));
+// The reload restored `/?podcast=…` from its URL, so both entries are under the Podcasts tab now (as in
+// section 9): the results of the search are gone, and the link names the tab.
+t.ok('back → the show view, under its tab', await A.until(SHOW_LINKED, 30000), await A.js(`location.href + ' ' + document.querySelector('main')?.innerText.slice(0, 200)`));
+t.equal('…at the address of the tab', await A.js('location.pathname'), '/podcasts/view');
 v = await A.view();
 t.equal('…of this show', [v.podcast, v.episode], [show, null]);
 
@@ -288,7 +284,7 @@ console.log('10. the publisher aside is a view too: back from one of its feeds r
 // A `?publisher=` link is the one way into the aside that does not depend on
 // what a search happens to return. Its back step is the `flushSync` path in
 // `<HomePage>`'s popstate handler: the store half AND the aside, in one commit.
-const PUBLISHER = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/refs/heads/main/docs/chadf-musicl-publisher.xml';
+const PUBLISHER = PUBLISHER_FEED.url;
 const C = await tab(await browser.openTab('about:blank'));
 await wait(500);
 const pubBase = await C.count();
@@ -405,6 +401,11 @@ console.log('12. "← back to <origin>" steps back to the page that handed the s
 // behind is that page (`stepBackToOrigin`, lib/view-history.ts).
 const E = await tab(await browser.openTab('about:blank'));
 await wait(500);
+// The roster is given here: a test server has no saved one and builds it from the whole index, which
+// can take longer than this test waits. What is under test is the way back to it.
+const ROSTER = [ALBUM, ...SINGLES.slice(0, 4)].map((S) => ({ id: S.id, podcastGuid: S.guid, title: S.title, author: S.author, image: S.image, url: S.url, medium: 'music', newestItemPubdate: S.items[0].at, episodeCount: S.items.length }));
+E.on((m) => { if (m.method === 'Fetch.requestPaused') void E.send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify({ answered: true, albums: ROSTER })).toString('base64') }); });
+await E.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/demu', requestStage: 'Request' }] });
 await E.send('Page.navigate', { url: `${APP}/demu` });
 // An album's row is the unlabelled button in its <li>; the cover's ▶ beside it plays.
 const DEMU_LISTED = `document.querySelectorAll('main button[aria-label^="Play "]').length > 3`;
@@ -442,9 +443,8 @@ console.log('13. an open modal is a step: back closes it, and its own close step
 // Back with a modal open stepped the page BEHIND the modal: the sign-in modal
 // stayed up over the previous view, and the boost modal went away with the view
 // that owned it. Now each open modal is an entry (components/use-modal-history.ts).
-// Bowl After Bowl carries a value block, so its show page has BOOST; the boost
+// The show carries a value block, so its page has BOOST; the boost
 // modal is only OPENED here — no wallet is connected, and nothing is sent.
-const BOWL = '2d418249-453a-5714-8abc-5b657570b641';
 const F = await tab(await browser.openTab('about:blank'));
 await wait(500);
 const DIALOGS = `document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])').length`;
@@ -456,7 +456,7 @@ const escape = async (P) => {
     await P.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   }
 };
-await F.send('Page.navigate', { url: `${APP}/?podcast=${BOWL}` });
+await F.send('Page.navigate', { url: `${APP}/?podcast=${TALK_B.guid}` });
 t.ok('a value show opened, with BOOST', await F.until(`${SHOW_LINKED} && !!${BOOST_BTN}`, 30000));
 await F.js(MARK);
 await wait(800);
@@ -522,10 +522,10 @@ t.ok('Cancel closed the boost modal', await F.until(`${DIALOGS} === 0`, 5000));
 await wait(500);
 t.equal('…stepping back off its entry', [await index(F), await F.behind()], [fIndex, fBehind]);
 
-const signIn = `[...document.querySelectorAll('button')].find((b) => /^Sign in/.test(b.textContent.trim()))`;
-await F.click(signIn);
-t.ok('the account menu offers "Sign in with Nostr"', await F.until(`[...document.querySelectorAll('[role^="menuitem"]')].some((m) => /Sign in with Nostr/.test(m.textContent))`, 5000));
-await F.click(`[...document.querySelectorAll('[role^="menuitem"]')].find((m) => /Sign in with Nostr/.test(m.textContent))`);
+// With a wallet and no account the header has one button, "◆ Sign in", and it opens the modal itself:
+// the menu with "Sign in with Nostr" is for a visitor with neither (`<AuthControl>`).
+const signIn = `[...document.querySelectorAll('header button')].find((b) => /^◆\\s*Sign in$/.test(b.textContent.trim()))`;
+t.ok('◆ Sign in was there to press', await F.click(signIn));
 t.ok('the sign-in modal opened', await F.until(`${DIALOGS} === 1`, 5000));
 await wait(300);
 await F.step(-1);
@@ -535,9 +535,8 @@ t.ok('…the show view still there', await F.until(SHOW_LINKED, 3000));
 
 // Over the fullscreen player: its entry and the modal's stack. The player's
 // own BOOST opens the modal; back closes the modal and leaves the player up,
-// and the next back closes the player. The show's first row can be a pending
-// live item, so the episode is a numbered one.
-const EPISODE_ROW = `[...document.querySelectorAll('section.card button')].find((b) => !b.getAttribute('aria-label') && /^Episode \\d+/.test(b.textContent.trim()))`;
+// and the next back closes the player.
+const EPISODE_ROW = `[...document.querySelectorAll('section.card button')].find((b) => !b.getAttribute('aria-label') && /^Talk B Episode \\d+/.test(b.textContent.trim()))`;
 t.ok('a numbered episode was there to open', await F.until(`!!${EPISODE_ROW}`, 15000) && await F.click(EPISODE_ROW));
 t.ok('the episode view came up', await F.until(EPISODE_UP, 15000));
 const epUrl = await F.js('location.href');

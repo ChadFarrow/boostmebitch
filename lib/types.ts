@@ -69,7 +69,9 @@ export interface ValueTimeSplit {
    * lookup missed, failed or was never made. Not `remoteItem.medium`, which is what
    * the HOST declared and which streaming labels read; see `withFeedMediums`. A
    * track favorite falls back to it only when the host declared none
-   * (`trackFavoriteMedium`). **Nothing may pay by it.**
+   * (`trackFavoriteMedium`). **It never picks who is paid.** It is one proof that a
+   * window is a song, which picks between the listener's own two streaming amounts
+   * (`isProvenSong`).
    */
   feedMedium?: string;
   /**
@@ -296,6 +298,13 @@ export interface Episode {
    */
   unresolved?: 'not-found' | 'could-not-ask';
   /**
+   * The album and the artist of a playlist's track, for the SEARCH BOX of the list and for nothing
+   * else: never shown, never a name in a payment or a note. They come from the StableKraft
+   * database (`lib/playlist-db-map.ts`), a crawl that can be months old. `feedTitle` is what a
+   * payment and the player read, and those rows leave it empty.
+   */
+  searchText?: string;
+  /**
    * The `<podcast:txt purpose="episode">` caption this row sat under in a
    * playlist, when the feed published one. A HEADING, not an identifier: it is
    * free text the playlist author wrote, it is not unique, and nothing may key
@@ -436,6 +445,18 @@ export interface Boostagram {
   eventGuid?: string;
   blockGuid?: string;
   eventAPI?: string;
+  /**
+   * EXPERIMENTAL. What the person chose about posting this payment to Nostr, so that a receiver
+   * can respect it. `true`: the choice on the screen was to post ("My feed" and "Anonymous", or
+   * the ticked box of somebody signed out). `false`: "Don't post", or the empty box, or "None"
+   * for streamed payments. Absent: no such choice was on the screen. It records a choice and proves nothing, because nobody signs
+   * it, and most apps never send it, so a payment without it is treated as always.
+   *
+   * Not optional, so each record that this app builds has to answer; `undefined` goes on no
+   * wire. The value is the picker's at the press, never a fixed word (`check:zapreceipt`).
+   * → docs/money-boosts.md, "The person's choice about posting"
+   */
+  nostr: boolean | undefined;
 }
 
 /**

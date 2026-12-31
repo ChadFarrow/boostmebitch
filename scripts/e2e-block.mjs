@@ -38,6 +38,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'no
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:5101');
 const DB_URL = localDbUrl();
@@ -343,16 +344,16 @@ try {
   t.equal('...and signs nothing', p.signs.filter((k) => k === 10000).length, signed);
   await p.go('/');
   await p.until(`!!document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`, 60000);
-  await p.press('button[aria-haspopup="menu"][aria-label^="Account:"]');
-  t.ok('the account menu has Muted accounts, with one person', await p.until(`/Muted accounts[\\s\\S]*1 account/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 15000));
+  await goSettings(p.js, 'general');
+  t.ok('Settings › General has Muted accounts, with one person', await p.until(`/Muted accounts[\\s\\S]*1 account/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 15000));
   for (const phone of [true, false]) {
     await p.size(phone);
     await wait(500);
-    await p.shot(`in-menu-${phone ? 'phone' : 'desktop'}`, '[data-menu-row="muted"]');
+    await p.shot(`in-general-${phone ? 'phone' : 'desktop'}`, '[data-menu-row="muted"]');
     t.equal('...and no sideways scroll and no old word', [await p.noSideways(), await p.js(OLD_WORD)], [true, null]);
   }
   await p.press('[data-menu-row="muted"]');
-  t.ok('its screen offers unmute', await p.until(`[...document.querySelectorAll('[data-muted-list] button')].some((b) => b.textContent === 'unmute')`, 5000));
+  t.ok('its list offers unmute', await p.until(`[...document.querySelectorAll('[data-muted-list] button')].some((b) => b.textContent === 'unmute')`, 5000));
   await p.shot('in-muted-accounts-desktop');
   await p.size(true);
   await wait(500);

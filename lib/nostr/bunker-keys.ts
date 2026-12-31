@@ -22,10 +22,13 @@
 // A KEY THAT CANNOT BE READ IS NOT A MISSING KEY. `readBunkerClientSk` answers
 // `error` for a failed read, and the restore turns that into `unreachable`,
 // which keeps the session and offers RECONNECT. Read as "no session", it would
-// sign the user out and throw the pointer away (`BunkerRestoreResult`).
+// sign the user out and throw the pointer away (`BunkerRestoreResult`). A phone
+// that is locked gives such an error too (`readWrapKey`, ./local-key-store.ts), so
+// both keys are read again when the person opens the app: the session's by the
+// revive (`startBunkerRevive`), the pending pairing's below.
 import { storage } from '../storage';
 import { createSealedSlot, migrateLegacySecret } from '../sealed-slot';
-import { sealDelete, sealedStoreAvailable, sealPut, sealRead } from './local-key-store';
+import { onPageSeen, pageSeen, sealDelete, sealedStoreAvailable, sealPut, sealRead } from './local-key-store';
 
 const bunkerSkSlot = createSealedSlot({
   put: (v) => sealPut('bunker-sk', v),
@@ -88,11 +91,17 @@ export function bunkerKeysReady(): Promise<void> {
   return ready;
 }
 
-if (typeof window !== 'undefined') void bunkerKeysReady();
+if (typeof window !== 'undefined') {
+  void bunkerKeysReady();
+  onPageSeen(() => {
+    if (ncSkSlot.state() === 'error' && storage.ncPending.get()) void ncSkSlot.load();
+  });
+}
 
-/** The live session's client key: `value`, `absent` (nothing stored — the
- *  pairing is unusable), or `error` (a read that failed; keep the session). */
-export async function readBunkerClientSk(): Promise<{ kind: 'value'; sk: string } | { kind: 'absent' } | { kind: 'error' }> {
+/** The live session's client key: `value`; `gone`, proven, so the pairing can never
+ *  be used again (`dead`: a record is there that will not open); or `error` (a read
+ *  that failed or proved nothing; keep the session). */
+export async function readBunkerClientSk(): Promise<{ kind: 'value'; sk: string } | { kind: 'gone'; dead: boolean } | { kind: 'error' }> {
   await bunkerKeysReady();
   // A tab still on an older build pairs again and writes its key in the plain
   // record: that key is the newer one, so it moves in and wins.
@@ -103,9 +112,13 @@ export async function readBunkerClientSk(): Promise<{ kind: 'value'; sk: string 
     v = bunkerSkSlot.peek();
     // Where nothing can be sealed (no IndexedDB; `http://<LAN-IP>`), a key that
     // is not in memory was never on disk: the session is gone, not unreachable.
-    if (v === null) return st === 'error' && sealedStoreAvailable() ? { kind: 'error' } : { kind: 'absent' };
+    // Not decided on a page that nobody sees.
+    if (v === null) {
+      return st === 'error' && (sealedStoreAvailable() || !pageSeen())
+        ? { kind: 'error' } : { kind: 'gone', dead: bunkerSkSlot.isDead() };
+    }
   }
-  return HEX64.test(v) ? { kind: 'value', sk: v } : { kind: 'absent' };
+  return HEX64.test(v) ? { kind: 'value', sk: v } : { kind: 'gone', dead: true };
 }
 
 /**
