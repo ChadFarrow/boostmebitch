@@ -312,10 +312,14 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const held = useDeviceFavorite(npub, moveKey);
   useEffect(() => {
     if (!held || !moveKey) return;
+    // An entry moves only for its own account. `addFavorite` writes for the account
+    // of the store, which can be a step ahead of this render.
+    if ((useApp.getState().identity?.npub ?? null) !== npub) return;
     // 'off' as the MODE too: the settings of another device can make it 'public'
     // under a status that still says 'off', and then the cycle would publish.
     const local = !identity || (favoritesSync === 'off' && favoritesMode(identity.npub) === 'off');
-    if (!local && !(favoritesSync === 'ok' && mayAdd)) return;
+    // And a yes under another setting is no yes: see `favoritesMayAdd`.
+    if (!local && !(favoritesSync === 'ok' && mayAdd && mayAdd === favoritesMode(identity.npub))) return;
     if (!useApp.getState().favorites[guid]) {
       addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
       requestFavoritesSync(identity);

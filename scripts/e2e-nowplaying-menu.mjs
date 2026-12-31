@@ -12,9 +12,11 @@
 // WHAT IT PINS:
 //   1. The avatar in the player's bar is a menu button, and a press opens the
 //      account menu ON TOP of the player, inside the screen, at phone width.
-//   2. It is the header's menu: edit profile, my boosts, report a bug, sign out
+//   2. It is the header's menu: all favorites, downloads, settings, report a bug, sign out
 //      — and no theme link, which was asked off this screen before.
-//   3. "my boosts" closes the player and opens the boosts page.
+//   3. "Downloads" closes the player and opens /downloads.
+//   3b, 3c. PLAYLISTS=1, a build with community playlists and clips: "My playlists" and "My
+//      bookmarks" close the player and show their part of the page, also when that page is open.
 //   4. "sign out" from this menu signs out: `bmb:npub` is gone and the bar
 //      offers SIGN IN. Its own copy of the function (`useSignOut`), so it does
 //      not depend on a <NostrAuth> being mounted on the route.
@@ -29,6 +31,7 @@
 // does it; the album and its audio are answered here. NOTHING reaches a public
 // relay or Podcast Index.
 
+import { writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
@@ -149,7 +152,9 @@ const MENU = `${BAR}?.querySelector('[role="menu"]')`;
 async function signedInPlayerOpen(beforePlay = null) {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear();
+  // Both: `/playlists` on a server with no Podcast Index key leaves "Podcast Index is down" in the
+  // tab's own storage (`bmb:pi:dead`), and the show of the next load would then not open.
+  await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'nip07');
@@ -185,29 +190,24 @@ t.ok('…and on top of the player, not under it', geo.onTop, JSON.stringify(geo)
 // ---------------------------------------------------------------------------
 console.log('\n2. It is the header\'s menu');
 const items = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('button')].map((b) => b.textContent.trim().toLowerCase()))`));
-for (const want of ['edit profile', 'my boosts', 'report a bug', 'sign out']) {
+for (const want of ['all favorites', 'downloads', 'settings', 'report a bug', 'sign out']) {
   t.ok(`it offers "${want}"`, items.some((x) => x.includes(want)), JSON.stringify(items));
 }
 t.ok('no theme link on this screen', !items.some((x) => /light mode|dark mode/.test(x)), JSON.stringify(items));
 
 // ---------------------------------------------------------------------------
-console.log('\n2b. "Who can see them" opens the Your favorites window ABOVE the player');
-await js(`${MENU}.querySelector('[data-menu-row="fav-privacy"]').click()`);
-t.ok('the window opens and the menu closes', await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
-const above = JSON.parse(await js(`JSON.stringify((() => { const d = document.querySelector('[data-fav-settings]').closest('[role="dialog"]');
-  const r = d.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 20);
-  return { onTop: !!hit && d.contains(hit), player: !!document.querySelector('[aria-label="Close fullscreen player"]') }; })())`));
-t.ok('…on top of the fullscreen player, which stays open', above.onTop && above.player, JSON.stringify(above));
-// Back (the phone's button) closes the window only: the player was a step of
-// its own before it, and stays (#556).
+console.log('\n2b. "Settings" leaves the player for the page, and Back comes to the episode again');
+// The closed player stays in the page, off the screen.
+const PLAYER_UP = `(() => { const b = document.querySelector('[aria-label="Close fullscreen player"]'); return !!b && getComputedStyle(b).visibility === 'visible' && b.getBoundingClientRect().top < innerHeight; })()`;
+t.ok('the player is up before it', await js(PLAYER_UP));
+t.ok('no setting is in the menu itself', !items.some((x) => /who can see them|backup, restore|nostr settings/.test(x)), JSON.stringify(items));
+await js(`${MENU}.querySelector('[data-menu-row="settings"]').click()`);
+t.ok('the settings page opens, and the player is closed', await until(`location.pathname === '/settings' && !!document.querySelector('[data-settings="list"]') && !${PLAYER_UP}`, 8000));
+t.ok('...the song plays on', await js(`document.querySelector('audio')?.paused === false`));
 await js('history.back()');
-t.ok('back closes the window, and the player stays', await until(`!document.querySelector('[data-fav-settings]') && !!document.querySelector('[aria-label="Close fullscreen player"]')`, 5000));
-await js(`${TRIGGER}.click()`);
-await until(`!!${MENU}`, 5000);
-await js(`${MENU}.querySelector('[data-menu-row="fav-tools"]').click()`);
-t.ok('"Backup, restore, OPML" opens it again over the player', await until(`!!document.querySelector('[data-fav-settings]')`, 5000));
-await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
-t.ok('its × closes it, back to the player', await until(`!document.querySelector('[data-fav-settings]') && !!document.querySelector('[aria-label="Close fullscreen player"]')`, 5000));
+t.ok('back leaves the settings', await until(`!location.pathname.startsWith('/settings')`, 8000));
+if (!(await js(PLAYER_UP))) await js(`document.querySelector('[aria-label^="Open fullscreen player"]')?.click()`);
+await until(PLAYER_UP, 10000); await until(`!!${TRIGGER}`, 10000); await wait(800);
 await js(`${TRIGGER}.click()`);
 await until(`!!${MENU}`, 5000);
 
@@ -226,13 +226,13 @@ for (const [name, width] of [['320', 320], ['390', 390]]) {
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 
 // ---------------------------------------------------------------------------
-console.log('\n3. "my boosts" closes the player and opens the boosts page');
+console.log('\n3. "Downloads" closes the player and opens its page');
 await js(`${TRIGGER}.click()`);
 await until(`!!${MENU}`, 5000);
 // Where the address was at the moment the player closed. A live page
 // (`/live/<npub>`, `/stream/<naddr>`) sends a CLOSING player home, and a newer
 // push discards the pending one — so the player must close only once the
-// address is already the boosts page (review of #549).
+// address is already the new page (review of #549, found on "my boosts").
 // The ROOT's class, not the ✕'s visibility: `invisible` waits out the 300 ms
 // slide, `translate-y-full` lands in the render that closes it.
 await js(`(() => { window.__closedAt = null;
@@ -240,13 +240,45 @@ await js(`(() => { window.__closedAt = null;
   const tick = () => {
     if (root.classList.contains('translate-y-full')) { window.__closedAt = location.pathname; return; }
     requestAnimationFrame(tick); }; requestAnimationFrame(tick); return 1; })()`);
-await js(`[...${MENU}.querySelectorAll('button')].find((b) => /my boosts/i.test(b.textContent)).click()`);
-t.ok('the boosts page opens', await until(`location.pathname === ${JSON.stringify(`/npub/${npub}`)}`, 15000), await js('location.pathname'));
+await js(`${MENU}.querySelector('[data-menu-row="downloads"]').click()`);
+t.ok('the page opens', await until(`location.pathname === '/downloads'`, 15000), await js('location.pathname'));
 // Closed is `invisible` on the player's root (fullscreen-player.tsx), so its ✕
 // computes `visibility: hidden`.
 t.ok('…and the player is closed, not covering it', await until(`(() => { const x = document.querySelector('[aria-label="Close fullscreen player"]'); return !x || getComputedStyle(x).visibility === 'hidden'; })()`, 5000));
-t.ok('…closed only once the address was the boosts page, so a live page cannot send it home',
-  ((await js('window.__closedAt')) ?? '').startsWith('/npub/'), await js('window.__closedAt'));
+t.ok('…closed only once the address was the new page, so a live page cannot send it home',
+  (await js('window.__closedAt')) === '/downloads', await js('window.__closedAt'));
+
+// ---------------------------------------------------------------------------
+if (process.env.PLAYLISTS) { // a build with community playlists
+  console.log('\n3b. "My playlists" closes the player and shows the section under it');
+  await signedInPlayerOpen(() => js(`(() => { document.body.style.minHeight = '3000px'; window.scrollTo(0, 60); return 1; })()`));
+  await js(`${TRIGGER}.click()`);
+  await until(`!!${MENU}`, 5000);
+  await js(`${MENU}.querySelector('[data-menu-row="my-playlists"]').click()`);
+  t.ok('the playlists page opens, and the player is closed', await until(`location.pathname === '/playlists' && !${PLAYER_UP}`, 15000), await js('location.pathname'));
+  const GAP = `Math.round(document.querySelector('#my-playlists h2').getBoundingClientRect().top - document.querySelector('nav[aria-label="Music"]').getBoundingClientRect().bottom)`;
+  await wait(1200); // past the slide, and the scroll that the player's lock puts back
+  t.ok('...with "My music playlists" just under the pinned switch', await js(`Math.abs(${GAP} - 16) <= 2`), String(await js(GAP)));
+
+  // That build has clips too.
+  console.log('\n3c. "My bookmarks" closes the player and lands on the heading of the list');
+  const HEAD = `document.querySelector('#clip-bookmarks h3')`;
+  const LANDED = `location.pathname === '/podcasts/clips' && !${PLAYER_UP} && document.activeElement === ${HEAD} && (() => { const y = ${HEAD}.getBoundingClientRect().top; return y >= document.querySelector('nav[aria-label="Podcasts"]').getBoundingClientRect().bottom && y < innerHeight / 2; })()`;
+  const where = () => js(`JSON.stringify([location.pathname + location.hash, ${PLAYER_UP}, Math.round(${HEAD}?.getBoundingClientRect().top), document.activeElement?.outerHTML.slice(0, 90)])`);
+  await signedInPlayerOpen(() => js(`(() => { document.body.style.minHeight = '3000px'; window.scrollTo(0, 60); return 1; })()`));
+  for (const from of ['from another page', 'with the clips page open under the player']) {
+    await js(`${TRIGGER}.click()`);
+    await until(`!!${MENU}`, 5000);
+    t.ok(`${from}: the row is right under "My clips"`, await js(`${MENU}.querySelector('[data-menu-row="my-clips"]').nextElementSibling?.dataset.menuRow === 'my-bookmarks'`));
+    if (process.env.SHOTS) { await wait(400); writeFileSync(`${process.env.SHOTS}/bookmarks-over-player.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
+    await js(`${MENU}.querySelector('[data-menu-row="my-bookmarks"]').click()`);
+    t.ok('...the player is closed, and the focus is on "Bookmarks", in sight', await until(LANDED, 20000), await where());
+    await wait(1200); // past the slide, and the scroll that the player's lock puts back
+    t.ok('...and it stays there, with the empty list under it', await js(`${LANDED} && !!document.querySelector('[data-clip-bookmarks-empty]')`), await where());
+    await js(`window.scrollTo(0, 0), document.querySelector('[aria-label^="Open fullscreen player"]')?.click()`);
+    await until(PLAYER_UP, 10000); await until(`!!${TRIGGER}`, 10000); await wait(800);
+  }
+}
 
 // ---------------------------------------------------------------------------
 console.log('\n4. "sign out" from this menu signs out');

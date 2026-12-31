@@ -13,7 +13,9 @@ export {
   restoreBunkerSigner,
   startBunkerRevive,
   checkSignerLink,
-  restoreLocalSigner,
+  startLocalRestore,
+  subscribeLocalKeyWait,
+  endSession,
   clearAmberSigner,
   clearBunkerSigner,
   clearLocalSigner,
@@ -30,6 +32,7 @@ export { isAmberActive, canSignUnattended, getNip44, listDecryptDefault, listDec
 // the stored key (which is what clearLocalSigner does).
 export { deactivateLocalSigner } from './signer';
 export { isKeyEphemeral } from './local-key-store';
+export { newSession, onSessionEnd, sessionEndText } from './session-end';
 export { isGoogleAuthConfigured } from './google-auth';
 export { isLikelyAndroid, isLikelyIOS, normalizeAmberPubkey } from './amber';
 export {
@@ -85,7 +88,7 @@ export { mintSummaryReceipt, type QuotedZapReceipt } from './zap-summary-receipt
 
 export {
   useNostrFeed, useVisibleNotes, visibleNotes, LocalNoteSink, type AddLocalNote,
-  SpamReplies, useSpamReplyIds, spamReplyIdsIn,
+  NotesOfShow, SpamReplies, useSpamReplyIds, spamReplyIdsIn,
 } from './use-feed';
 export { mutedWordHit } from './reply-spam';
 
@@ -120,6 +123,8 @@ export {
 } from './publish';
 
 export {
+  overOwn,
+  ownWordOnly,
   FAVORITES_KIND,
   LIST_ALT,
   showId,
@@ -202,7 +207,9 @@ export {
   type NwcBackupHead,
 } from './wallet-backup';
 
+export { sendRemovals } from './own-list';
 export { nowSyncState, removeNowPlaying, setNowSync, testSigner, type NowSyncState } from './now-playing';
+export { bookmarkSyncState, removeBookmarkList, testBookmarkSigner, type BookmarkSyncState } from './bookmark-list';
 export { queueSwitchFor, queueSyncState, testQueueSigner, type QueueSyncState } from './queue-list';
 
 export {

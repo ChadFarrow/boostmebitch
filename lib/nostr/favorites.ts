@@ -5,8 +5,10 @@ import {
   encryptForOwner, publishSignedEvent, signAndPublish,
   type PublishedNote,
 } from './publish';
-import { fetchLatestEventDetailed, type DetailedRead } from './event-queries';
-import { resend } from './read-trust';
+import { resend, supersedes } from './read-trust';
+import { afterList, asSigned, assertRemoved, bringOwnUpToDate, NO_OWN, readList, sawVersion, sendOverOwn, type ListLook, type OwnCopy } from './own-list';
+import type { OwnSend } from './own-relay';
+import { OWN_RELAY } from '../beta';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import {
   EMPTY_LOCAL,
@@ -41,6 +43,7 @@ import {
   type ParsedList,
   type PublishReason,
   type RemovalCount,
+  absenceConfirmed,
 } from './favorites-list';
 import {
   UnattendedDecryptRefused,
@@ -116,7 +119,9 @@ export interface FavoritesRead {
    */
   answered: number;
   /** Each relay's own newest copy, for `resendList`. */
-  copies: DetailedRead['copies'];
+  copies: ListLook['copies'];
+  /** What the app's own relay holds. Its version counts, and its "none" is not in `answered`. */
+  own: OwnCopy;
 
   // -- the private half -----------------------------------------------------
 
@@ -214,6 +219,7 @@ const EMPTY_READ: FavoritesRead = {
   trustworthy: true,
   answered: 0,
   copies: [],
+  own: NO_OWN,
   content: '',
   privateList: null,
   privateTags: [],
@@ -319,21 +325,10 @@ export async function fetchFavoritesList(
   queryRelays: string[],
   opts: FavoritesReadOptions = {},
 ): Promise<FavoritesRead> {
-  const { event, trustworthy, answered, copies } = await fetchLatestEventDetailed(
-    queryRelays,
-    { kinds: [FAVORITES_KIND], authors: [pubkey], limit: 1 },
-    QUERY_MAX_WAIT_MS,
-    // Belt and braces on the one read where a wrong event is worst: whatever
-    // lands here is merged over and republished under the user's key, so an
-    // event for another pubkey or kind would be laundered into their favorites.
-    //
-    // `dTag: ''` matches an event with NO `d` tag (see `acceptsEvent`), which is
-    // what kind 10333 is — a plain replaceable event, one per pubkey. Without
-    // it an addressable event that happened to share the kind would be
-    // accepted, and its `d` tag would then be dropped on republish.
-    { pubkey, kinds: [FAVORITES_KIND], dTag: '' },
-  );
-  if (!event) return { ...EMPTY_READ, trustworthy, answered };
+  // It takes no event of another pubkey or kind, and none with a `d` tag (`acceptsEvent`): what
+  // lands here is merged over and republished under the user's key.
+  const { event, trustworthy, answered, copies, own } = await readList(queryRelays, { kind: FAVORITES_KIND, pubkey }, false, QUERY_MAX_WAIT_MS, true);
+  if (!event) return { ...EMPTY_READ, trustworthy, answered, own };
 
   const priv = await readPrivateHalf(pubkey, event.content, opts);
 
@@ -348,6 +343,7 @@ export async function fetchFavoritesList(
     trustworthy: true, // an event in hand is its own proof the query worked
     answered,
     copies,
+    own,
   };
 }
 
@@ -364,25 +360,31 @@ export async function fetchFavoritesList(
  * `runHydrate`. A repair that holds back says why in the console: the person has
  * lost nothing, so it is no notice on screen.
  *
+ * The app's own relay is not one of them (`bringOwnUpToDate`). When it alone holds the newest
+ * list, the others get it from there.
+ *
  * Only the seven signed fields go out: a relay can add one of its own to the JSON.
  */
 export async function resendList(read: FavoritesRead, asked: number): Promise<void> {
-  if (new Set(read.copies.map((c) => c.event.id)).size < 2) return; // no older copy
+  const there = await read.own.later;
+  // A newer one that came late: the next read merges it.
+  if (there && supersedes(there, read.event)) return;
+  const copies = there && OWN_RELAY && there.id === read.event?.id ? [...read.copies, { relay: OWN_RELAY, event: there }] : read.copies;
+  if (new Set(copies.map((c) => c.event.id)).size < 2) return; // no older copy
   const cleared = read.answered >= asked && mayReplaceCopies(
     { tags: read.tags, privateTags: read.privateUnreadable ? null : read.privateTags },
-    read.copies.map(({ event: { tags, content } }) => ({
+    copies.map(({ event: { tags, content } }) => ({
       tags,
       privateTags: content === '' ? [] : content === read.content ? read.privateTags : null,
     })),
   );
-  const { event, relays } = resend(read.copies.map((c) => ({ ...c, cleared })));
+  const { event, relays } = resend(copies.map((c) => ({ ...c, cleared })));
   if (!event || relays.length === 0) {
     console.info(`[favorites] a relay holds an older copy of the list, and it stays: ${read.answered < asked
       ? 'not every relay answered' : 'the newest list holds much less, or an encrypted half is not open'}`);
     return;
   }
-  const { id, pubkey, created_at, kind, tags, content, sig } = event;
-  const { acceptedRelays } = await publishSignedEvent({ id, pubkey, created_at, kind, tags, content, sig }, relays);
+  const { acceptedRelays } = await publishSignedEvent(asSigned(event), relays);
   console.info(`[favorites] sent the newest list to ${relays.length} relay(s) with an older copy; ${acceptedRelays.length} took it`);
 }
 
@@ -428,6 +430,9 @@ export async function publishFavoritesTags(
    * pubkey and publishes nothing on a mismatch (`WrongSignerError`, #785).
    */
   owner: string,
+  /** The app's own relay, for the read that this list was made from: `overOwn(read)`. REQUIRED,
+   *  so that no writer forgets it. */
+  own: OwnOver,
   /** Asked after the signature, before any relay: a throw publishes nothing. */
   beforePublish?: () => Promise<void>,
 ): Promise<PublishedNote> {
@@ -436,12 +441,24 @@ export async function publishFavoritesTags(
   if (!owner) throw new Error('[favorites] no owner pubkey for this publish — nothing published');
   const template: EventTemplate = {
     kind: FAVORITES_KIND,
-    created_at: nextCreatedAt(Date.now() / 1000, readCreatedAt),
+    created_at: nextCreatedAt(own.alone ? 0 : Date.now() / 1000, readCreatedAt),
     tags,
     content,
   };
-  return assertPublished(await signAndPublish(template, relays, { owner, beforePublish }), 'favorites');
+  const note = assertPublished(await signAndPublish(template, relays, { owner, beforePublish, own: own.send }), 'favorites');
+  sawVersion({ kind: FAVORITES_KIND, pubkey: owner }, note.event);
+  return note;
 }
+
+/** Only the app's own relay gave this version, and too few of the others (`asked`) answered to say
+ *  that they hold no newer one. */
+export const ownWordOnly = (read: FavoritesRead, asked: number) =>
+  read.own.alone && !absenceConfirmed({ answered: read.answered, asked });
+
+/** The send to the app's own relay of a list that was made from `read`. `alone`: only that relay
+ *  gave `read`, and then the date of the new one is right after it (`dateOver`, own-list.ts). */
+export interface OwnOver { send: OwnSend | null; alone: boolean }
+export const overOwn = (read: FavoritesRead): OwnOver => ({ send: sendOverOwn(read.own, read.event), alone: read.own.alone });
 
 /** The user answered again while the signer held the signature. */
 class OverruledError extends Error {}
@@ -461,8 +478,15 @@ export interface SyncOptions {
   sawList?: () => boolean;
   /** Called with the new baseline once the event lands. */
   onSynced: (baseline: FavoritesBaseline) => void;
-  /** Called just before `onSynced`: may a later publish that nobody pressed for add to this list (`mayAddUnasked`)? */
-  onMayAdd?: (may: boolean) => void;
+  /**
+   * The app's own relay (own-list.ts). `alone`: this cycle saves over a version that only that
+   * relay gave, called before `onSynced`. Else: a relay of the list gave the version, called after
+   * the read and before `baseline`. See `agreedBefore`.
+   */
+  onOwnRelay?: (alone: boolean, read: FavoritesRead) => void;
+  /** Called just before `onSynced`: may a later publish that nobody pressed for add to this
+   *  list (`mayAddUnasked`)? The setting that the yes is for, or null. */
+  onMayAdd?: (under: FavoritesPrivacy | null) => void;
   /**
    * Called instead of publishing when the read came back untrustworthy. The
    * skip is correct but invisible, and a heart-tap that never propagates looks
@@ -656,6 +680,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // Signed out, or another account, while the signer held the read: `local()` is
   // somebody else's list now. `runHydrate` stops at the same place.
   if (opts.stillOurs && !opts.stillOurs()) return null;
+  if (read.exists && !read.own.alone) opts.onOwnRelay?.(false, read);
 
   // THE LIST'S OWN ANSWER OUTRANKS THIS DEVICE'S SETTING.
   //
@@ -686,6 +711,17 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   if (opts.userChose && !opts.withdraw && mode !== stored) {
     // With `covers` the half can be open: the list turned private meanwhile.
     if (read.privateUnreadable) opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : 'private-unreadable');
+    return null;
+  }
+  // WHAT MUST LEAVE EVERY RELAY: a removal, and a switch to Private while entries stand in plain
+  // text. Neither is decided on a version that the app's own relay alone gave, and neither is done
+  // when that relay alone took it. In review (2026-12-31) a removal made from its old copy, dated
+  // now, went over a newer list on every relay that came back before the signature; and a switch
+  // in an outage closed its dialog while the others still showed the whole list.
+  const takesOff = !!opts.withdraw || (mode === 'private' && !!opts.userChose && read.tags.some((t) => t[0] === 'i'));
+  if (takesOff && ownWordOnly(read, opts.relays.length)) {
+    opts.onDegraded?.('degraded');
+    console.warn('[favorites] only the own relay gave the list, so nothing is taken off');
     return null;
   }
   // The one press that makes private entries public, by its name.
@@ -984,8 +1020,11 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // Nothing to say: the relay already holds exactly these bytes. Still record
     // the baseline — without it the first unfavorite on this device has nothing
     // to diff against and silently fails to propagate.
-    opts.onMayAdd?.(mayAddUnasked({ exists: read.exists, tags: read.tags, mode }));
+    opts.onMayAdd?.(mayAddUnasked({ exists: read.exists, tags: read.tags, mode }) ? stored : null);
     opts.onSynced(claims);
+    // The relays of the list hold them. The app's own one can hold an older list still, and
+    // "remove my entries" must not leave them there.
+    bringOwnUpToDate(read.own, read.event);
     return null;
   }
 
@@ -1057,12 +1096,16 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // "no": `onSynced` does not run, so the baseline still lacks the change and
     // this account's next cycle publishes it under its own key, as #785 keeps
     // a mute change.
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey,
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey, takesOff ? { send: afterList(overOwn(read).send), alone: false } : overOwn(read),
       async () => { if (overruled()) throw new OverruledError(); });
+    // Off the app's own relay alone is not "off the relays".
+    if (takesOff) assertRemoved(published, opts.withdraw ? 'favorites removal' : 'favorites');
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
-    opts.onMayAdd?.(mayAddUnasked({ exists: true, tags: plan.tags, mode }));
+    opts.onMayAdd?.(mayAddUnasked({ exists: true, tags: plan.tags, mode }) ? stored : null);
+    // Taken off with a relay of the list: these claims are the agreed ones, and no older ones count.
+    if (read.own.alone) opts.onOwnRelay?.(!takesOff, read);
     opts.onSynced(claims);
     // Our own write: the next load reads these exact bytes back, and must not
     // spend a signer request to learn what it just encrypted.

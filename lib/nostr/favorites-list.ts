@@ -1292,6 +1292,38 @@ export function baselineOfList(list: ParsedList | null | undefined): FavoritesBa
 }
 
 /**
+ * The claims after an outage (`agreedBefore`, favorites-sync.ts): the ones from BEFORE it, plus
+ * each LATER one that the version now read still names. A version that this device made names them
+ * all, so to take off a favorite of the outage is a removal and not another app's entry. A newer
+ * list from elsewhere does not name it, and it is added there. What was taken off in the outage
+ * is in `before` still, so it is taken off that list too. When that list does not name it any more,
+ * nothing is left to take off: a heart set on it again is a new one.
+ *
+ * `hidden` null: the encrypted half did not open, so nobody can say what it names, and its claims
+ * stay as they are. The ones from before wait for the read that opens it.
+ */
+export function claimsAfterOutage(
+  before: FavoritesBaseline, later: FavoritesBaseline, open: ParsedList, hidden: ParsedList | null,
+): FavoritesBaseline {
+  const join = (was: string[] = [], since: string[] = [], on: string[]) => {
+    const names = new Set(on);
+    const bare = new Set(on.map(bareClaim));
+    const claimed = new Set(since);
+    // The pair. When one side tells no show, the item guid alone matches, as in `namedBy`.
+    const named = (c: string) => names.has(c) || names.has(bareClaim(c)) || (bareClaim(c) === c && bare.has(c));
+    return [...new Set([...was.filter((c) => claimed.has(c) || named(c)), ...since.filter(named)])];
+  };
+  const pub = baselineOfList(open);
+  const priv = hidden && baselineOfList(hidden);
+  return {
+    feeds: join(before.feeds, later.feeds, pub.feeds),
+    items: join(before.items, later.items, pub.items),
+    privateFeeds: priv ? join(before.privateFeeds, later.privateFeeds, priv.feeds) : later.privateFeeds,
+    privateItems: priv ? join(before.privateItems, later.privateItems, priv.items) : later.privateItems,
+  };
+}
+
+/**
  * What a cycle that publishes WITHOUT PAINTING may claim: the entries this
  * device holds, and the ones it claimed before.
  *

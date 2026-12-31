@@ -67,13 +67,16 @@ export function fieldsOf(l: Limits): Record<string, Field> {
     rail: { label: 'Wallet for boosts', dflt: null, ok: oneOf('nwc', 'spark', 'webln'), say: (v) => ({ nwc: 'NWC', spark: 'Spark', webln: 'browser wallet' })[String(v)] ?? 'none' },
     streamRate: { label: 'Streaming, each minute', dflt: l.rateDflt, ok: whole(1, l.rateMax), say: sats },
     streamAmount: { label: 'Streaming, each track', dflt: l.amountDflt, ok: whole(l.amountMin, l.amountMax), say: sats },
-    streamUnit: { label: 'Streaming unit', dflt: 'rate', ok: oneOf('rate', 'track'), say: (v) => (v === 'track' ? 'per track' : 'per minute') },
+    // Not 'none' (both amounts off): like the main switch, that stays on its device. So it is not
+    // sent, and no value from another device goes over it: that would start payments here.
+    streamUnit: { label: 'Streaming pays', dflt: 'rate', ok: oneOf('rate', 'track', 'both'), say: (v) => ({ track: 'per track', both: 'per minute and per track' })[String(v)] ?? 'per minute' },
     postBoosts: { label: 'Post boosts to Nostr', dflt: true, ok: flag, say: onOff },
     postAs: { label: 'Boost posts are from', dflt: 'self', ok: oneOf('self', 'site'), say: (v) => (v === 'site' ? 'Anonymous' : 'you') },
     // After the two above: a change of those can fill this one in (`keepStreamName`).
-    streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous'), say: (v) => (v === 'name' ? 'your name' : 'Anonymous') },
+    streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous', 'none'), say: (v) => ({ name: 'your name', none: 'no name, off Nostr' })[String(v)] ?? 'Anonymous' },
     sendPlaylists: { label: 'Send playlists to Nostr', dflt: false, account: true, ok: flag, say: onOff },
-    sendClips: { label: 'Send clips to Nostr', dflt: false, account: true, ok: flag, say: onOff },
+    // `sendClips`, `postClips` and `postClipVideos` were the box of the clip maker until 2026-12-29. Old
+    // notes and old tabs still carry them, so none of the three may get a new meaning.
     hideSpam: { label: 'Hide likely spam', dflt: true, ok: flag, say: onOff },
     newCount: { label: 'New count on the tab', dflt: true, ok: flag, say: onOff },
     // `<sort>/<split>/<tab>`: one control row, one choice.
@@ -137,15 +140,37 @@ function cap(doc: Doc): Doc {
   return out;
 }
 
-export const noteText = (doc: Doc, site: string, app: string) => JSON.stringify({ v: 1, site, app, set: doc });
+/**
+ * "None" on streamed sats, in the text of a note: `streamName` says "anonymous", and this name,
+ * with the SAME time, says that it is None. A tab from before 2026-12-29 cannot use "none" and
+ * would go on with the person's name, so it gets Anonymous. A later change by such a tab has
+ * another time, and then the mark says nothing.
+ */
+const NONE_MARK = 'streamNone';
+
+export function noteText(doc: Doc, site: string, app: string): string {
+  const e = doc.streamName;
+  const set = e?.[0] === 'none' ? { ...doc, streamName: ['anonymous', e[1]], [NONE_MARK]: [true, e[1]] } : doc;
+  return JSON.stringify({ v: 1, site, app, set });
+}
 
 /** What a note says, or null for a text this version cannot read. Null is NOT "no settings":
  *  nothing may go over it. */
 export function readNote(raw: string): Doc | null {
   try {
     const v = JSON.parse(raw) as { v?: unknown; set?: unknown } | null;
-    return v?.v === 1 && v.set && typeof v.set === 'object' && !Array.isArray(v.set) ? readDoc(v.set) : null;
+    if (v?.v !== 1 || !v.set || typeof v.set !== 'object' || Array.isArray(v.set)) return null;
+    return withNone(readDoc(v.set));
   } catch { return null; }
+}
+
+/** The mark read back. From the disk too: a tab from before 2026-12-29 keeps it there as a name
+ *  that it does not know, and the same note is not opened again after the update. */
+function withNone(doc: Doc): Doc {
+  const { [NONE_MARK]: mark, streamName: e } = doc;
+  delete doc[NONE_MARK];
+  if (mark?.[0] === true && e?.[0] === 'anonymous' && mark[1] === e[1]) doc.streamName = ['none', e[1]];
+  return doc;
 }
 
 /** The value of `name` in `doc`, when this version can use it. */
@@ -174,16 +199,17 @@ function wins(a: Entry, b: Entry, now: number): boolean {
  * This device's settings and the note's. `wait`: the names changed here that the note does not
  * have, before and after. Another device's send can have gone over ours, so a setting that is
  * later here than in the note waits again. But one from a clock that runs ahead is replaced only
- * by a real change (`wait`), or two devices would answer each other for ever.
+ * by a real change (`wait`), or two devices would answer each other for ever. `held`: the names
+ * that start no send (`SiteRecord.held`).
  */
-export function join(mine: Doc, note: Doc, wait: readonly string[], now: number): { doc: Doc; wait: string[] } {
+export function join(mine: Doc, note: Doc, wait: readonly string[], now: number, held: readonly string[] = []): { doc: Doc; wait: string[] } {
   const all = empty(); const next: string[] = [];
   for (const name of new Set([...Object.keys(mine), ...Object.keys(note)])) {
     const m = mine[name]; const t = note[name];
     if (!m || (t && !wins(m, t, now))) { all[name] = t; continue; }
     all[name] = m;
     // The same value with another time is no news, and not worth two requests to the signer.
-    if (!t || (!same(m[0], t[0]) && (!ahead(t, now) || wait.includes(name)))) next.push(name);
+    if (!held.includes(name) && (!t || (!same(m[0], t[0]) && (!ahead(t, now) || wait.includes(name))))) next.push(name);
   }
   const doc = cap(all);
   return { doc, wait: next.filter((name) => doc[name]) };
@@ -210,7 +236,8 @@ export function meet(here: Here, note: Doc, find: Find, firm: readonly string[] 
 function differences(here: Here, note: Doc, find: Find): Differs[] {
   return Object.entries(here).flatMap(([name, v]) => {
     const f = find(name); const there = valueOf(note, name, find);
-    return !f || v === null || there === undefined || same(v, there) ? [] : [{ name, label: f.label, there: f.say(there), here: f.say(v) }];
+    // A value here that no note can hold stays here with either answer: nothing to ask.
+    return !f?.ok(v) || v === null || there === undefined || same(v, there) ? [] : [{ name, label: f.label, there: f.say(there), here: f.say(v) }];
   });
 }
 
@@ -251,6 +278,9 @@ export interface SiteRecord {
   doc: Doc;
   /** The names changed here that the note does not have. */
   wait: string[];
+  /** The names that a boost with "Don't post" changed here (`boostWrites`): they start no send,
+   *  and go out in the note of the next change that a person makes, or at SYNC NOW (`freed`). */
+  held?: string[];
   /** The newest event this device sent or opened. */
   copy: { id: string; created_at: number } | null;
   /** When it last agreed with the note, unix ms. */
@@ -265,11 +295,12 @@ export function readRecord(raw: string | null): SiteRecord {
   try {
     const v = JSON.parse(raw ?? 'null') as Partial<SiteRecord> | null;
     if (!v || typeof v !== 'object') return freshRecord();
-    const doc = readDoc(v.doc);
+    const doc = withNone(readDoc(v.doc));
     const c = v.copy;
     return {
       joined: v.joined === true, ...(v.foreign === true ? { foreign: true } : {}), doc,
       wait: Array.isArray(v.wait) ? [...new Set(v.wait)].filter((n) => typeof n === 'string' && !!doc[n]) : [],
+      ...(Array.isArray(v.held) ? { held: [...new Set(v.held)].filter((n) => typeof n === 'string' && !!doc[n]) } : {}),
       copy: typeof c?.id === 'string' && typeof c.created_at === 'number' ? { id: c.id, created_at: c.created_at } : null,
       synced: typeof v.synced === 'number' ? v.synced : 0,
       settled: Array.isArray(v.settled) ? [...new Set(v.settled)].filter((n) => typeof n === 'string' && !!doc[n]) : [],
@@ -277,17 +308,31 @@ export function readRecord(raw: string | null): SiteRecord {
   } catch { return freshRecord(); }
 }
 
-/** A person changed `name` here. A repeat of the same value is no change. */
-export function changed(r: SiteRecord, name: string, v: Value, now: number): SiteRecord {
+/** A person changed `name` here. A repeat of the same value is no change. `stays`: see `held`;
+ *  a name that waits already goes on waiting. */
+export function changed(r: SiteRecord, name: string, v: Value, now: number, stays = false): SiteRecord {
   const was = r.doc[name];
   const doc = empty();
   Object.assign(doc, r.doc);
   doc[name] = [v, changeAt(now, was)];
   const kept = cap(doc);
-  return { ...r, doc: kept, wait: [...new Set([...r.wait, name])].filter((n) => kept[n]) };
+  const held = (r.held ?? []).filter((n) => n !== name && kept[n]);
+  if (stays && !r.wait.includes(name)) return { ...r, doc: kept, wait: r.wait.filter((n) => kept[n]), held: [...held, name] };
+  return { ...r, doc: kept, wait: [...new Set([...r.wait, name])].filter((n) => kept[n]), ...(r.held ? { held } : {}) };
+}
+
+/** A person asks for a send: what was held waits like any other change. */
+export const freed = (r: SiteRecord): SiteRecord =>
+  (r.held?.length ? { ...r, wait: [...new Set([...r.wait, ...r.held])], held: [] } : r);
+
+/** `join` for the record. A name whose value another device replaced is held no more. */
+export function joinRecord(r: SiteRecord, note: Doc, now: number): SiteRecord {
+  const j = join(r.doc, note, r.wait, now, r.held);
+  return { ...r, ...j, ...(r.held ? { held: r.held.filter((n) => same(j.doc[n], r.doc[n])) } : {}) };
 }
 
 /** After `sent` reached a relay: what changed meanwhile still waits. */
 export function sentRecord(r: SiteRecord, sent: Doc, copy: { id: string; created_at: number }, now: number): SiteRecord {
-  return { ...r, copy, synced: now, wait: r.wait.filter((n) => !same(r.doc[n], sent[n])) };
+  const left = (names: string[]) => names.filter((n) => !same(r.doc[n], sent[n]));
+  return { ...r, copy, synced: now, wait: left(r.wait), ...(r.held ? { held: left(r.held) } : {}) };
 }

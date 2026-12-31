@@ -15,8 +15,11 @@ import { fmtDate, fmtDuration, fmtLiveTime, fmtSats, scrollBehavior } from '@/li
 import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, liveItemIsAlwaysOn, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
+import { ListSearch } from '@/components/filter-box';
 import { applyLiveStatuses } from '@/lib/live-status';
-import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
+import { cachedPodcastByGuid, loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
+import { OPEN_LIST } from '@/lib/kept-search';
+import { filterFinds } from '@/lib/text-filter';
 import { FEED_GONE_TEXT, PLAYLIST_GONE_TEXT } from '@/lib/curated-gone';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
 import { PlaylistZapButton, playlistMaker } from './playlist-zap';
@@ -51,6 +54,7 @@ import { ShowClips, EpisodeClipMark, clipCountsByItem } from '../clips/show-clip
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
 import { CoverPlayMark } from './cover-play-mark';
 import { ActionsMenu } from '../actions-menu';
+import { ArtistNameLink } from './artist-name';
 
 /**
  * The two surfaces below the list, deferred in BYTES as well as on screen.
@@ -296,6 +300,9 @@ export function EpisodeList({
   // serves up to PI's full 1000 items, and 10 at a time is a hundred presses
   // to reach the bottom of an archive show.
   const [visibleCount, setVisibleCount] = useState(10);
+  // The words of the box over the list (`<ListSearch>`), and its `keep`.
+  const [words, setWords] = useState('');
+  const keepSearchRef = useRef<() => void>(() => {});
   /**
    * Playlist paging state. A `musicL` feed publishes no `<item>` elements, so
    * its rows are RESOLVED one Podcast Index lookup at a time and "load more" is
@@ -585,6 +592,25 @@ export function EpisodeList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playlist, loadingMore, pageError]);
 
+  /**
+   * What the search box leaves, in the order of the display. ONLY WHAT IS DRAWN reads it: the
+   * queue effect above, ⤮, the downloads and the header's ▶ keep `orderedEpisodes`, so after a
+   * found song comes the next one of the show or the playlist.
+   *
+   * A playlist's row is also found by its album and its artist. A row from the database has both
+   * in `searchText`; one from Podcast Index has its album, and the artist where this device
+   * knows the album (never a request). On one show or album those texts are the same on every
+   * row, so there only the title counts.
+   */
+  const foundEpisodes = useMemo(() => {
+    if (!words) return orderedEpisodes;
+    if (!data.podcast || !isPlaylistMedium(data.podcast)) return orderedEpisodes.filter((e) => filterFinds(words, e.title));
+    return orderedEpisodes.filter((e) => {
+      const album = e.searchText || !e.podcastGuid ? null : cachedPodcastByGuid(e.podcastGuid);
+      return filterFinds(words, e.title, e.feedTitle, e.searchText, album?.author);
+    });
+  }, [orderedEpisodes, words, data.podcast]);
+
   function toggleOrder() {
     const next = !oldestFirst;
     setOldestFirst(next);
@@ -677,6 +703,9 @@ export function EpisodeList({
   }
   const isMusic = isMusicMedium(data.podcast);
   const isPlaylist = isPlaylistMedium(data.podcast);
+  // The feed of the album's ARTIST. A playlist's channel is the curator's, so it has none.
+  const artistFeed = isMusic && !isPlaylist ? data.podcast.publisherFeed : undefined;
+  const author = authorLine(data.podcast.title, data.podcast.author);
   // A row here is a TRACK on both, so it plays on tap and the header cover is a
   // play button. `isMusic` alone keeps the two things a playlist must NOT do:
   // render every row at once, and sort by track number.
@@ -747,8 +776,13 @@ export function EpisodeList({
   // A playlist is paged by FETCH, so the array here is a prefix of the real
   // list; one row has no order to choose. Both are "no choice, no control".
   const canReverse = !isPlaylist && orderedEpisodes.filter((e) => !e.liveStatus).length > 1;
-  const visibleEpisodes = isMusic || isPlaylist ? orderedEpisodes : orderedEpisodes.slice(0, visibleCount);
-  const remaining = orderedEpisodes.length - visibleEpisodes.length;
+  const visibleEpisodes = isMusic || isPlaylist
+    ? foundEpisodes
+    : foundEpisodes.slice(0, words ? Math.max(visibleCount, PAGE_SIZE) : visibleCount);
+  const remaining = foundEpisodes.length - visibleEpisodes.length;
+  const listOf = isPlaylist ? 'playlist' : isMusic ? 'album' : 'show';
+  const oneOrNone = !!words && foundEpisodes.length < 2;
+  const pagesToCome = !!playlist && playlist.nextOffset != null;
   // Said only about a list that was READ: not while a playlist has a page to come
   // or its tracks could not be asked for, and never about an artist's feed, which
   // lists albums.
@@ -756,7 +790,8 @@ export function EpisodeList({
     && (playlist ? playlist.nextOffset == null : !isPlaylistMedium(data.podcast));
 
   return (
-    <div ref={containerRef} className={VIEW_TOP}>
+    // With words in the box: room to scroll it to the top of a phone, however few are found.
+    <div ref={containerRef} className={`${VIEW_TOP} ${words ? 'max-sm:min-h-[200dvh]' : ''}`}>
       {/* NOT sticky on phones. Pinned, this header plus the app header held 282px
           of an 844px viewport — a third of the screen — and tracks scrolled
           underneath the album art, reading as three stacked layers fighting each
@@ -827,21 +862,32 @@ export function EpisodeList({
               past the clamp, ellipsizing an ordinary album title. The clamp
               bounds a STICKY header, so it has to stay, but at this size three
               lines hold ~60 characters before anything is lost. */}
-          <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold break-words line-clamp-3 sm:line-clamp-none">
-            {data.podcast.title}
-          </h2>
-          {authorLine(data.podcast.title, data.podcast.author) && (
-            <p className="text-sm text-muted mt-1">{authorLine(data.podcast.title, data.podcast.author)}</p>
+          {artistFeed && data.podcast.author?.trim() && !author ? (
+            // A record named after its artist prints no author line
+            // (`authorLine`), so the title, which IS the name, is the link.
+            // The clamp sits on the link: on the <h2> it would cut the focus ring.
+            <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold">
+              <ArtistNameLink feedUrl={artistFeed.feedUrl} name={data.podcast.title} className="w-fit py-0.5 -my-0.5 line-clamp-3 sm:line-clamp-none" />
+            </h2>
+          ) : (
+            <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold break-words line-clamp-3 sm:line-clamp-none">
+              {data.podcast.title}
+            </h2>
+          )}
+          {author && (
+            <p className="text-sm text-muted mt-1">
+              {artistFeed ? <ArtistNameLink feedUrl={artistFeed.feedUrl} name={author} className="inline-block py-1 -my-1" /> : author}
+            </p>
           )}
           {/* ♡ ARTIST — follow the album's artist for Music › Following,
               on this device only (see <ArtistFollowChip>). Under the artist's
               name, not in the tile row below: that row is measured tight at
               390px. Albums only — a playlist's channel is the curator's. */}
-          {isMusic && !isPlaylist && data.podcast.publisherFeed && (
+          {artistFeed && (
             <div className="mt-1.5">
               <ArtistFollowChip
-                feedGuid={data.podcast.publisherFeed.feedGuid}
-                feedUrl={data.podcast.publisherFeed.feedUrl}
+                feedGuid={artistFeed.feedGuid}
+                feedUrl={artistFeed.feedUrl}
                 artistName={data.podcast.author}
               />
             </div>
@@ -983,6 +1029,25 @@ export function EpisodeList({
       {valueOpen && data.podcast.value && (
         <ValueBlockDetails value={data.podcast.value} />
       )}
+      {/* Over the row of actions: while words are in the box that row goes away (but for the
+          order), because ⤮ and DOWNLOAD take the whole list and stood over the few rows found. */}
+      <ListSearch
+        path={OPEN_LIST}
+        total={playlist ? playlist.total : orderedEpisodes.length}
+        what={asTracks || isPlaylist ? 'tracks' : 'episodes'}
+        label={`Search this ${listOf}`}
+        finds={isPlaylist ? 'Finds a title, an album or an artist.' : 'Finds a title.'}
+        words={words}
+        onWords={setWords}
+        keepRef={keepSearchRef}
+        found={foundEpisodes.length}
+        loading={pagesToCome ? (
+          <>{pageError ? 'The rest did not load yet' : 'Still loading'}, {data.episodes.length.toLocaleString()} of {playlist.total.toLocaleString()} searched.</>
+        ) : undefined}
+        clear="scroll-mt-[calc(var(--app-header-h)+var(--back-row-h)+0.5rem)]"
+        // From sm: this header is pinned too, and the box is in sight below it.
+        rises="(pointer: coarse) and (max-width: 639px)"
+      />
       {/* The order toggle, and the truncation warning that only exists when it
           is on.
 
@@ -995,11 +1060,13 @@ export function EpisodeList({
           to reverse) and on a list too short to have an order at all, which is
           <RailPicker>'s rule: no choice, no control. */}
       {canReverse && (
-        <div className="flex flex-wrap items-center gap-2 py-3">
+        // One found row, or none, has no order. The notice below stays: the search did not reach
+        // the episodes that it names.
+        <div className={`${oneOrNone && !(oldestFirst && data.truncated) ? 'hidden' : 'flex'} flex-wrap items-center gap-2 py-3`}>
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
-            className="hit-44"
+            className={oneOrNone ? 'hidden' : 'hit-44'}
             title={oldestFirst ? 'Show newest first' : 'Show oldest first'}
           >
             {oldestFirst ? '↑ oldest first' : '↓ newest first'}
@@ -1013,6 +1080,8 @@ export function EpisodeList({
               ⤮ SHUFFLE sits here for the same reason, and ahead of it: it
               plays, and DOWNLOAD only stores. A playlist has its own row
               below (`<PlaylistShuffleButton>`). */}
+          {/* Out of sight, not unmounted, during a search: a download keeps its state. */}
+          <div className={words ? 'hidden' : 'contents'}>
           {isMusic && !isPlaylist && data.podcast && (
             <AlbumShuffleButton episodes={orderedEpisodes} podcast={data.podcast} />
           )}
@@ -1024,6 +1093,7 @@ export function EpisodeList({
           {isMusic && !isPlaylist && data.podcast && (
             <SaveAlbumButton episodes={data.episodes} podcast={data.podcast} truncated={data.truncated} />
           )}
+          </div>
           {/* THE NOTICE MOVES, and that is the point rather than a nicety.
               Newest-first, a truncated feed simply ends early and the sentence
               belongs at the bottom, where the reader arrives at it. Reversed,
@@ -1045,7 +1115,7 @@ export function EpisodeList({
           shuffle and repeat"). Their own row: the album row above is gated on
           `canReverse`, which a playlist never is. */}
       {asTracks && isPlaylist && playlist && data.podcast && (
-        <div className="flex flex-wrap items-center gap-2 py-3" data-playlist-actions>
+        <div className={`${words ? 'hidden' : 'flex'} flex-wrap items-center gap-2 py-3`} data-playlist-actions>
           <PlaylistShuffleButton
             episodes={orderedEpisodes}
             playlist={data.podcast}
@@ -1098,7 +1168,8 @@ export function EpisodeList({
           // ~800 tracks and a page is 100.
           const playsHead = e.playlistPlays && e.playlistPlays !== prev?.playlistPlays
             ? e.playlistPlays : null;
-          const playsTracks = playsHead
+          // Not over found rows: it counts the whole run.
+          const playsTracks = playsHead && !words
             ? playlist?.playGroups?.find((g) => g.plays === playsHead)?.tracks : undefined;
           // What a press on the row itself does. Named because it now has TWO
           // mounts: the <li>'s tap area, and the real <button> around the title
@@ -1128,6 +1199,7 @@ export function EpisodeList({
               if (playing) togglePlay();
               else play(e, data.podcast);
             } else {
+              keepSearchRef.current();
               openEpisode(e);
             }
           };
@@ -1388,7 +1460,7 @@ export function EpisodeList({
       {remaining > 0 && (
         <button
           type="button"
-          onClick={() => setVisibleCount((c) => Math.min(c + PAGE_SIZE, data.episodes.length))}
+          onClick={() => setVisibleCount(Math.min(visibleEpisodes.length + PAGE_SIZE, data.episodes.length))}
           className="btn-ghost w-full mt-3"
         >
           Load more episodes ({remaining})
@@ -1407,7 +1479,7 @@ export function EpisodeList({
       {/* Playlist paging. The rest of the list loads by itself (the effect
           above), so there is no button: one line says how far it has come.
           `nextOffset` is the server's answer and is never recomputed here. */}
-      {playlist && playlist.nextOffset != null && !pageError && (
+      {pagesToCome && !pageError && !words && (
         <p role="status" className="text-muted text-xs mt-3 text-center tabular-nums">
           loading tracks… {data.episodes.length.toLocaleString()} of {playlist.total.toLocaleString()}
         </p>
@@ -1435,7 +1507,7 @@ export function EpisodeList({
             {playlist.couldNotAsk} track{playlist.couldNotAsk === 1 ? '' : 's'} couldn&apos;t be looked
             up — that isn&apos;t an answer about them.
           </span>
-          <button type="button" onClick={() => setReloadKey((n) => n + 1)} className="btn-ghost btn-compact">
+          <button type="button" onClick={() => { keepSearchRef.current(); setReloadKey((n) => n + 1); }} className="btn-ghost btn-compact">
             ↻ RETRY
           </button>
         </p>

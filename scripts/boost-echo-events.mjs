@@ -1,5 +1,5 @@
-// Real notes about real boosts, read from public relays on 2026-12-25 and kept as they
-// were signed, for `check:echo` and `e2e:onecard`. `msat` is the amount the card knows
+// Real notes about real boosts, read from public relays on 2026-12-25 (the three of Hopp on
+// 2026-12-27) and kept as they were signed, for `check:echo` and `e2e:onecard`. `msat` is the amount the card knows
 // after its last read; the kind:9735 at the end are the receipts the Fountain notes quote.
 import { readFileSync } from 'node:fs';
 
@@ -32,6 +32,9 @@ export const GROUPS = {
   d6736896: ['4a47e34f', '31301e11'],
   // Songs in a live show, 100 sats each, all by one listener: only the note about the same song.
   fc14a97f: ['b266bbf0'],
+  // Hopp, 2026-12-27: the listener's own note has its sats in the text only, and candr_boost_bot
+  // names no key. The bot of the listener's own node says that both are one payment.
+  cad387e4: ['9864e95a', '72eb1581'],
   // A visitor with no account: the website's note stays (OnlyBoosts, our own two), and no bot's.
   '16fda62a': ['8d2543e6', 'e7a4325e'], '04e3f78a': ['50b77b4e', '38a1ee15'], ccbc8b6f: ['31425a4b'],
   // Bots only: one of them stays.

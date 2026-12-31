@@ -43,6 +43,8 @@ export interface DetailedRead {
   trustworthy: boolean;
   /** The newest accepted event of each relay that sent one, `event` included. */
   copies: { relay: string; event: Event }[];
+  /** The relays behind `answered`. */
+  answeredRelays: string[];
 }
 
 /**
@@ -90,7 +92,7 @@ export async function fetchLatestEventDetailed(
   return withPool(relays, async (pool) => {
     let best: Event | null = null;
     const byRelay = new Map<string, Event>();
-    const { reached, answered } = await perRelayRead(
+    const { reached, answered, answeredRelays } = await perRelayRead(
       pool,
       relays,
       filter,
@@ -115,6 +117,7 @@ export async function fetchLatestEventDetailed(
       answered,
       trustworthy: readIsTrustworthy({ eventInHand: best !== null, reached, answered }),
       copies: Array.from(byRelay, ([relay, event]) => ({ relay, event })),
+      answeredRelays,
     };
   });
 }
@@ -480,7 +483,7 @@ export async function newestPerRelay(
   filter: Filter,
   expect: ReadExpectation,
   maxWait = FEED_QUERY_MAX_WAIT_MS,
-): Promise<{ held: Map<string, Event>; answeredRelays: string[]; complete: boolean }> {
+): Promise<{ held: Map<string, Event>; reached: number; answeredRelays: string[]; complete: boolean }> {
   return withPool(relays, async (pool) => {
     const held = new Map<string, Event>();
     const { reached, answered, answeredRelays } = await perRelayRead(pool, relays, filter, maxWait, 0, (e, url) => {
@@ -488,6 +491,6 @@ export async function newestPerRelay(
       if (supersedes(e, held.get(url))) held.set(url, e);
       return true;
     });
-    return { held, answeredRelays, complete: readIsTrustworthy({ eventInHand: false, reached, answered }) };
+    return { held, reached, answeredRelays, complete: readIsTrustworthy({ eventInHand: false, reached, answered }) };
   });
 }

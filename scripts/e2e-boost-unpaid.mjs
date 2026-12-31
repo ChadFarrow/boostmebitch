@@ -34,6 +34,11 @@
 //      paid in part (it showed ✓), the reasons, and no confetti under half.
 //   9. BOOST ALL with an unanswered leg: `?` and "unconfirmed", never "not paid".
 //      SLOW, as 4.
+//  10. The person signs out while the window stands there with one retryable leg:
+//      RETRY says that only the account of the boost can go on, and pays nothing.
+//  11. The person signs out while the first payment is on its way. NWC closes its line then, so
+//      that one is unconfirmed, never "failed". The others say that the wallet changed: not
+//      "cancelled", and never "boost again". 55 of the 60 s are skipped, as in 4.
 //
 // Usage:
 //   npm run build && npx next start -p 3418 -H 127.0.0.1
@@ -127,6 +132,7 @@ function api(u) {
 // ---- the browser ---------------------------------------------------------------
 const { page } = await launchChrome({
   name: 'boost-unpaid',
+  clock: true, // for `boostUnanswered` alone: every payment runs on the real clock
   autoplay: true,
   args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
@@ -257,9 +263,9 @@ async function stubWallet({ methods = ALL_METHODS, keysend = {}, lookup = null }
   const clientSk = generateSecretKey();
   const clientPub = getPublicKey(clientSk);
   const key = nip44.getConversationKey(walletSk, clientPub);
-  const w = { methods, keysend, lookup, asked: [], uri: `nostr+walletconnect://${walletPub}?relay=ws://127.0.0.1:${port}&secret=${bytesToHex(clientSk)}` };
+  const w = { methods, keysend, lookup, asked: [], silentAt: 0, uri: `nostr+walletconnect://${walletPub}?relay=ws://127.0.0.1:${port}&secret=${bytesToHex(clientSk)}` };
   const ws = new WebSocket(`ws://127.0.0.1:${port}`);
-  const publish = (e) => ws.send(JSON.stringify(['EVENT', finalizeEvent({ created_at: Math.floor(Date.now() / 1000), ...e }, walletSk)]));
+  const publish = (e) => ws.send(JSON.stringify(['EVENT', finalizeEvent({ created_at: Math.floor(time() / 1000), ...e }, walletSk)]));
   ws.onmessage = (msg) => {
     const m = JSON.parse(msg.data);
     if (m[0] !== 'EVENT') return;
@@ -271,7 +277,7 @@ async function stubWallet({ methods = ALL_METHODS, keysend = {}, lookup = null }
     else if (method === 'pay_invoice') body = { result: { preimage: '11'.repeat(32) } };
     else if (method === 'pay_keysend') {
       const how = w.keysend[params.pubkey];
-      if (how === 'silent') return;
+      if (how === 'silent') { w.silentAt = time(); return; }
       body = how ? { error: WALLET_ERROR[how] } : { result: { preimage: params.preimage } };
     } else if (method === 'lookup_invoice' && w.lookup) body = { result: w.lookup(params.payment_hash) };
     else body = { error: WALLET_ERROR.none };
@@ -346,10 +352,31 @@ async function open(wallet, { sats = 420, episode = 0, all = false, play = false
   return until(`!!(${SEND}) && !(${SEND}).disabled`, 20000);
 }
 /** Press SEND and wait until every leg has settled. */
-async function boost(ms = 30000) {
+const SETTLED = `!${DIALOG} || (!!${button(/^close$/i)} && !/sending…|retrying…/i.test(${DIALOG}.innerText))`;
+const pressSend = async () => {
   await js(`(${SEND}).click()`);
   await until(`!!${button(/^(hide|cancel)$/i)} && !(${SEND})`, 5000);
-  return until(`!${DIALOG} || (!!${button(/^close$/i)} && !/sending…|retrying…/i.test(${DIALOG}.innerText))`, ms);
+};
+async function boost(ms = 30000) {
+  await pressSend();
+  return until(SETTLED, ms);
+}
+/** The page's time in ms, which is ahead of this process after a skip. */
+const time = () => Date.now() + page.ahead();
+/**
+ * The same with a leg that the wallet never answers: the app gives it 60 s from the request. `quiet` is
+ * true when the wallet has every request that comes before those 60 s; then nothing moves, and their
+ * first 55 s are skipped. The end of them, and each payment after it, is on the real clock again.
+ */
+async function boostUnanswered(w, quiet) {
+  await pressSend();
+  for (const end = Date.now() + 20000; !quiet() && Date.now() < end;) await wait(100);
+  await wait(1500);
+  await page.skip(w.silentAt + 55000 - time());
+  t.ok('55 s after the request the app still waits for the wallet', !(await js(SETTLED)), await sheet());
+  await until(SETTLED, 35000);
+  const took = time() - w.silentAt;
+  t.ok('...and it gives up at about 60 s', took >= 59000 && took < 75000, `${took} ms`);
 }
 const closed = (ms = 6000) => until(`!${DIALOG}`, ms);
 /** Still there well past the 1.5 s after which a paid boost closes. */
@@ -472,7 +499,7 @@ if (section(4, 'one leg the wallet never answers (60 s)')) {
     },
   });
   await open(w);
-  await boost(90000);
+  await boostUnanswered(w, () => w.keysends().length === 2 && w.asked.some((a) => a.method === 'pay_invoice'));
   t.ok('the window stays open', await stays());
   t.equal('the line calls the failed one unpaid, and the silent one unconfirmed', await line(),
     '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
@@ -611,13 +638,74 @@ if (section(8, 'BOOST ALL')) {
 if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
   const w = await stubWallet({ keysend: { [P.artists[1]]: 'silent' } });
   await open(w, { all: true, sats: 100 });
-  await boost(100000);
+  await boostUnanswered(w, () => w.keysends().some((k) => k.params.pubkey === P.artists[1]));
   t.equal('the line', await line(), '210 of 300 sats confirmed as paid. Artist 2 is unconfirmed: look below before you boost again.');
   const row = String(await js(`[...${DIALOG}.querySelectorAll('li')].find((li) => li.querySelector('[data-track-outcome]'))?.innerText ?? ''`)).replace(/\s+/g, ' ');
   t.ok('the track shows ?, with the sats that are known', /Song 2/.test(row) && /10 of 100 sats confirmed as paid/.test(row) && /\?/.test(row) && !/✗/.test(row), row);
   t.ok('below, it says what to do, and names the artist', /1 unconfirmed — your wallet didn.t answer in time\. These may already have been paid; check your wallet before boosting again\.\s*· Artist 2 \(90 sats\)/.test(await sheet()), await sheet());
   t.equal('it says what a new boost would do', await text('[data-pays-again]'), 'A new boost pays everyone again, also the ones who were paid.');
   t.ok('nothing says "not paid"', !/not paid/i.test(await sheet()));
+  w.close();
+}
+
+/** Signed in. The WebLN extension is picked too, so a wallet is there after the sign-out and RETRY stays. */
+const SIGNED_IN = { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07', 'bmb:webln_picked': 'quiet', 'e2e:webln': '1' };
+async function signOut() {
+  // Under the window, where a session can end by itself: the account menu in the page.
+  const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
+  await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))?.click()`);
+  await until(`!!${MENU}`, 5000);
+  await js(`[...${MENU}.querySelectorAll('button')].find((b) => /^sign out$/i.test(b.textContent.trim()))?.click()`);
+  await until(`!localStorage.getItem('bmb:npub') || [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Sign out anyway')`, 5000);
+  await js(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign out anyway')?.click()`);
+}
+
+if (section(10, 'a sign-out while the window is open')) {
+  const w = await stubWallet();
+  lnurlRefuses = true;
+  await open(w, { store: SIGNED_IN });
+  await boost();
+  t.equal('one leg waits for a retry', await line(), '400 of 420 sats paid. App fee was not paid.');
+  const RETRY = button(/^retry 1 unsent$/i);
+  const paid = () => w.asked.filter((a) => /^pay_/.test(a.method)).length;
+  const before = [paid(), lnurlAsked];
+  await signOut();
+  t.ok('the account is signed out, and the window still stands', await until(`!localStorage.getItem('bmb:npub')`, 5000) && await isOpen());
+  t.ok('RETRY is there', await until(`!!${RETRY} && !${RETRY}.disabled`, 5000), await sheet());
+  lnurlRefuses = false;
+  await js(`${RETRY}?.click()`);
+  const said = `(${DIALOG}?.querySelector('[role="alert"]')?.innerText ?? '')`;
+  await until(`!!${said}`, 5000);
+  t.equal('it says whose boost it is, and never to boost again', await js(said), 'Only the account that made this boost can send the rest.');
+  await wait(1500);
+  t.equal('nothing is asked of a wallet or of an address', [paid(), lnurlAsked, await js('window.__enabled')], [...before, 0]);
+  await wait(3000); // the confetti of the 400 sats has landed
+  await shot('boost-other-account', true);
+  await view(390);
+  const wide = await wait(300).then(layout);
+  t.ok('390 px: no sideways overflow', wide.card[0] <= wide.card[1] && wide.page[0] <= wide.page[1], JSON.stringify(wide));
+  if (SHOTS) console.log(`       390 px: card ${wide.card}, page ${wide.page}`);
+  w.close();
+}
+
+if (section(11, 'a sign-out while a payment is on its way')) {
+  const w = await stubWallet({ keysend: { [P.city]: 'silent' } });
+  await open(w, { store: SIGNED_IN });
+  await pressSend();
+  for (const end = Date.now() + 15000; !w.silentAt && Date.now() < end;) await wait(50);
+  t.ok('the first payment is on its way', !!w.silentAt);
+  await signOut();
+  t.ok('the account is signed out', await until(`!localStorage.getItem('bmb:npub')`, 5000));
+  await page.skip(w.silentAt + 55000 - time());
+  await until(SETTLED, 35000);
+  t.equal('the line', await line(), '0 of 420 sats confirmed as paid. DV and App fee were not paid. CityBeach is unconfirmed: look below before you boost again.');
+  const said = (await sheet()).replace(/\s+/g, ' ');
+  t.ok('the first one is unconfirmed', /1 unconfirmed — your wallet didn.t answer in time\./.test(said), said);
+  t.ok('the others say why', said.includes('2 failed — why The wallet changed before this was paid. Nothing was sent to these recipients.'), said);
+  t.ok('nothing says "cancelled"', !/cancelled/i.test(said), said);
+  t.ok('RETRY is there for the two', await until(`!!${button(/^retry 2 unsent$/i)}`, 5000), said);
+  t.equal('the wallet was asked for one payment', w.asked.filter((x) => /^pay_/.test(x.method)).length, 1);
+  await shot('boost-wallet-changed', true);
   w.close();
 }
 

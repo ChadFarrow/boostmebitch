@@ -35,6 +35,52 @@ interface Props {
 
 type ShareMode = ShareNostrAs | 'off';
 
+/** The three outcomes of a boost for a signed-in person, each with what it does: here and on
+ *  Settings › Nostr, so the two can never say different things. */
+export function shareNostrOptions(noteNoun: string, brand: Brand = BRAND): { value: ShareMode; label: string; desc: string }[] {
+  return [
+    {
+      value: 'self',
+      label: 'My feed',
+      desc: `${noteNoun} posted to your feed, signed with your key.`,
+    },
+    {
+      value: 'site',
+      label: 'Anonymous',
+      // Never MORE lines than "My feed"'s desc, so flipping options does not
+      // move the modal: measured under `boostmebuddy.com`, both take 2 lines at
+      // 390 px and 1 at 1280 px (e2e:sitestamp section 9). The budget is PIXELS,
+      // not characters: the two brand domains are both 16 characters, but `uddy`
+      // sets wider than `itch`, so `boostmebuddy.com` is the longer of the two
+      // on screen. Measure this line under the BUDDY brand, or the measurement
+      // proves nothing about the deploy that can actually wrap. The noun is
+      // dropped to make room for the stamp's cost (lib/site-stamp.ts): 1% of
+      // the boost (Chad, 2026-11-17), in the place of his "1 sat plus a small
+      // network fee". "+ a small network fee" took a second line at 1280 px.
+      desc: `Posted by ${brand.domain}, not your npub: 1% of the boost + network fee.`,
+    },
+    {
+      value: 'off',
+      label: "Don't post",
+      desc: 'Lightning only — nothing posted publicly.',
+    },
+  ];
+}
+
+/**
+ * Until 2026-12-24 this choice hid the name on streamed sats too, so "Anonymous" can be read as
+ * covering them (docs/streaming.md, "Whose name a streamed payment carries"). Only for somebody
+ * who can stream: streaming on, for all shows or for one, and a wallet.
+ */
+export function StreamedSatsNote({ anonymous }: { anonymous: boolean }) {
+  if (!anonymous || !hasAnyWallet() || !(storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0)) return null;
+  return (
+    <div className="text-[11px] text-muted leading-relaxed" data-streamed-sats-note>
+      The name on streamed sats has its own choice, in Settings, Wallet and payments.
+    </div>
+  );
+}
+
 export function ShareNostrPicker({
   signedIn, share, shareAs, onShareChange, onShareAsChange, noteNoun, brand = BRAND,
 }: Props) {
@@ -69,41 +115,8 @@ export function ShareNostrPicker({
   }
 
   const mode: ShareMode = share ? shareAs : 'off';
-  const options: { value: ShareMode; label: string; desc: string }[] = [
-    {
-      value: 'self',
-      label: 'My feed',
-      desc: `${noteNoun} posted to your feed, signed with your key.`,
-    },
-    {
-      value: 'site',
-      label: 'Anonymous',
-      // Never MORE lines than "My feed"'s desc, so flipping options does not
-      // move the modal: measured under `boostmebuddy.com`, both take 2 lines at
-      // 390 px and 1 at 1280 px (e2e:sitestamp section 9). The budget is PIXELS,
-      // not characters: the two brand domains are both 16 characters, but `uddy`
-      // sets wider than `itch`, so `boostmebuddy.com` is the longer of the two
-      // on screen. Measure this line under the BUDDY brand, or the measurement
-      // proves nothing about the deploy that can actually wrap. The noun is
-      // dropped to make room for the stamp's cost (lib/site-stamp.ts): 1% of
-      // the boost (Chad, 2026-11-17), in the place of his "1 sat plus a small
-      // network fee". "+ a small network fee" took a second line at 1280 px.
-      desc: `Posted by ${brand.domain}, not your npub: 1% of the boost + network fee.`,
-    },
-    {
-      value: 'off',
-      label: "Don't post",
-      desc: 'Lightning only — nothing posted publicly.',
-    },
-  ];
+  const options = shareNostrOptions(noteNoun, brand);
   const selected = options.find((o) => o.value === mode) ?? options[0];
-  // Until 2026-12-24 this choice hid the name on streamed sats too, so "Anonymous" here can be
-  // read as covering them (docs/streaming.md, "Whose name a streamed payment carries"). Only for
-  // somebody who can stream: streaming on, for all shows or for one, and a wallet. It is a line
-  // of its own and not part of `desc`, which must not grow.
-  const streams = mode === 'site' && hasAnyWallet()
-    && (storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0);
-
   function select(value: ShareMode) {
     if (value === 'off') {
       onShareChange(false);
@@ -135,11 +148,8 @@ export function ShareNostrPicker({
         </div>
       </div>
       <div className="text-[11px] text-muted leading-relaxed">{selected.desc}</div>
-      {streams && (
-        <div className="text-[11px] text-muted leading-relaxed" data-streamed-sats-note>
-          Streamed sats have their own choice, on your wallet’s Streaming screen.
-        </div>
-      )}
+      {/* A line of its own and not part of `desc`, which must not grow. */}
+      <StreamedSatsNote anonymous={mode === 'site'} />
     </div>
   );
 }

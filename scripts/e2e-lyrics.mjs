@@ -23,37 +23,32 @@
 //
 // THE AUDIO IS ANSWERED BY CDP, NOT BY THE HOSTS. `Fetch.enable` pauses every
 // enclosure request and fulfils it with two minutes of 8 kHz silence (960 KB),
-// so the clock moves without downloading an 8 MB song or a 265 MB episode. The
-// pages, Podcast Index, the feeds and the transcript files are all real. What a
+// so the clock moves without downloading a song or an episode. What a
 // headless run cannot show is the sync heard against the real song: the lines
 // move with the position, and the position is silence.
 //
-// THE FIXTURES.
-//   - The Heycitizen Experience, podcast:guid a2d2e313-9cbd-5169-b89c-ab07b33ecc33:
-//     "MoeFactz" (SRT, first cue at 0:00) and "Incogneetus" (no transcript),
-//     both with notes; "Check Your Pockets" (row 16, SRT, notes); "Boostagrams"
-//     (9, SRT, no notes), "How Bout You?" (10, nothing) and "To be in
-//     Nashville" (11, SRT, no notes) for the kept pick.
-//   - The Homegrown Hits musicL playlist, podcast:guid 8aad8bd9-…, whose 11th
-//     row is "The Wait Is Over" by Bowl After Bowl's DeMu (SRT). The playlist
-//     page lists the first rows only, so the fixture is one near the top.
-//   - Homegrown Hits episode 154, whose first <podcast:valueTimeSplit> plays
-//     "To be in Nashville" at 30.761 s with no remoteStartTime, so its first
-//     line sits at 38.7 s on the show's clock.
-//   - Podcasting 2.0 episode 278 (SRT captions): a podcast still says
-//     "Transcript".
+// THE FIXTURES are invented (scripts/fixed-feeds.mjs); the app's own routes read them. Until
+// 2026-12-27 they were real, and the album got a 20th track, which turned "Tracks 19" red.
+//   - ALBUM, 19 tracks: "Paper Lamps" (SRT, first cue at 0:00) and "Cold Quay" (no
+//     transcript), both with notes; "Check The Knots" (row 16, SRT, notes); "Copper Wire"
+//     (9, SRT, no notes), "Slow Ferry" (10, nothing) and "Seven Lighthouses" (11, SRT, no
+//     notes) for the kept pick.
+//   - PLAYLIST, a musicL list whose third row is "Paper Lamps".
+//   - MUSIC_SHOW's "Music Hour 3", whose first <podcast:valueTimeSplit> plays "Seven
+//     Lighthouses" at 30.761 s with no remoteStartTime, so its first line sits at 38.7 s on
+//     the show's clock.
+//   - LONG_SHOW's "An Evening With Captions" (SRT): a podcast still says "Transcript".
 //
 //   npm run dev -- -p 3047          # or npm run build && npm start
 //   APP_URL=http://127.0.0.1:3047 npm run e2e:lyrics    # add --headed to watch
 import { checker, exit, launchChrome, requireApp, wait, MINI_BAR } from './cdp.mjs';
+import * as fixed from './fixed-feeds.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
-const ALBUM = 'a2d2e313-9cbd-5169-b89c-ab07b33ecc33';
-const PLAYLIST = '8aad8bd9-0eac-4bfe-b290-6c73f7148155';
-const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f';
-const HGH_154 = '8b8d4f2e-ecc7-4e03-b8eb-07d9ab733e81';
-const PC20 = '917393e3-1b1e-5cef-ace4-edaa54e1f810';
-const PC20_278 = 'PC20-278';
+const ALBUM = fixed.ALBUM.guid;
+const PLAYLIST = fixed.PLAYLIST.guid;
+const HOUR = fixed.itemOf(fixed.MUSIC_SHOW, 'Music Hour 3');
+const EVENING = fixed.itemOf(fixed.LONG_SHOW, 'An Evening With Captions');
 
 /** Two minutes of 8 kHz, 8-bit, mono silence as a WAV, base64. */
 function silentWav(seconds) {
@@ -121,10 +116,8 @@ on((m) => {
 
 await send('Page.enable');
 await send('Runtime.enable');
-// Every enclosure in these fixtures is an .mp3, some behind op3.dev.
 await send('Fetch.enable', { patterns: [
-  { urlPattern: '*.mp3*', requestStage: 'Request' },
-  { urlPattern: '*op3.dev/*', requestStage: 'Request' },
+  { urlPattern: `*media.${fixed.DOMAIN}/*.wav*`, requestStage: 'Request' },
   // Passed through untouched, except in section 7.
   { urlPattern: '*/api/transcript?*', requestStage: 'Request' },
 ] });
@@ -246,7 +239,7 @@ let listTopWithLyrics = null;
 section('1. An album track with an SRT shows LYRICS, and the line follows the play head (desktop)');
 // ---------------------------------------------------------------------------
 await desktop();
-await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'MoeFactz', 'MoeFactz');
+await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Paper Lamps', 'Paper Lamps');
 {
   const shown = await until(async () => (await panel()).tabs?.includes('Lyrics'), 20000);
   const p = await panel();
@@ -270,7 +263,7 @@ await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'MoeFactz', 'MoeFactz');
 // ---------------------------------------------------------------------------
 section('2. A track with no transcript shows no Lyrics tab (desktop)');
 // ---------------------------------------------------------------------------
-await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Incogneetus', 'Incogneetus');
+await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Cold Quay', 'Cold Quay');
 {
   // Long enough for a transcript fetch to have landed, had one been made.
   await wait(4000);
@@ -286,7 +279,7 @@ await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Incogneetus', 'Incogneetus');
 section('3. The same album track under phone emulation (390×844)');
 // ---------------------------------------------------------------------------
 await phone();
-await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'MoeFactz on a phone', 'MoeFactz');
+await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Paper Lamps on a phone', 'Paper Lamps');
 {
   const shown = await until(async () => (await panel()).tabs?.includes('Lyrics'), 20000);
   const p = await panel();
@@ -323,7 +316,7 @@ await desktop();
 // ---------------------------------------------------------------------------
 section('4. A musicL playlist row reads its own lyrics');
 // ---------------------------------------------------------------------------
-await playAndExpand(`${APP}/?playlist=${PLAYLIST}`, 'The Wait Is Over from the playlist', 'The Wait Is Over');
+await playAndExpand(`${APP}/?playlist=${PLAYLIST}`, 'Paper Lamps from the playlist', 'Paper Lamps');
 {
   const shown = await until(async () => (await panel()).tabs?.includes('Lyrics') || (await panel()).labels?.includes('Lyrics'), 20000);
   const p = await panel();
@@ -341,9 +334,9 @@ await playAndExpand(`${APP}/?playlist=${PLAYLIST}`, 'The Wait Is Over from the p
 }
 
 // ---------------------------------------------------------------------------
-section('5. A song inside a show: its lyrics on the SHOW\'s clock (HGH 154 at 0:31)');
+section('5. A song inside a show: its lyrics on the SHOW\'s clock (at 0:31)');
 // ---------------------------------------------------------------------------
-await playAndExpand(`${APP}/?podcast=${HGH}&episode=${HGH_154}&t=31`, 'Homegrown Hits 154');
+await playAndExpand(`${APP}/?podcast=${fixed.MUSIC_SHOW.guid}&episode=${HOUR.guid}&t=31`, 'the show with songs');
 {
   // The window is 30.761–294.761 s and the first line is at 7.973 s of the
   // track, so 38.7 s of the show. Until then no line is lit.
@@ -353,22 +346,22 @@ await playAndExpand(`${APP}/?podcast=${HGH}&episode=${HGH_154}&t=31`, 'Homegrown
   await press(`${FS_SELECTOR} [role=tab]`, /^Lyrics$/);
   await wait(600);
   const before = await panel();
-  t.ok('the song is named over its lines', /To be in Nashville/.test(await js(`document.querySelector(${JSON.stringify(FS_SELECTOR)})?.querySelector('[role=tabpanel]')?.textContent || ''`) || ''), '');
+  t.ok('the song is named over its lines', /Seven Lighthouses/.test(await js(`document.querySelector(${JSON.stringify(FS_SELECTOR)})?.querySelector('[role=tabpanel]')?.textContent || ''`) || ''), '');
   t.ok('before 38.7 s no line is lit', before.position < 38.5 ? !before.active : true, JSON.stringify(before));
   const lit = await until(async () => { const b = await panel(); return b.active ? b : null; }, 20000);
-  t.ok('at 38.7 s the first line lights: "Early in the morning"', !!lit && /Early in the morning/.test(lit.active) && lit.position >= 38.5, JSON.stringify(lit));
+  t.ok('at 38.7 s the first line lights: "First light on the left"', !!lit && /First light on the left/.test(lit.active) && lit.position >= 38.5, JSON.stringify(lit));
   t.ok('…and its time reads on the show\'s clock (0:38)', !!lit && /^0:38/.test(lit.active), JSON.stringify(lit?.active));
   // A tap seeks the SHOW to that line: the third line is 12.145 s into the
   // track, so 42.9 s of the show.
-  await press(`${FS_SELECTOR} [role=tabpanel] li button`, /On the interstate/);
-  const sought = await until(async () => { const b = await panel(); return b.position >= 42.5 && b.position < 46 && /On the interstate/.test(b.active || '') ? b : null; }, 8000);
-  t.ok('tapping "On the interstate" seeks the show to 0:42.9 and lights it', !!sought, JSON.stringify(await panel()));
+  await press(`${FS_SELECTOR} [role=tabpanel] li button`, /Third light where the pilots/);
+  const sought = await until(async () => { const b = await panel(); return b.position >= 42.5 && b.position < 46 && /Third light where the pilots/.test(b.active || '') ? b : null; }, 8000);
+  t.ok('tapping "Third light where the pilots" seeks the show to 0:42.9 and lights it', !!sought, JSON.stringify(await panel()));
 }
 
 // ---------------------------------------------------------------------------
 section('6. A podcast episode\'s transcript is still called "Transcript"');
 // ---------------------------------------------------------------------------
-await playAndExpand(`${APP}/?podcast=${PC20}&episode=${PC20_278}&t=60`, 'Podcasting 2.0 episode 278');
+await playAndExpand(`${APP}/?podcast=${fixed.LONG_SHOW.guid}&episode=${EVENING.guid}&t=60`, 'the talk with captions');
 {
   const shown = await until(async () => (await panel()).tabs?.includes('Transcript'), 25000);
   const p = await panel();
@@ -382,10 +375,10 @@ await playAndExpand(`${APP}/?podcast=${PC20}&episode=${PC20_278}&t=60`, 'Podcast
 section('7. An untimed lyrics file is plain text that keeps its line breaks');
 // ---------------------------------------------------------------------------
 // No live fixture: the seven text/html lyrics files the playlists name (RSS
-// Blue .txt files) all answer 410 Gone on 2026-11-26. So MoeFactz's transcript
+// Blue .txt files) all answer 410 Gone on 2026-11-26. So Paper Lamps's transcript
 // is answered with a .txt-shaped body, which the SRT parser does not take.
 transcriptBody = PLAIN_LYRICS;
-await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'MoeFactz with a plain-text file', 'MoeFactz');
+await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Paper Lamps with a plain-text file', 'Paper Lamps');
 {
   const shown = await until(async () => { const p = await panel(); return p.tabs?.includes('Lyrics') || p.labels?.includes('Lyrics'); }, 20000);
   t.ok('the Lyrics tab is there', !!shown, JSON.stringify(await panel()));
@@ -402,7 +395,7 @@ section('8. The list keeps the playing row in view after LYRICS, and a LYRICS pi
 // The list mounts with its tab (<FollowList>), so the box that comes back after
 // LYRICS is a new one. A hook keyed on the sheet alone never scrolled it, and
 // row 16 came back out of sight at row 1.
-await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Check Your Pockets', 'Check Your Pockets');
+await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Check The Knots', 'Check The Knots');
 {
   const listed = await until(async () => { const p = await panel(); return p.playingRow?.inView ? p : null; }, 15000);
   t.ok('row 16 is in view in the list', !!listed && listed.playingRow.index === 15 && listed.playingRow.scrollTop > 0, JSON.stringify(listed?.playingRow ?? (await panel()).playingRow));
@@ -415,24 +408,24 @@ await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Check Your Pockets', 'Check You
   const back = await panel();
   t.ok('back on TRACKS, row 16 is in view again', !!back.playingRow?.inView && back.playingRow.index === 15 && back.playingRow.scrollTop > 0, JSON.stringify(back.playingRow));
 }
-await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Boostagrams', 'Boostagrams');
+await playAndExpand(`${APP}/?podcast=${ALBUM}`, 'Copper Wire', 'Copper Wire');
 {
   const next = async () => press(`${FS_SELECTOR} button[aria-label^="Next"]`);
   const onTitle = (title) => until(() => js(`document.querySelector(${JSON.stringify(FS_SELECTOR)})?.querySelector('h1')?.textContent.trim() === ${JSON.stringify(title)}`), 20000);
   await until(async () => (await panel()).tabs?.includes('Lyrics'), 20000);
   const withLyrics = await panel();
-  t.equal('Boostagrams (no notes): the strip is TRACKS (19) · LYRICS', JSON.stringify(withLyrics.trackTabs), JSON.stringify(['Tracks 19', 'Lyrics']));
+  t.equal('Copper Wire (no notes): the strip is TRACKS (19) · LYRICS', JSON.stringify(withLyrics.trackTabs), JSON.stringify(['Tracks 19', 'Lyrics']));
   await press(`${FS_SELECTOR} [role=tab]`, /^Lyrics$/);
   await wait(600);
-  t.equal('Boostagrams: LYRICS picked', (await panel()).selected, 'Lyrics');
-  t.ok('⏭ to "How Bout You?"', await next() && !!(await onTitle('How Bout You?')), '');
+  t.equal('Copper Wire: LYRICS picked', (await panel()).selected, 'Lyrics');
+  t.ok('⏭ to "Slow Ferry"', await next() && !!(await onTitle('Slow Ferry')), '');
   await wait(3000);
   const none = await panel();
   t.ok('a song with no lyrics shows TRACKS, and no Lyrics tab', none.selected === 'Tracks 19' && !none.tabs.includes('Lyrics'), JSON.stringify(none));
   // No notes and no lyrics: TRACKS is the only tab, and its strip still shows,
   // so the list does not move up 36px under the listener on this song.
   t.ok('…with TRACKS alone the strip stays and the list does not move', JSON.stringify(none.trackTabs) === JSON.stringify(['Tracks 19']) && none.listTop != null && none.listTop === withLyrics.listTop, JSON.stringify({ tabs: none.trackTabs, now: none.listTop, before: withLyrics.listTop }));
-  t.ok('⏭ to "To be in Nashville"', await next() && !!(await onTitle('To be in Nashville')), '');
+  t.ok('⏭ to "Seven Lighthouses"', await next() && !!(await onTitle('Seven Lighthouses')), '');
   const kept = await until(async () => { const p = await panel(); return p.selected === 'Lyrics' ? p : null; }, 20000);
   t.ok('the next song with lyrics opens on LYRICS again: the pick is kept', !!kept && kept.rows > 5, JSON.stringify(kept ?? await panel()));
 }

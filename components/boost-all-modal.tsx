@@ -4,10 +4,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from './modal-shell';
 import type { Episode, Podcast, Boostagram, ValueRecipient, ValueTimeSplit, StoredBoost } from '@/lib/types';
 import { useApp } from '@/lib/store';
-import { sendBoost, pickRail, paidAny, payStampInvoice, type BoostResult, type Rail } from '@/lib/v4v/boost';
+import { sendBoost, pickRail, paidAny, payerOf, payStampInvoice, type BoostResult, type Rail } from '@/lib/v4v/boost';
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import type { Event } from 'nostr-tools';
-import { storage } from '@/lib/storage';
+import { boostWrites, storage } from '@/lib/storage';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
@@ -283,6 +283,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
     // button's re-enable, pays nothing (lib/use-pay-arm.ts).
     if (!sendArm.allows(press)) return;
     if (!rail || !splits.length) return;
+    // One press, one wallet: every track, each show's share and the note's stamp (`payerOf`).
+    const payer = payerOf(rail);
     // Unlock the success sound NOW, inside the tap — the actual play() fires
     // after the async per-track payments, past the gesture window on mobile.
     // The muted unlock claims an audio session too, so it takes the same live
@@ -290,7 +292,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
     primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
     // Saved even for an anonymous boost — it's the user's device-local "From"
     // default; anonymity is about what leaves the device, not forgetting it.
-    if (name) storage.senderName.set(identity?.npub, name);
+    if (name) boostWrites(!shareNostr, () => storage.senderName.set(identity?.npub, name));
     // Words and GIF as one string, read by every boostagram, the log and the
     // summary note below.
     const boostMsg = withGif(msg, gifUrl);
@@ -351,6 +353,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         sender_id: anonymous ? undefined : identity?.pubkey,
         action: 'boost',
         uuid: randomId(),
+        nostr: shareNostr,
       };
       const legs: BoostResult[] = [];
       const settle = () => setProgress((prev) => [...prev, { index: i, results: legs }]);
@@ -373,6 +376,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             // one that holds `episode_guid`, never the track in remote_*.
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
             rail,
+            payer,
           });
           legs.push(...results);
           paidSats += results.filter((r) => r?.ok).reduce((sum, r) => sum + r.sats, 0);
@@ -431,6 +435,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           sender_id: anonymous ? undefined : identity?.pubkey,
           action: 'boost',
           uuid: randomId(),
+          nostr: shareNostr,
         };
         const before = legs.length;
         try {
@@ -447,6 +452,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             boostagram: hostBoostagram,
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
             rail,
+            payer,
           });
           legs.push(...hostResults);
           paidSats += hostResults.filter((r) => r?.ok).reduce((sum, r) => sum + r.sats, 0);
@@ -487,7 +493,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       fireConfetti();
       playBoostSound({ appIsPlaying: useApp.getState().isPlaying });
     }
-    if (successfulIdx.length > 0 && rail) recordLastRail(rail, identity);
+    if (successfulIdx.length > 0 && rail) recordLastRail(rail, identity, !shareNostr);
 
     // Single summary note covering all successful tracks. Gated on the
     // share-on-Nostr toggle and at least one paid leg — matches BoostModal's
@@ -516,6 +522,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       sender_id: anonymous ? undefined : identity?.pubkey,
       action: 'boost',
       uuid: randomId(),
+      nostr: shareNostr,
     };
 
     // In the NOTE's words: its brand's default sender name (see `ctx` above).
@@ -598,7 +605,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         const c = await check;
         if (cancelled.current) return;
         if (c.kind !== 'ok') {
-          setPubState({ kind: 'error', message: signerCheckMessage(c), retry });
+          setPubState({ kind: 'error', message: signerCheckMessage(c), retry: c.kind === 'ended' ? undefined : retry });
           return;
         }
       }
@@ -635,7 +642,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             brand: noteBrand, senderName: noteSenderName,
           }, {
             // No rail means nothing to pay with: the ladder signs one-time.
-            payStamp: (bolt11, sats) => (stampRail ? payStampInvoice(stampRail, bolt11, sats) : Promise.reject(new Error('no wallet'))),
+            payStamp: (bolt11, sats) => (stampRail ? payStampInvoice(stampRail, bolt11, sats, payer) : Promise.reject(new Error('no wallet'))),
             state: siteNote,
             onStamp: (sats) => { if (!cancelled.current) setPubState({ kind: 'publishing', step: 'stamp', sats }); },
           });

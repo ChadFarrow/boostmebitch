@@ -13,13 +13,17 @@ import { useApp, clipHolds } from '@/lib/store';
  *   the same): KEEP LISTENING is a plain play.
  * - A seek well outside the clip (the scrubber, a chapter) clears it: the listener left
  *   the clip, and a pause later at its old end would be a surprise.
+ * - A clip that STARTS past the end of the file stops at once and is marked `past`: the seek
+ *   would land near the end (`BEFORE_END_SEC`, ./start-seek) and play what is no part of it.
  */
 export function useClipStop({
-  audio, video, isVideoRef,
+  audio, video, isVideoRef, pendingLocalSrc,
 }: {
   audio: RefObject<HTMLAudioElement | null>;
   video: RefObject<HTMLVideoElement | null>;
   isVideoRef: RefObject<boolean>;
+  /** A download is being opened: the element still holds, and plays, the file BEFORE this one. */
+  pendingLocalSrc: RefObject<boolean>;
 }): void {
   useEffect(() => {
     const SLACK = 1.5;
@@ -30,10 +34,14 @@ export function useClipStop({
     // A seek that never lands lets go after WAIT_MS, so a stuck clip cannot hold
     // the resume place forever.
     const WAIT_MS = 10_000;
+    // Armed for ONE element: Audio | Video in a clip starts the other one, whose first
+    // `timeupdate` can read 0. That is no listener who left the clip, and it waits again.
     let armedKey = '';
+    let armedEl: HTMLMediaElement | null = null;
     let waitingKey = '';
     let waitingSince = 0;
     const onTime = (e: Event) => {
+      if (pendingLocalSrc.current) return;
       const el = e.target as HTMLMediaElement;
       if (el !== (isVideoRef.current ? video.current : audio.current)) return;
       const s = useApp.getState();
@@ -46,12 +54,22 @@ export function useClipStop({
       // place (`holdsPosition`, lib/signal-wait.ts): the listener did not leave the clip.
       if (!inside && s.signalWait) return;
       if (!inside) {
-        if (armedKey === key) { s.setClip(null); return; }
+        if (armedKey === key && armedEl === el) { s.setClip(null); return; }
         if (waitingKey !== key) { waitingKey = key; waitingSince = Date.now(); }
+        // Not at the first `timeupdate`: that one can still be the file played before.
+        else if (Number.isFinite(el.duration) && clip.startSec >= el.duration && Date.now() - waitingSince > 200) {
+          if (clip.ended) return;
+          waitingKey = ''; // a second ▶ waits again
+          el.pause();
+          s.setClip({ ...clip, ended: true, past: true });
+          s.setPlaying(false);
+        }
         else if (Date.now() - waitingSince > WAIT_MS) s.setClip(null);
         return;
       }
       armedKey = key;
+      armedEl = el;
+      waitingKey = '';
       if (!clip.ended && t >= clip.endSec - 0.05) {
         el.pause();
         s.setClip({ ...clip, ended: true });
@@ -61,13 +79,17 @@ export function useClipStop({
     // Media events do not bubble, but a CAPTURE listener on the document sees them, and
     // it also sees the <video>, which mounts later in a portal.
     document.addEventListener('timeupdate', onTime, true);
+    // Another file in the armed element starts at 0 too, so the clip waits for it as well.
+    const onEmptied = (e: Event) => { if (e.target === armedEl) armedEl = null; };
+    document.addEventListener('emptied', onEmptied, true);
     // PLAY after the end: the clip is over and the episode plays on.
     const unsubscribe = useApp.subscribe((s, prev) => {
       if (s.isPlaying && !prev.isPlaying && s.clip?.ended) s.setClip(null);
     });
     return () => {
       document.removeEventListener('timeupdate', onTime, true);
+      document.removeEventListener('emptied', onEmptied, true);
       unsubscribe();
     };
-  }, [audio, video, isVideoRef]);
+  }, [audio, video, isVideoRef, pendingLocalSrc]);
 }

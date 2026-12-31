@@ -26,8 +26,10 @@ import {
 // predicate is pure and pinned by check:favsync, and routing it through the
 // module that owns the network calls would only widen what this file depends on.
 import {
+  EMPTY_PARSED,
   baselineIsTrustworthy,
   baselineSawList,
+  claimsAfterOutage,
   knownPrivate,
   privateStillHere,
   withHeldPrivate,
@@ -318,9 +320,10 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // fail independently, and a single flag across them let a good read on one
     // clear a notice the other's failure had raised. There is one event now, so
     // a partial failure is not expressible and a single flag cannot lie.
+    onOwnRelay: (alone, read) => agreedBefore(identity.npub, alone, read),
     onSynced: (baseline) => recordFavoritesBaseline(identity, baseline),
-    onMayAdd: (may) => {
-      if (useApp.getState().identity?.npub === identity.npub) useApp.getState().setFavoritesMayAdd(may);
+    onMayAdd: (under) => {
+      if (useApp.getState().identity?.npub === identity.npub) useApp.getState().setFavoritesMayAdd(under);
     },
     onTheirs: markTheirs,
     // The person's own choice wins with every signer, here as on a page load.
@@ -356,6 +359,30 @@ export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): v
   const stored = { feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}) };
   storage.favBaseline.set(npub, stored);
   if (ours) tabPrivate.set(npub, knownPrivate(stored));
+}
+
+/**
+ * A SAVE THAT ONLY THE APP'S OWN RELAY HAS CAN STILL LOSE. A newer list on a relay that is down
+ * now wins over it (`dateOver`, own-list.ts), and the baseline of that save would then read this
+ * device's own changes as taken off elsewhere. So before the first such save (`alone`) the
+ * baseline is kept beside, and it counts again at the next version that a relay of the list
+ * gives (`read`): what was favorited in the outage is added to that one, and what was taken off is
+ * removed. That version can also be a later one of this device: `claimsAfterOutage`.
+ *
+ * Each half on its own: a page load that does not ask the signer (Amber, a bunker that connects
+ * late) reads the public one only. The claims of the encrypted one then wait (`sealed`) for the
+ * read that opens it, in a second outage too, else a heart of the first one is lost there.
+ * `saves` false: a page load, which only reads.
+ */
+export function agreedBefore(npub: string, alone: boolean, read: FavoritesRead, saves = true): void {
+  const kept = storage.favBefore.get(npub);
+  const now = storage.favBaseline.get(npub);
+  // The public half of a `sealed` one is agreed: what counts for it is what is claimed now.
+  const before = kept?.sealed ? { ...kept, feeds: now.feeds, items: now.items } : kept;
+  const hidden = read.privateUnreadable ? null : read.privateList ?? EMPTY_PARSED;
+  if (before && (!alone || kept?.sealed)) storeFavoritesBaseline(npub, claimsAfterOutage(before, now, read.list, hidden));
+  if (alone && saves) storage.favBefore.set(npub, { ...(before ?? now), sealed: false });
+  if (!alone && before) storage.favBefore.set(npub, hidden ? null : { ...before, sealed: true });
 }
 
 /**

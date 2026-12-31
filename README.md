@@ -44,7 +44,7 @@ deploys never collide.
 - **Search** Podcast Index and play any episode (native HTML5 `<audio>`, no proxy).
 - **Two independent logins** — connect a Lightning wallet and boost with **no Nostr account**, or sign in with Nostr for the social layer. One combined **"Sign in ▾"** header control (`<AuthControl>`) fronts both.
 - **V4V boosts** over three rails — **NWC** (NIP-47), **Spark**, or **WebLN** — to keysend nodes *or* Lightning addresses, with per-recipient value splits and a Podcasting 2.0 boostagram. **Anonymous mode** withholds both sender fields, not just the note's signature.
-- **Streaming sats** — sats per minute *or* a fixed amount per track, off by default, per-show override, batched every 10 minutes and settled per payment target.
+- **Streaming sats** — sats per minute *and* a fixed amount per song, each with its own switch, off by default, per-show override, batched every 10 minutes and settled per payment target.
 - **Boost-all tracks** — split a boost across every `valueTimeSplit` remote item on a music episode.
 - **Live value switching** — on a live show, payment follows the artist actually broadcasting, over The Split Kit's `<podcast:liveValue>` socket channel with an RSS-polling fallback.
 - **Playlists** — `musicL` feeds, which publish no `<item>` at all, paged and resolved track by track; `/playlists` collects the curated ones.
@@ -74,7 +74,7 @@ npm run dev
 
 Get Podcast Index keys at <https://api.podcastindex.org/>.
 
-**Checks — there is no test runner.** `npm run typecheck` (`tsc --noEmit`, strict) · `npm run lint` (ESLint 9 flat config) · `npm run build`, plus **46 `check:*` scripts** that stand in for the tests this repo doesn't have (seven of them below; `package.json` has the rest), `npm run check:conformance`, which runs the cross-app favorites spec's own vectors, and `npm run check:claudemd`, which guards the size of `CLAUDE.md` itself. **`npm run check` runs all of them** and reports conformance without gating on it. Each imports the **real** module (`node --experimental-strip-types`) and pins a function whose silent breakage costs a user something irreversible — treat a failure as a stop, and fix the code rather than the vector:
+**Checks.** The browser tests run with `npm run e2e` (`docs/testing.md`, "The test runner"). `npm run typecheck` (`tsc --noEmit`, strict) · `npm run lint` (ESLint 9 flat config) · `npm run build`, plus **46 `check:*` scripts** that stand in for the tests this repo doesn't have (seven of them below; `package.json` has the rest), `npm run check:conformance`, which runs the cross-app favorites spec's own vectors, and `npm run check:claudemd`, which guards the size of `CLAUDE.md` itself. **`npm run check` runs all of them** and reports conformance without gating on it. Each imports the **real** module (`node --experimental-strip-types`) and pins a function whose silent breakage costs a user something irreversible — treat a failure as a stop, and fix the code rather than the vector:
 
 | Command | Guards |
 | --- | --- |
@@ -242,7 +242,7 @@ Entry points: **⚡ BOOST in the player** (current episode, `ts` = playback posi
 
 Per-recipient progress + errors render live; confetti fires when a leg lands. **When "Share on Nostr" is on and at least one payment landed**, a kind:1 boost note is published — signed by your own key when signed in, or by the site's Nostr identity server-side (`app/api/nostr/site-sign`, `SITE_NOSTR_SK`) when you're not.
 
-**Anonymity is about the payment, not just the note.** The share picker's three states are **My feed / Anonymous / Don't post**. Anonymous drops `sender_id` (your pubkey — recipient aggregators resolve it to your avatar and name), drops the `reply_*` fields (a lightning address names its owner just as surely) *and* replaces `sender_name` with the brand's default sender name, on every leg of every mode including boost-all's per-track, host-share and summary legs. That default is also what a boost with an empty "From" field sends, so a recipient never renders a blank sender.
+**Anonymity is about the payment, not just the note.** The share picker's three states are **My feed / Anonymous / Don't post**. Anonymous drops `sender_id` (your pubkey — recipient aggregators resolve it to your avatar and name), drops the `reply_*` fields (a lightning address names its owner just as surely) *and* replaces `sender_name` with the brand's default sender name, on every leg of every mode including boost-all's per-track, host-share and summary legs. That default is also what a boost with an empty "From" field sends, so a recipient never renders a blank sender. Don't post sends nothing to Nostr, and the payment record says so (`"nostr": false`, experimental) so that a receiver can respect it.
 
 **Every boost payment carries Podcasting 2.0 metadata — none is a zap.** A leg pays by keysend with the boostagram in TLV `7629169`, or over LNURL with the BoostBox `rss::payment` descriptor in the comment. That includes a boost to a Nostr live stream, which pays its host the same way and, when you share under your own key, also posts a kind:1311 "⚡ Boosted N sats" line into the stream's chat. The Nostr side is the boost note, which quotes a site-signed summary receipt for the sats that settled.
 
@@ -257,10 +257,10 @@ The third Podcasting 2.0 payment mode. **Off by default** — nothing is spent u
 ```
 lib/v4v/stream-ledger.ts   pure math — accrue, distribute, per-bucket settle, every constant
 lib/v4v/streaming.ts       the engine — 1 Hz timer, playback context, settle edges, refunds
-components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPulse> · <StreamedLog>
+components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPulse> · <StreamedRow>
 ```
 
-**Two units, one switch.** `[●— ON] [10] sats/min`, or the same control set to a fixed amount **per track**. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. The unit is a picker on the amount field, and the two numbers live in separate keys so flipping the unit never destroys the other one. Defaults: **10 sats/min**, **100 sats/track**.
+**One switch, two amounts.** `[●— ON]`, then *Per minute* and *Per track*, each with its own number and its own ON/OFF. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. With both on, a song that the app can prove is music pays the fixed amount and all else pays by the minute: one moment is paid one way. The two numbers live in separate keys, so no switch destroys a number. Defaults: **10 sats/min**, **100 sats/track**.
 
 **Where the control lives.** The `≋ STREAM` button on the show header, the episode detail page and the fullscreen player all open the *same* show-scoped setting (`useStreamPanel`); the wallet modal renders the same component at **global** scope, above the streamed log. There is no per-episode setting.
 
@@ -275,19 +275,19 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 | settle | every **10 minutes**, plus forced at the press on play after a pause / item change / episode end / **valueTimeSplit boundary**; nothing is sent while the player is paused |
 | floor | `max(10, recipientCount)` sats per bucket — a smaller balance carries rather than paying dust |
 | give-up | two consecutive failures stop that item and say so; a rate change or a wallet connecting re-arms it |
-| per-track | a target must be current for **30 continuous seconds** to earn, once per run |
+| per-track | a target must be current for **30 continuous seconds** to earn, once per run; with both amounts on, those seconds count by the minute first and are a part of the fixed amount |
 
 Sats are **debited before the payment is awaited** (crediting after is a real double-spend), refunded on failure, and mirrored to `bmb:stream_pending:<id>` so closing the tab mid-window doesn't discard them. **Nothing is sent while the player is paused**: the unsent sats wait there, with their item and its receivers, and go out once at the next press on play. Streaming is ambient: no Nostr note, no confetti, no sound, and its history goes to `bmb:streamed:*` — never the boost log, which the global feed renders.
 
 **`action` is per leg — `'auto'` when it pays a song, `'stream'` when it pays the show** (`streamAction`, `lib/util.ts`). `'boost'` stays reserved for the button, so neither reaches a host's boost feed; confirmed against a real Helipad, `'auto'` lands in the Stream tab flagged as an AutoBoost. Finding a music show is the hard half: every V4V one declares `<podcast:medium>podcast</podcast:medium>`, and an open `<podcast:valueTimeSplit>` is not a song either, so the live signal is Split Kit's block stamp `'music'`. One exception — BoostBox validates `action` against a strict `"boost" | "stream"` enum, so `lib/v4v/boostbox.ts` downgrades `'auto'` → `'stream'` on that (LNURL-metadata) surface only.
 
-**Three readouts:** `<StreamMeter>` (fullscreen — rate, the block's art, the track being credited, accrued sats, countdown), `<StreamPulse>` (a `≋ N` chip on the mini-bar, so a user who never opens the player still sees money leaving), `<StreamedLog>` (the wallet modal — the only record anywhere that carries podcast context; NWC/WebLN/Spark transaction lists don't).
+**Three readouts:** `<StreamMeter>` (fullscreen — rate, the block's art, the track being credited, accrued sats, countdown), `<StreamPulse>` (a `≋ N` chip on the mini-bar, so a user who never opens the player still sees money leaving), `<StreamedRow>` (Settings › Wallet and payments — the only record anywhere that carries podcast context; NWC/WebLN/Spark transaction lists don't).
 
 Skipped for Nostr kind:30311 streams (their payments are NIP-57 zaps) and for items with no value recipients.
 
 ### Value-playback receipts (kind:3369 / 33369)
 
-**Parked since 2026-12-06, and again 2026-12-11** (Chad: "just remove it from the UI and stuff, but definitely keep the code"; "stop the 3369/33369 events for now"): a build without `NEXT_PUBLIC_STREAM_RECEIPTS=1` shows neither switch, signs and publishes neither kind, and keeps a stored opt-in unread (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, the one switch). Streaming payments are unchanged. The rest of this section describes the feature as it runs with that variable. → [`docs/value-playback.md`](docs/value-playback.md)
+**Parked since 2026-12-06, and again 2026-12-11** (Chad: "just remove it from the UI and stuff, but definitely keep the code"; "stop the 3369/33369 events for now"): a build without `NEXT_PUBLIC_STREAM_RECEIPTS=1` shows neither switch, signs and publishes neither kind, and keeps a stored opt-in unread (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, the one switch). Streaming payments are unchanged. **On alpha only**, the choice for streamed sats (Settings › Nostr) makes a kind:3369 of its own for each streamed payment, without that variable: My feed, Anonymous or None, and None until the person chooses. The rest of this section describes the feature as it runs with that variable. → [`docs/value-playback.md`](docs/value-playback.md)
 
 Streaming publishes no kind:1 — a note per ten-minute settle would bury the user's own feed. The one exemption is a **value-playback receipt**, and it is narrow: no client renders these kinds, so they cannot reach anybody's feed. Both are **opt-in and off by default** (`bmb:stream_receipts`, `bmb:stream_summaries`; the summary requires the receipt, being derived from it), and both are further gated on being signed in, on a signer that can sign unattended, and on Anonymous being set neither for boosts nor for streamed payments — each withheld state is named on screen, so the switch can never read ON while nothing publishes.
 
@@ -419,10 +419,10 @@ Only PNG, JPEG and GIF are rasterizable — WebP and AVIF are refused deliberate
 
 ## Wallets
 
-Connected from the header's **`<AuthControl>`** (the combined "Sign in ▾" login — wallet and Nostr are separate) via the **wallet modal** (`components/wallet-modal.tsx`), which is reachable on every route; a balance chip reads the active rail. Signed out, **NWC + WebLN work fully**; the Spark row needs Nostr sign-in (its seed is encrypted to your key). The modal's connected view also carries the **global streaming rate control** and the **streamed-payment log**.
+Connected from the header's **`<AuthControl>`** (the combined "Sign in ▾" login — wallet and Nostr are separate) via the **wallet modal** (`components/wallet-modal.tsx`), which is reachable on every route; a balance chip reads the active rail. Signed out, **NWC + WebLN work fully**; the Spark row needs Nostr sign-in (its seed is encrypted to your key). The **global streaming rate control** and the **streamed-payment log** are on Settings › Wallet and payments (`/settings/wallet`).
 
 - **NWC** (NIP-47, `@getalby/sdk`) — paste a connection URI. Optionally **back it up encrypted to Nostr** (kind:30078, NIP-44 to-self) so it restores on other devices; opt-in and deletable.
-- **Spark** (`@buildonspark/spark-sdk`) — paste/create/restore a seed; **no API key**. The mnemonic is stored **encrypted to Nostr** (kind:30078) for silent restore, unless the person turns "Spark wallet backup" off in Nostr settings; this rail requires a Nostr identity. Account number matches Primal/BlitzWallet so the same seed shows the same balance.
+- **Spark** (`@buildonspark/spark-sdk`) — paste/create/restore a seed; **no API key**. The mnemonic is stored **encrypted to Nostr** (kind:30078) for silent restore, unless the person turns "Spark wallet backup" off on Settings › Nostr; this rail requires a Nostr identity. Account number matches Primal/BlitzWallet so the same seed shows the same balance.
 - **WebLN** — the injected extension (Alby), enabled on demand (we never call `wl.enable()` speculatively).
 
 ---

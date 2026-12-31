@@ -5,9 +5,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from '../modal-shell';
 import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipient, ValueTimeSplit } from '@/lib/types';
 import { useApp } from '@/lib/store';
-import { sendBoost, pickRail, paidAny, payStampInvoice, SLOW_LEG_MS, type BoostResult, type Rail } from '@/lib/v4v/boost';
+import { sendBoost, pickRail, paidAny, payerOf, payStampInvoice, SLOW_LEG_MS, type BoostResult, type Rail } from '@/lib/v4v/boost';
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, publishLiveChat, isLiveStreamId, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, SignStoppedError, STAMP_FAILURE_TEXT, cancelBunkerApprovalWait, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
-import { storage } from '@/lib/storage';
+import { boostWrites, storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
 import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
@@ -142,6 +142,8 @@ interface SentBoost {
    *  when the show has no share to send. */
   primaryLeg: PayableLeg;
   hostLeg: PayableLeg | null;
+  /** The wallet of the last press (`payerOf`): every payment of that press is its own. */
+  payer: string | null;
   /** Every leg's latest result, updated in place by a retry. */
   collected: BoostResult[];
   hostCollected: BoostResult[];
@@ -751,7 +753,7 @@ export function BoostModal(props: Props) {
     if (self) {
       const check = await (sent.signerCheck ??= checkSignerLink());
       if (check.kind !== 'ok') {
-        setPubState({ kind: 'error', message: signerCheckMessage(check), retry });
+        setPubState({ kind: 'error', message: signerCheckMessage(check), retry: check.kind === 'ended' ? undefined : retry });
         return false;
       }
     }
@@ -813,7 +815,7 @@ export function BoostModal(props: Props) {
         { podcast, episode, boostagram, results, mentions, summaryReceipt: summaryReceipt ?? undefined, track, itemArtist, ...noteWords },
         {
           // No rail means nothing to pay with: the ladder signs one-time.
-          payStamp: (bolt11, sats) => (rail ? payStampInvoice(rail, bolt11, sats) : Promise.reject(new Error('no wallet'))),
+          payStamp: (bolt11, sats) => (rail ? payStampInvoice(rail, bolt11, sats, sent.payer) : Promise.reject(new Error('no wallet'))),
           state: sent.siteNote,
           onStamp: (sats) => setPubState({ kind: 'publishing', step: 'stamp', sats }),
         },
@@ -879,6 +881,7 @@ export function BoostModal(props: Props) {
           boostagram: sent.hostBoostagram,
           feedGuid: sent.hostRefs.podcastGuid,
           rail,
+          payer: sent.payer,
           onProgress: (res, index) =>
             setHostResults((prev) => {
               const next = prev.slice();
@@ -924,7 +927,7 @@ export function BoostModal(props: Props) {
     // Saved even for an anonymous boost — it's the user's own device-local
     // "From" default, and withholding it from the wire is what anonymity means
     // here, not forgetting what they typed.
-    if (name) storage.senderName.set(identity?.npub, name);
+    if (name) boostWrites(!shareNostr, () => storage.senderName.set(identity?.npub, name));
 
     // The words and the GIF as ONE string: the boostagram's `message`, the LNURL
     // comment, the note body, the live chat line and the local log all read it.
@@ -1000,6 +1003,8 @@ export function BoostModal(props: Props) {
         : {}),
       ...(boostedFeedGuid(redirect) ? { remote_feed_guid: boostedFeedGuid(redirect) } : {}),
       ...(redirect?.remoteItem?.itemGuid ? { remote_item_guid: redirect.remoteItem.itemGuid } : {}),
+      // The choice at this press. RETRY sends this same record, whatever the picker says by then.
+      nostr: shareNostr,
     };
 
     // A Nostr live stream pays like every other boost: sendBoost below, by
@@ -1061,13 +1066,15 @@ export function BoostModal(props: Props) {
       hostBoostagram: showsHostLeg
         ? { ...boostagram, uuid: randomId() }
         : null,
+      payer: payerOf(rail),
       collected: [],
       hostCollected: [],
       logged: false,
       celebrated: false,
       // Started NOW, before the first leg, so a dead link's 10 s probe and its
       // reconnect run while the sats move rather than after them. No payment
-      // rail touches the signer, so nothing it does can reach a leg.
+      // rail touches the signer. One answer reaches the wallet: a session proven
+      // dead ends here, and its wallet goes with it (`checkSignerLink`).
       signerCheck: maySignAsSelf ? checkSignerLink() : null,
       siteNote: {},
       draft: { key: draftKey, npub: draftNpub, value: { msg, mentions, gifPick } },
@@ -1115,6 +1122,7 @@ export function BoostModal(props: Props) {
           // `showGuid` below, never the track the boostagram's remote_* names.
           feedGuid: sent.hostRefs.podcastGuid,
           rail,
+          payer: sent.payer,
           // By index, never appended: legs settle biggest-share-first, so append
           // order is not recipient order and every ✓/✗ would land on the wrong
           // row. `.slice()` preserves the holes and hands React a fresh ref.
@@ -1157,6 +1165,15 @@ export function BoostModal(props: Props) {
     await finished;
   }
 
+  /** True, with a line on screen, when the account that made this boost is not here any more. A
+   *  signed-out boost has none, so a sign-in to connect a wallet does not stop its RETRY. The line gives
+   *  no advice to boost again: a new boost pays everyone a second time. */
+  function madeByAnother(sent: SentBoost): boolean {
+    if (!sent.draft.npub || sent.draft.npub === draftNpub) return false;
+    setSendErr('Only the account that made this boost can send the rest.');
+    return true;
+  }
+
   // Pay again ONLY the legs `retryableLegs` proves sent nothing — never the
   // whole boost. A second press of BOOST after a partial failure pays every
   // recipient that already received their share a second time; this is the
@@ -1171,13 +1188,15 @@ export function BoostModal(props: Props) {
   //
   // The rail is the CURRENT one: a relay that cannot be reached is exactly the
   // case where picking another wallet is the fix, and a leg that sent nothing
-  // is safe to pay from any of them.
+  // is safe to pay from any of them. Of the same ACCOUNT, that is.
   async function retryFailed() {
     const sent = sentRef.current;
     if (!sent || !rail || running) return;
     const primaryIdx = retryableLegs(sent.collected);
     const hostIdx = sent.hostValue ? retryableLegs(sent.hostCollected) : [];
     if (primaryIdx.length === 0 && hostIdx.length === 0) return;
+    if (madeByAnother(sent)) return;
+    sent.payer = payerOf(rail);
     primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
     // A retry sends the same text: the draft goes at this press too, as in
     // `go()`, because HIDE shows again and unmounts the sheet mid-retry.
@@ -1204,6 +1223,7 @@ export function BoostModal(props: Props) {
         boostagram,
         feedGuid: sent.hostRefs.podcastGuid,
         rail,
+        payer: sent.payer,
       });
       retried.push(r);
       return r;
@@ -1324,8 +1344,9 @@ export function BoostModal(props: Props) {
     }
 
     // Remember the rail that actually paid as the user's preference (local +
-    // synced to Nostr) so it's preselected here and on their other devices.
-    recordLastRail(opts.rail, identity);
+    // synced to Nostr) so it's preselected here and on their other devices. "Don't post" keeps
+    // that here too: a synced setting is an event.
+    recordLastRail(opts.rail, identity, !sent.shareNostr);
 
     // Persist the boost locally so the user's "view" surface (the global feed)
     // can render it. Logged regardless of rail; maybePublishNote patches in
@@ -1618,6 +1639,7 @@ export function BoostModal(props: Props) {
                 busy={running}
                 onCheck={legChecks.check}
                 onRetry={(key) => {
+                  if (sentRef.current && madeByAnother(sentRef.current)) return;
                   // Inside the tap, like BOOST: the chime after a resend that
                   // pays plays past the gesture's activation window on iOS.
                   primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
