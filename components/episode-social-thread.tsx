@@ -45,6 +45,8 @@ export function EpisodeSocialThread({
   const [draft, setDraft] = useState('');
   const [sendState, setSendState] = useState<ActionState>('idle');
   const [sendErr, setSendErr] = useState<string | null>(null);
+  /** CANCEL ends a send that the signer has not answered. */
+  const sendStop = useRef<AbortController | null>(null);
 
   // Optimistic comments survive a wholesale setNotes (the reply-tree replace or
   // a later revalidation) until a fetch genuinely carries them back.
@@ -170,12 +172,14 @@ export function EpisodeSocialThread({
     if (!identity || !rootNote || !draft.trim()) return;
     setSendState('busy');
     setSendErr(null);
+    const { signal } = (sendStop.current = new AbortController());
     try {
       const relays = resolvePublishRelays(identity);
       const { event } = await publishReply({
         parent: rootNote.rawEvent,
         content: draft.trim(),
         relays,
+        signal,
       });
       const optimistic = noteFromEvent(event, relays, identity.profile ?? null);
       pendingOptimistic.current = [...pendingOptimistic.current, optimistic];
@@ -184,10 +188,12 @@ export function EpisodeSocialThread({
       );
       setNotes(next);
       storage.socialThread.set(primary.uri, next);
+      if (signal.aborted) return; // the box was closed, and may hold other words by now
       setDraft('');
       setComposerOpen(false);
       setSendState('done');
     } catch (e) {
+      if (signal.aborted) return;
       setSendErr(getErrorMessage(e, 'comment failed'));
       setSendState('error');
     }
@@ -305,6 +311,7 @@ export function EpisodeSocialThread({
                     </button>
                     <button
                       onClick={() => {
+                        sendStop.current?.abort();
                         setComposerOpen(false);
                         setDraft('');
                         setSendErr(null);

@@ -24,7 +24,7 @@ import { NwcIndeterminateError } from './nwc-errors';
 // without reaching past the v4v surface (docs/money-boosts.md, rule 11).
 export { NwcIndeterminateError };
 import { activeNostr } from '@/lib/nostr/signer';
-import { unlessStopped, SignStoppedError } from '@/lib/nostr/publish';
+import { lateSigner, unlessStopped, SignStoppedError } from '@/lib/nostr/publish';
 
 /** A provider's LUD-06 payRequest document, plus the two NIP-57 fields. */
 interface LnurlPayMetadata {
@@ -51,6 +51,7 @@ export class ZapNotAttemptedError extends Error {
     this.name = 'ZapNotAttemptedError';
   }
 }
+const STOPPED = 'the zap was stopped before it was paid';
 
 /**
  * The user's signer did not sign the zap request — it refused, or it did not
@@ -167,7 +168,7 @@ export async function sendZap(args: {
   }
 
   // The last moment the zap can be stopped: nothing has reached a wallet yet.
-  if (args.signal?.aborted) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
+  if (args.signal?.aborted) throw new ZapNotAttemptedError(STOPPED);
   // The signer can take minutes. A zap stays with the wallet of its press.
   if (payerOf(prepared.rail) !== prepared.payer) throw new ZapNotAttemptedError(WALLET_CHANGED_MSG);
   args.onPaying?.();
@@ -211,15 +212,19 @@ export async function sendZap(args: {
  * has the invoice" is a scope rather than a convention.
  */
 async function prepareZap(args: Parameters<typeof sendZap>[0]): Promise<PreparedZap> {
-  const nostr = activeNostr();
+  // The wallet of the PRESS: read before the wait for the signer, or a wallet that changed
+  // meanwhile would pass for it (`payer` below, compared again in `sendZap`).
+  const rail = args.rail ?? pickRail();
+  const payer = rail && payerOf(rail);
+  const nostr = activeNostr() ?? (await lateSigner(args.signal).catch((e) => {
+    throw e instanceof SignStoppedError ? new ZapNotAttemptedError(STOPPED) : e;
+  }));
   if (!nostr) {
     throw new Error('No Nostr signer available');
   }
-  const rail = args.rail ?? pickRail();
   if (!rail) {
     throw new Error('No payment provider available (connect NWC, Spark, or WebLN)');
   }
-  const payer = payerOf(rail);
   // Loaded here, so that `sendZap` waits for nothing between its last look at the wallet and the payment.
   if (rail === 'nwc') await import('./nwc');
 
@@ -276,12 +281,12 @@ async function prepareZap(args: Parameters<typeof sendZap>[0]): Promise<Prepared
   // was gone.
   // Stopped already, during the address lookup above: the signer is not asked,
   // or its prompt would come up for a zap that nobody waits for.
-  if (args.signal?.aborted) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
+  if (args.signal?.aborted) throw new ZapNotAttemptedError(STOPPED);
   let signed: Awaited<ReturnType<typeof nostr.signEvent>>;
   try {
     signed = await unlessStopped(nostr.signEvent(template), args.signal);
   } catch (e) {
-    if (e instanceof SignStoppedError) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
+    if (e instanceof SignStoppedError) throw new ZapNotAttemptedError(STOPPED);
     throw new ZapNotSignedError(getErrorMessage(e, 'no answer'));
   }
   args.onSigned?.();
