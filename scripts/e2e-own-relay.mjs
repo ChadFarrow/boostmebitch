@@ -198,6 +198,8 @@ const network = async (m, down = false) => {
 };
 const sentThere = () => wire.filter((w) => w.sent).map((w) => w.sent.id);
 const tookThere = () => wire.filter((w) => w.ok).map((w) => w.id);
+/** Nobody waits for this relay, so a boost can end before its answers. */
+const answers = async (count) => { for (let i = 0; i < 150 && tookThere().length < count; i += 1) await wait(20); };
 
 if (SITE !== 'alpha') {
   for (const as of ['self', 'site']) t.equal(`${as}: on the four, and no other counts`, (await boost(as)).r.acceptedRelays.sort(), [...FOUR].sort());
@@ -212,9 +214,9 @@ console.log(`\n--- 1. The receipt first, then the note (${REAL ? 'the real rules
 for (const as of ['self', 'site']) {
   await network('ok');
   const { r, receipt } = await boost(as);
-  await wait(300);
+  await answers(2);
   t.equal(`${as}: it got the receipt, then the note, once each`, sentThere(), [receipt.id, r.id]);
-  t.equal('...and took both', tookThere(), [receipt.id, r.id]);
+  t.equal('...and took both', tookThere().sort(), [receipt.id, r.id].sort());
   if (as === 'self') {
     const at = (f) => wire.findIndex(f);
     t.ok('...the note only after the OK for the receipt', at((w) => w.ok && w.id === receipt.id) < at((w) => w.sent?.id === r.id));
@@ -286,7 +288,7 @@ console.log('\n--- 5. A receipt that did not get there ---');
   t.ok('the other relays took the receipt, so the note can quote it', !!receipt);
   await network('ok');
   const r = await publishBoostNote({ ...note({ summaryReceipt: receipt }), author: author() });
-  await wait(300);
+  await answers(2);
   t.equal('it goes out again before the note, and both are there', tookThere(), [receipt.id, r.id]);
 }
 
