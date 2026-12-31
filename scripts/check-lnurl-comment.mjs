@@ -45,6 +45,7 @@ import {
   lnurlCallbackRefused,
   lnurlCommentRetry,
   LEG_STOPPED_MSG,
+  WALLET_CHANGED_MSG,
   legLogFields,
   lnurlErrorReason,
   needsKeysend,
@@ -695,6 +696,8 @@ console.log('\nexplainPaymentError');
     // read "your Spark wallet" too — the arm matched the words, not the wallet.
     ['This WebLN wallet does not support keysend', 'yours', /your WebLN wallet cannot pay a node/],
     ['No payment provider available (connect NWC, Spark, or WebLN)', 'yours', /No wallet/],
+    [WALLET_CHANGED_MSG, 'yours', /^The wallet changed before this was paid\.$/],
+    [`keysend: refused; LNURL retry: ${WALLET_CHANGED_MSG}`, 'yours', /^The wallet changed/],
     // Thrown before the SDK picks a coin (`payLightningInvoice`, 0.16.0).
     ['maxFeeSats does not cover fee estimate', 'unknown', /network fee/],
     ['payment engine failed to load — nothing was sent (x)', 'unknown', /did not load/],
@@ -705,6 +708,8 @@ console.log('\nexplainPaymentError');
     const x = explainPaymentError(raw);
     check(`"${raw.slice(0, 60)}" → nothing sent, ${whose}`, [x.nothingSent, x.whose, text.test(x.cause)], [true, whose, true]);
   }
+  // Others can be paid already, so this one names no next step. "Boost again" pays them twice.
+  check('a changed wallet gives no advice to boost again', explainPaymentError(WALLET_CHANGED_MSG).action, undefined);
   // A bare status is not quoted as though it were a reason.
   check('a bare status is not quoted', explainPaymentError('LNURL callback failed: 500').cause.includes('"'), false);
 

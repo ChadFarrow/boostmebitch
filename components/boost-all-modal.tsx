@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from './modal-shell';
 import type { Episode, Podcast, Boostagram, ValueRecipient, ValueTimeSplit, StoredBoost } from '@/lib/types';
 import { useApp } from '@/lib/store';
-import { sendBoost, pickRail, paidAny, payStampInvoice, type BoostResult, type Rail } from '@/lib/v4v/boost';
+import { sendBoost, pickRail, paidAny, payerOf, payStampInvoice, type BoostResult, type Rail } from '@/lib/v4v/boost';
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import type { Event } from 'nostr-tools';
 import { boostWrites, storage } from '@/lib/storage';
@@ -283,6 +283,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
     // button's re-enable, pays nothing (lib/use-pay-arm.ts).
     if (!sendArm.allows(press)) return;
     if (!rail || !splits.length) return;
+    // One press, one wallet: every track, each show's share and the note's stamp (`payerOf`).
+    const payer = payerOf(rail);
     // Unlock the success sound NOW, inside the tap — the actual play() fires
     // after the async per-track payments, past the gesture window on mobile.
     // The muted unlock claims an audio session too, so it takes the same live
@@ -374,6 +376,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             // one that holds `episode_guid`, never the track in remote_*.
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
             rail,
+            payer,
           });
           legs.push(...results);
           paidSats += results.filter((r) => r?.ok).reduce((sum, r) => sum + r.sats, 0);
@@ -449,6 +452,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             boostagram: hostBoostagram,
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
             rail,
+            payer,
           });
           legs.push(...hostResults);
           paidSats += hostResults.filter((r) => r?.ok).reduce((sum, r) => sum + r.sats, 0);
@@ -638,7 +642,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             brand: noteBrand, senderName: noteSenderName,
           }, {
             // No rail means nothing to pay with: the ladder signs one-time.
-            payStamp: (bolt11, sats) => (stampRail ? payStampInvoice(stampRail, bolt11, sats) : Promise.reject(new Error('no wallet'))),
+            payStamp: (bolt11, sats) => (stampRail ? payStampInvoice(stampRail, bolt11, sats, payer) : Promise.reject(new Error('no wallet'))),
             state: siteNote,
             onStamp: (sats) => { if (!cancelled.current) setPubState({ kind: 'publishing', step: 'stamp', sats }); },
           });

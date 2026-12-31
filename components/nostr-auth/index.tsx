@@ -35,7 +35,7 @@ import {
   shortNpub,
   type NostrIdentity,
 } from '@/lib/nostr';
-import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkSeedIsActive } from '@/lib/v4v/spark';
+import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkKeepOnly, sparkSeedIsActive } from '@/lib/v4v/spark';
 import { hasNwc, saveNwcUri, clearNwcUri, nwcStateReady } from '@/lib/v4v/nwc-state';
 import { isWeblnChosen } from '@/lib/v4v/webln';
 import { remoteStateOf, sparkSignInVerdict } from '@/lib/nostr/spark-backup-state';
@@ -220,12 +220,9 @@ export function NostrAuth() {
     const derivedSparkPromise = shouldRestoreSpark
       ? (async () => {
           const m = await deriveSparkFromLocalKey(id).catch(() => null);
-          // A session proven dead (abandonRestoredSession) runs sparkDisconnect(),
-          // but if it fired before this init landed the wallet would outlive the
-          // session it belongs to — and the next account would inherit it. In
-          // practice getKey() fails for both, so this is the belt to that braces.
-          if (m && storage.npub.get() !== id.npub) { sparkDisconnect(); return null; }
-          return m;
+          // The session can have ended meanwhile. Its wallet closed with it (`sparkDisconnect`),
+          // so there is nothing to close here: an open one is the next account's.
+          return storage.npub.get() === id.npub ? m : null;
         })()
       : Promise.resolve(null);
 
@@ -334,9 +331,10 @@ export function NostrAuth() {
           if (!verdict.restore) {
             // The local fast path brought the derived wallet up before the
             // read. Take it down, but only while it is still the running
-            // wallet: a seed pasted during the read is the user's choice.
+            // wallet: a seed pasted during the read is the user's choice, also
+            // while its wallet still opens.
             if (derived && sparkSeedIsActive(derived)) {
-              await sparkDisconnect();
+              await sparkDisconnect({ onlyOpen: true });
               storage.walletBalance.clear(id.npub);
             }
             // NEVER fall through to the backfill below. With an event in hand
@@ -438,7 +436,8 @@ export function NostrAuth() {
           .then(({ uri, event }) => {
             // `event` too, so the card can later tell this device's backup
             // from one another device wrote over it.
-            if (uri) { saveNwcUri(uri); storage.nwcBackup.set(id.npub, event ?? undefined); markNwcRestored(id.npub); }
+            // The signer can take minutes: the connection comes back only while its account is here.
+            if (uri && storage.npub.get() === id.npub) { saveNwcUri(uri); storage.nwcBackup.set(id.npub, event ?? undefined); markNwcRestored(id.npub); }
           })
           .catch(() => {})
       : Promise.resolve();
@@ -848,10 +847,12 @@ export function NostrAuth() {
     // Switching to a different npub — disconnect the previous wallets so they
     // don't leak across identities. NWC's global URI is cleared here so the
     // new identity's own backup restores cleanly in loadProfile (!hasNwc()).
+    // Spark's owner says whose wallet it is, so this one asks nothing about the
+    // account before: a sign-up's own wallet is open already, and stays.
+    sparkKeepOnly(id.pubkey);
     if (identity && identity.pubkey !== id.pubkey) {
       storage.walletBalance.clear(identity.npub);
       storage.walletBalance.clear(null);
-      sparkDisconnect();
       clearNwcUri();
       storage.nwcBackup.clear(identity.npub);
 

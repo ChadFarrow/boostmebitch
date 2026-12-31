@@ -3,16 +3,19 @@
 // webpack takes it, so the app's own code (lib/v4v/spark.ts) runs whole. The wallet is empty and
 // pays nothing. Each open adds one to `window.__sparkOpened` and logs `[e2e] spark opened`. With
 // `window.__sparkHold` set, an open waits until the test calls `window.__sparkGo()`. With
-// `e2e:hold2` in localStorage every open after the first one of a load waits like that.
+// `e2e:hold2` in localStorage every open after the first one of a load waits like that, and with
+// `e2e:hold1` the first one too. Each cleanup adds one to `window.__sparkCleaned`; with
+// `e2e:slowclose` it never ends.
 //
 // It finds the SDK by `static async initialize` in a PRODUCTION chunk (`npm run build`), so a test
 // that uses it checks that a wallet did open: on a dev server the real SDK would run.
 export const SPARK_STAND_IN = `
   // about:blank has no storage: a read throws there.
   if (location.protocol.startsWith('http') && localStorage.getItem('e2e:hold2')) Object.defineProperty(window, '__sparkHold', { get: () => (window.__sparkOpened ?? 0) >= 1 });
+  else if (location.protocol.startsWith('http') && localStorage.getItem('e2e:hold1')) window.__sparkHold = true;
   const list = []; let real = list.push.bind(list);
   const none = async () => {};
-  const wallet = { getBalance: async () => ({ balance: 0n, satsBalance: { available: 0n } }), on: () => {}, off: () => {}, cleanup: none, cleanupConnections: none,
+  const wallet = { getBalance: async () => ({ balance: 0n, satsBalance: { available: 0n } }), on: () => {}, off: () => {}, cleanup: async () => { window.__sparkCleaned = (window.__sparkCleaned ?? 0) + 1; if (localStorage.getItem('e2e:slowclose')) await new Promise(() => {}); }, cleanupConnections: none,
     payLightningInvoice: async () => { window.__paid = (window.__paid ?? 0) + 1; throw new Error('e2e: pays nothing'); }, createLightningInvoice: async () => { throw new Error('e2e: no invoice'); } };
   const patch = (mods) => { for (const id of Object.keys(mods ?? {})) {
     const was = mods[id];
