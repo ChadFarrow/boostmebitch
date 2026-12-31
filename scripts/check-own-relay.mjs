@@ -49,7 +49,7 @@ const MAY = {
   'lib/nostr/own-relay.ts': 'the send and the read',
   'lib/nostr/publish.ts': 'the result of a send, when no other relay took the event',
   'lib/nostr/relays.ts': "keeps it out of a person's own list",
-  'lib/nostr/pool.ts': 'keeps its socket open',
+  'lib/nostr/pool.ts': 'opens its socket first, and keeps it open',
   'lib/nostr/boost-notes.ts': 'kind 1, a boost note',
   'lib/nostr/zap-summary-receipt.ts': 'kind 9735, the receipt of a boost note',
   'lib/nostr/discover.ts': 'the reads of boost notes and of what they quote',
@@ -62,6 +62,12 @@ const MAY = {
   'lib/nostr/bookmark-list.ts': 'kind 30078, `boostmebitch:bookmarks`',
   'lib/nostr/now-playing.ts': 'kind 30078, `boostmebitch:now-playing`',
   'lib/nostr/queue-list.ts': 'kind 32334, Up Next',
+  'lib/nostr/interactions.ts': 'kind 1, a comment, a reply or a quote about a podcast',
+  'lib/nostr/likes.ts': 'kinds 17 and 5, the like of an episode and its removal',
+  'lib/nostr/playlists.ts': 'kinds 32333 and 5, a playlist, and 30078, the list of the moderator',
+  'lib/nostr/clips.ts': 'kinds 35333, 1 and 5, a clip',
+  'lib/nostr/quiet-record-run.ts': 'kind 3369, the record of streamed sats',
+  'lib/nostr/profile.ts': 'the names in an outage come from the read index',
   'app/privacy/page.tsx': 'says it',
   'app/llms.txt/route.ts': 'says it',
 };
@@ -90,9 +96,11 @@ function faults(src) {
     if (!/wss:\/\//.test(block ?? '')) out.push(`${name} not found`);
     else if (/OWN_RELAY/.test(block)) out.push(`${name} holds it`);
   }
-  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
+  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?keeps it only in memory, for a day at most, to stop\s+floods, and never writes it to a disk or a log\.[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
   says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'None of it is sent to us\. '\}[\s\S]{0,200}\{OWN_RELAY && \(\s+<p>\s+When you are signed in, the app&apos;s own Nostr relay also keeps/]);
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);
+  // In an outage a name comes from the read index, so its key goes to our server. A mute can be private.
+  if (!/fetchProfilesFor\(unresolved, undefined, \{ index: false \}\)/.test(src['components/nostr-auth/muted-accounts.tsx'])) out.push('the names of muted people are asked of the read index');
   // A caller that names its relays gets those and no other, so each publish passes that on.
   const notes = src['lib/nostr/boost-notes.ts'];
   if (!/ownSend\(exact, receipt\)/.test(notes)) out.push("a person's note does not wait for its receipt");
@@ -126,9 +134,11 @@ for (const [what, src] of [
   ['"removed" with the own relay alone', edit('lib/nostr/bookmark-list.ts', 'return assertRemoved(', 'return assertPublished(')],
   ['the privacy page says it on every site', edit('app/privacy/page.tsx', '{OWN_RELAY && (\n            <li>', '{true && (\n            <li>')],
   ['the privacy page says "None of it is sent to us" beside it', edit('app/privacy/page.tsx', '{!OWN_RELAY && ', '{')],
+  ['...or not what happens with an IP address', edit('app/privacy/page.tsx', 'It keeps it only in memory, for a day at most, to stop', 'It keeps it to stop')],
   ['/llms.txt says it on every site', edit('app/llms.txt/route.ts', '${OWN_RELAY ? `', '${true ? `')],
   ['a one-time key sends there', edit('lib/nostr/boost-notes.ts', "state.signer === 'site' ? ownSend(!!opts.relays) : null", 'ownSend(!!opts.relays)')],
   ['the note does not wait for its receipt', edit('lib/nostr/boost-notes.ts', 'ownSend(exact, receipt)', 'ownSend(exact)')],
+  ['the names of muted people come from the read index', edit('components/nostr-auth/muted-accounts.tsx', ', undefined, { index: false }', '')],
 ]) ok(`...and it finds this fault: ${what}`, faults(src).length > 0);
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
