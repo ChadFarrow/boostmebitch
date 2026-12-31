@@ -75,11 +75,13 @@ let slowUntil = 0;
 /** Wait for `ask`, which never rejects, beside relays that are there: until `until` at most.
  *  `always`: also in the pause after a late answer, for a read before a save (own-list.ts). */
 export async function waitBeside(ask: Promise<unknown>, until: number, always = false): Promise<void> {
-  const left = !always && Date.now() < slowUntil ? 0 : Math.max(0, until - Date.now());
+  const paused = !always && Date.now() < slowUntil;
+  const left = paused ? 0 : Math.max(0, until - Date.now());
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = await Promise.race([ask.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), left); })]);
   clearTimeout(timer);
-  if (late) slowUntil = Date.now() + SLOW_PAUSE_MS;
+  // A read in the pause did not wait. That says nothing about the relay, so it is no new pause.
+  if (late && (!paused || Date.now() >= until)) slowUntil = Date.now() + SLOW_PAUSE_MS;
 }
 
 /**

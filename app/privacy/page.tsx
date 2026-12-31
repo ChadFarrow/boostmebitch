@@ -210,9 +210,10 @@ export default function PrivacyPage() {
           {OWN_RELAY && (
             <li>
               <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
-              when you post a boost note, your browser also sends it there, with its receipt. It
-              reads boost notes from there too. If you are signed in, the relay also keeps a copy
-              of what you save to Nostr: your favorites, your settings
+              when you post a boost note, your browser also sends it there, with a public record
+              of the amount, also when you post as Anonymous. Your browser also reads boost notes
+              from there, when you open a page that shows them. If you are signed in, the relay
+              also keeps a copy of what you save to Nostr: your favorites, your settings
               {IS_ALPHA && ' and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
               Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
               relay can see that your account has such a list, how big it is and when it changed.

@@ -65,10 +65,13 @@ for (const at of [...LIST, ...BESIDE]) {
 const siteSk = new Uint8Array(createHash('sha256').update('boostmebitch own-relay test site key').digest());
 const NO_TICKET = 'blocked: a boost note needs its own receipt from the site of its app, sent before it';
 const values = (e, name) => e.tags.filter((x) => x[0] === name).map((x) => x[1]);
+/** How long the stand-in waits before it answers a read. */
+let ownDelay = 0;
 /** The one rule of the real relay that the ORDER is for. The other rules: `OWN_RELAY_URL`. */
 const standIn = createRelay({
   port: 0, log: null,
   onReq: () => asked.push(OWN),
+  reqDelay: () => ownDelay,
   refuse: (e) => {
     if (e.kind !== 1 || e.pubkey === getPublicKey(siteSk)) return undefined;
     const receipts = values(e, 'q').map((id) => standIn.events.get(id)).filter((r) => r?.kind === 9735);
@@ -217,7 +220,7 @@ for (const as of ['self', 'site']) {
     t.ok('...the note only after the OK for the receipt', at((w) => w.ok && w.id === receipt.id) < at((w) => w.sent?.id === r.id));
   }
   t.ok('the other relays have the note too', FOUR.every((u) => got.some((g) => g.at === u && g.event.id === r.id)));
-  t.equal('no relay failed', r.failedRelays, []);
+  t.equal('the screen counts the four, whatever this one said by then', [r.acceptedRelays.sort(), r.failedRelays], [[...FOUR].sort(), []]);
   t.ok('the link names a relay of the list first', FOUR.includes(nip19.decode(r.nevent).data.relays[0]));
 }
 
@@ -313,6 +316,20 @@ console.log('\n--- 6. The feeds ---');
   const [second] = await timed();
   t.ok(`silent: the page has the other relays' boosts (${held})`, held > 0);
   t.ok(`...one second more, once (${well} ms, then ${first} and ${second} ms)`, first < well + 1300 && second < well + 250);
+  if (!REAL) {
+    // From here it answers in 200 ms: later than the others, and not slow.
+    const { now } = Date;
+    let ahead = 0;
+    Date.now = () => now() + ahead;
+    await network('ok');
+    ownDelay = 200;
+    ahead = 40_000;
+    t.equal('40 seconds after the slow answer a read still does not wait for it', own(await fetchEpisodeNotes(ITEM)), 0);
+    ahead = 70_000;
+    t.equal('...and that read does not start the minute again: the next one has its boosts', own(await fetchEpisodeNotes(ITEM)), 2);
+    ownDelay = 0;
+    Date.now = now;
+  }
 }
 
 console.log('\n--- 7. The main site and beta ---');
