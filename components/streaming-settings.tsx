@@ -936,7 +936,7 @@ const IDLE: Record<StreamIdle, string> = {
   payee: 'nobody to pay for this part yet',
   paid: 'this part is paid already',
   nothing: 'nothing to pay for this part',
-  music: 'per track is only for music, and this has no songs. To stream it per minute: ⋯, then ≋ STREAM',
+  music: 'per track is only for music, and this has no songs. To stream it per minute: the ⋯ menu, then ≋\u00a0STREAM',
   nosong: 'per track is only for music, so this part pays only if a song comes next',
 };
 
@@ -947,7 +947,8 @@ const IDLE: Record<StreamIdle, string> = {
  */
 function owedText(s: StreamingStatus): string {
   const sats = (n: number) => `${n.toLocaleString()} sat${n === 1 ? '' : 's'}`;
-  if (s.idle) return IDLE[s.idle];
+  // Only "no songs" can stand beside sats that wait: minutes from before the change to per track.
+  if (s.idle) return `${s.accruedSats ? `${sats(s.accruedSats)} accrued · ` : ''}${IDLE[s.idle]}`;
   if (!s.endSats) return `${sats(s.accruedSats)} accrued`;
   const ends = s.settlesOnBlockChange ? 'the block changes' : ENDS[s.ends];
   return `${s.accruedSats ? `${sats(s.accruedSats)} accrued · ` : ''}${sats(s.endSats)} when ${ends}`;
@@ -1011,7 +1012,8 @@ export function StreamMeter({ className = '' }: { className?: string }) {
               className="inline-block w-4 h-4 rounded-sm object-cover align-text-bottom mr-1 ml-1"
             />
           )}
-          {status.currentTrack && <> · to <span className="text-bone">{status.currentTrack}</span></>}
+          {/* A window for a guest or for another podcast has a name too, and per track it gets nothing here. */}
+          {status.currentTrack && !songless && <> · to <span className="text-bone">{status.currentTrack}</span></>}
           {' · '}
           {owedText(status)}
           {status.settling
@@ -1078,11 +1080,13 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
   const live = s.active && s.ratePerMin > 0;
   const usdPerBtc = useBtcUsd(live);
   const now = amountNow(s);
-  const usd = live ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
+  const songless = s.idle === 'music';
+  const usd = live && !songless ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
   // Costs a streaming-off user nothing at all. Per track in an item without music is off too: this
-  // mark says that money goes out, and the fullscreen player's line says why none does.
-  if ((!s.active || s.idle === 'music') && !s.stopped && !s.lastError) return null;
+  // mark says that money goes out, and the fullscreen player's line says why none does. Minutes from
+  // before the change to per track still go out, so the mark stays until they are sent.
+  if ((!s.active || (songless && !s.accruedSats && !s.settling)) && !s.stopped && !s.lastError) return null;
 
   // The failure state is never hidden at any width — it's the one thing a user
   // has to be able to see.
@@ -1107,10 +1111,10 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
     <span
       className={`text-[11px] text-bolt shrink-0 tabular-nums ${roomForNote ? 'hidden sm:inline' : ''} ${s.settling ? 'animate-bolt' : ''}`}
       title={
-        `Streaming ${now.label}`
+        (songless ? 'Not streaming' : `Streaming ${now.label}`)
         + (usd ? ` ${usd}` : '')
         + ` · ${owedText(s)}`
-        + (s.currentTrack ? ` · to ${s.currentTrack}` : '')
+        + (s.currentTrack && !songless ? ` · to ${s.currentTrack}` : '')
         + (s.settling ? ' · sending…' : '')
       }
     >

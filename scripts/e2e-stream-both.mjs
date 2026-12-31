@@ -415,7 +415,7 @@ const SECTIONS = {
     await hearTo(100);
     t.equal('the mini-player has no streaming mark, as while streaming is off', await says(), null);
     const line = await meter('meter-nosongs');
-    const WHY = '≋ not streaming · per track is only for music, and this has no songs. To stream it per minute: ⋯, then ≋ STREAM';
+    const WHY = '≋ not streaming · per track is only for music, and this has no songs. To stream it per minute: the ⋯ menu, then ≋\u00a0STREAM';
     t.equal('the player says that nothing streams, why, and what to do', line, WHY);
     await hearTo(SECONDS - 4);
     await skip(5000);
@@ -457,6 +457,8 @@ const SECTIONS = {
     await fresh(PER_TRACK(), SHARER);
     await tapRow('Both share 19');
     await plays();
+    await hearTo(80);
+    t.equal('while a share plays, the line does not say that money goes to it', await meter(), WHY);
     await hearTo(300);
     t.equal('an episode that only sends shares to other podcasts has no songs either', [await meter('meter-shares'), paid(), await waiting()], [WHY, {}, 0]);
     await tap(button('/^Open fullscreen player/'));
@@ -471,6 +473,22 @@ const SECTIONS = {
     await tap(`document.querySelector('button[aria-label="More actions"]')`);
     await openStream();
     t.equal('...and so does the one of the episode page', await sameWords(), ['Picked', NONE, true]);
+
+    await fresh(PER_TRACK({ [`bmb:stream_on:${TALKS.podcastGuid}`]: '1', [`bmb:stream_mode:${TALKS.podcastGuid}`]: 'rate' }), TALKS);
+    await tapRow('Both talk 18');
+    await plays();
+    await hearTo(50);
+    await openDialog();
+    await flip('track');
+    await closeDialog();
+    const owed = await meter();
+    t.ok('per minute, then per track: the minutes stay owed, and the line says that nothing more streams', /^≋ not streaming · (49|5\d) sats accrued · per track is only for music, /.test(owed), owed);
+    const mark = await js(`[...document.querySelectorAll('${MINI_BAR} [title*="treaming"]')].map((e) => [e.textContent.trim(), e.title])[0] ?? null`);
+    t.ok('...and the mini-player keeps its mark for them, with the same words', /^≋ (49|5\d)$/.test(mark?.[0]) && /^Not streaming · (49|5\d) sats accrued · per track is only for music, /.test(mark?.[1]), JSON.stringify(mark));
+    await pause();
+    await press();
+    await skip(1500); await wait(400);
+    t.ok('...they go out once, and the mark goes with them', about(paid().Host ?? 0, 52, 5) && await says() === null && await js(`document.querySelectorAll('${MINI_BAR} [title*="treaming"]').length`) === 0, JSON.stringify(paid()));
   },
   /** The last part of a show ends with the show. */
   async lastpart(t) {

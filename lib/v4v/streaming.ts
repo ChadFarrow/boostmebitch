@@ -769,7 +769,7 @@ function inGap(c: StreamContext, l: StreamLedger): boolean {
 }
 
 function idleNow(c: StreamContext, l: StreamLedger): StreamIdle | null {
-  if (c.mode !== 'track' || pendingSettles > 0) return null;
+  if (c.mode !== 'track') return null;
   // No run: whether the block before is over says nothing of the payee of this one.
   if (!targetKnown(c, liveTargetSnapshot(), l.lastPositionSec, undefined)) return c.episode.liveStatus === 'live' ? 'channel' : 'payee';
   if (l.run?.again) return 'paid';
@@ -807,6 +807,7 @@ export function streamingStatus(): StreamingStatus {
   const due = !!ctx && !!ledger && (!sounding || pressDue) && payable(ctx, ledger);
   const endSats = ctx && ledger && !due && !inGap(ctx, ledger) ? songCosts(ledger) : 0;
   const owed = ledger ? accruedSats(ledger) : 0;
+  const why = ctx && ledger && !endSats ? idleNow(ctx, ledger) : null;
   return {
     active: !!ctx && !!ledger,
     ratePerMin: ctx?.ratePerMin ?? plan?.ratePerMin ?? 0,
@@ -814,7 +815,9 @@ export function streamingStatus(): StreamingStatus {
     amountPerTrack: ctx?.amountPerTrack ?? plan?.amountPerTrack ?? 0,
     endSats,
     ends: ctx && ledger ? endsNow(ctx, ledger) : 'track',
-    idle: ctx && ledger && !endSats && !owed ? idleNow(ctx, ledger) : null,
+    // Sats that wait or are on their way say more than a reason. "No songs" is one for the whole item,
+    // so it stands beside the minutes that were heard before the listener changed to per track.
+    idle: why === 'music' || (!owed && !pendingSettles) ? why : null,
     accruedSats: owed,
     msUntilSettle: ledger && !due ? msUntilSettle(ledger) : 0,
     settling: pendingSettles > 0,
