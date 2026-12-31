@@ -122,8 +122,12 @@ export default function PrivacyPage() {
         <p>
           App settings, favorites, mute lists, your sent-boost log, wallet connection details,
           and — if you used Google sign-in — your encrypted Nostr key all live in your
-          browser&apos;s local storage and IndexedDB. None of it is sent to us. Clearing your
-          browser data for this site removes it.
+          browser&apos;s local storage and IndexedDB.{' '}
+          {OWN_RELAY
+            ? <>When you are signed in, the app&apos;s own Nostr relay also keeps a copy of what you
+              have on Nostr (see “Servers we do talk to”). Nothing else of it is sent to us.</>
+            : 'None of it is sent to us.'}{' '}
+          Clearing your browser data for this site removes it.
         </p>
         <p>
           When you scan a bunker:// QR code to sign in, the camera picture is read on your device.
@@ -216,13 +220,15 @@ export default function PrivacyPage() {
               keeps it only in memory, for a day at most, to stop floods, and never writes it to a
               disk or a log.
               <span className="mt-2 block">
-                If you are signed in, the relay also keeps a copy of what you save to Nostr: your
+                If you are signed in, the relay also keeps a copy of what you have on Nostr: your
                 favorites, your settings
                 {IS_ALPHA && ' and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
                 Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
                 relay can see that your account has such a list, how big it is and when it changed.
                 That is the same on every Nostr relay. Public favorites are public here too. Your
-                wallet backups do not go there.
+                wallet backups do not go there. Your lists and an Anonymous boost go over the same
+                connection, so the relay could see that they belong together. That is also the same
+                on every Nostr relay.
               </span>
               <span className="mt-2 block">
                 When you remove a list from Nostr, the relay deletes it, and it is gone from our

@@ -512,6 +512,17 @@ const CASES = {
     }
     if (w.list.d !== 'boostmebitch:bookmarks') t.equal('...and it is that one, as it was signed', w.at(OWN).id, none.id);
   },
+  /** Deleted by its address in another app: the relays dropped the list and keep the deletion. */
+  async deleted(w) {
+    const e = w.v5;
+    const address = `${e.kind}:${e.pubkey}:${e.tags.find((x) => x[0] === 'd')[1]}`;
+    const gone = finalizeEvent({ kind: 5, created_at: e.created_at + 1, content: '', tags: [['a', address]] }, who);
+    hold(OWN, e);
+    for (const r of FOUR) hold(r, gone);
+    await w.look(); await quiet();
+    t.equal('a look does not send the list to the others again', FOUR.filter((r) => net.get(r).got.some((x) => x.id === e.id)), []);
+    t.ok('...and the deletion goes here too', net.get(OWN).got.some((x) => x.id === gone.id));
+  },
   /** The same on a new device, and this relay says nothing at the page load. Then the press "Also
    *  remove my entries" finds nothing to remove. */
   async nothing(w) {
@@ -713,6 +724,7 @@ if (REAL) {
       if (ONLY.some((o) => LISTS[o]) && !ONLY.includes(list)) continue;
       if (!LISTS[list].remove && /removed|notgone/.test(name)) continue;
       if (['undo', 'after', 'after2', 'blind', 'sealed', 'nothing', 'hidden', 'hidden2', 'anew'].includes(name) && list !== 'favorites') continue;
+      if (name === 'deleted' && list === 'favorites') continue; // no look sends the favorites to the others
       console.log(`\n--- ${name}: ${list} ---`);
       const before = t.fails;
       await run(await world(list));

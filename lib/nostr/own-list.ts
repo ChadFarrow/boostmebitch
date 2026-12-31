@@ -185,10 +185,31 @@ export function bringUpToDate({ event, copies, own }: ListLook, answered: readon
   });
   if (!to.length) return;
   for (const r of to) again.set(`${r} ${event.id}`, now + AGAIN_MS);
-  void publishSignedEvent(asSigned(event), to).then(({ acceptedRelays }) => {
+  void sendAgain(event, to, own.alone).then((note) => {
+    if (!note) return;
+    const { acceptedRelays } = note;
     for (const r of acceptedRelays) again.set(`${r} ${event.id}`, Infinity);
     console.info(`[lists] sent kind ${event.kind} again to ${to.length} relay(s) with an older version; ${acceptedRelays.length} took it`);
   }).catch(() => { /* the next read says it again */ });
+}
+
+/**
+ * The same signed bytes of a list to `relays`. `alone`: only `OWN_RELAY` gave this version. Then
+ * the others may have dropped it for a deletion of its address (NIP-09) from another app, and
+ * they keep that deletion. So they are asked for it first. It goes to `OWN_RELAY`, the list goes
+ * nowhere, and the answer is null.
+ */
+export async function sendAgain(e: Event, relays: string[], alone: boolean): Promise<PublishedNote | null> {
+  if (alone) {
+    const address = `${e.kind}:${e.pubkey}:${e.tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
+    const { held } = await newestPerRelay(relays, { kinds: [5], authors: [e.pubkey], '#a': [address], limit: 1 }, { pubkey: e.pubkey, kinds: [5] });
+    const gone = [...held.values()].find((k) => k.created_at >= e.created_at);
+    if (gone) {
+      await withPool([], async (pool) => ownSend()?.(pool, asSigned(gone)));
+      return null;
+    }
+  }
+  return publishSignedEvent(asSigned(e), relays);
 }
 
 /**

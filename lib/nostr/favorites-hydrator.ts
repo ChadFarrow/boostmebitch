@@ -51,6 +51,7 @@ import {
   type ListHalf,
   fetchFavoritesList,
   overOwn,
+  ownWordOnly,
   resendList,
   groupLocalFavorites,
   looksLikeFeedGuid,
@@ -1254,7 +1255,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
     (window as any).bmbCleanFavorites = async () => serializeFavoritesCycle(async () => {
       const relays = resolvePublishRelays(identity);
       const read = await fetchFavoritesList(identity.pubkey, relays);
-      if (!read.trustworthy) return 'could not read the current list — try again';
+      if (!read.trustworthy || ownWordOnly(read, relays.length)) return 'could not read the current list — try again';
       const doomed = new Set(malformed);
       const kept = {
         ...read.list,

@@ -91,6 +91,7 @@ function faults(src) {
     else if (/OWN_RELAY/.test(block)) out.push(`${name} holds it`);
   }
   const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \([\s\S]*?The app&apos;s own Nostr relay[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
+  says.push(['app/privacy/page.tsx', /\{OWN_RELAY\s+\? <>When you are signed in, the app&apos;s own Nostr relay also keeps[\s\S]{0,200}: 'None of it is sent to us\.'\}/]);
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);
   // A caller that names its relays gets those and no other, so each publish passes that on.
   const notes = src['lib/nostr/boost-notes.ts'];
@@ -124,6 +125,7 @@ for (const [what, src] of [
   ['the bookmarks go over what is there', edit('lib/nostr/bookmark-list.ts', 'sendOverOwn(', 'ownSend(')],
   ['"removed" with the own relay alone', edit('lib/nostr/bookmark-list.ts', 'return assertRemoved(', 'return assertPublished(')],
   ['the privacy page does not say it', edit('app/privacy/page.tsx', '{OWN_RELAY && (', '{false && (')],
+  ['the privacy page says "None of it is sent to us" beside it', edit('app/privacy/page.tsx', '{OWN_RELAY\n            ? <>', '{false\n            ? <>')],
   ['/llms.txt says it on every site', edit('app/llms.txt/route.ts', '${OWN_RELAY ? `', '${true ? `')],
   ['a one-time key sends there', edit('lib/nostr/boost-notes.ts', "state.signer === 'site' ? ownSend(!!opts.relays) : null", 'ownSend(!!opts.relays)')],
   ['the note does not wait for its receipt', edit('lib/nostr/boost-notes.ts', 'ownSend(exact, receipt)', 'ownSend(exact)')],
