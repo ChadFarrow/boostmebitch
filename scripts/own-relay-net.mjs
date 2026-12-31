@@ -41,12 +41,14 @@ for (const at of [OWN, ...FOUR, ...MORE]) {
   net.set(at, n);
 }
 export const wire = []; // what the real relay answered
+export const opened = []; // the address of each socket, in order
 const Fenced = globalThis.WebSocket;
 globalThis.WebSocket = class Mapped extends Fenced {
   constructor(url, protocols) {
     const n = net.get(String(url).replace(/\/+$/, '').toLowerCase());
     super(n ? (n.mode === 'gone' ? GONE : n.url) : url, protocols); // no entry: the fence ends the run
     this.net = n;
+    opened.push(String(url).replace(/\/+$/, ''));
     if (n) n.opened = (n.opened ?? 0) + 1;
   }
   set onmessage(fn) {

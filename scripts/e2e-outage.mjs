@@ -66,8 +66,11 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const tag = (e, n) => e?.tags.find((x) => x[0] === n)?.[1];
 
 async function world(section) {
-  // The place in an episode needs real listening, so that world keeps the real time.
-  const time = section === 'place' ? undefined : worldTime();
+  // Real time, but for the silent relays, whose waits are long. Chrome holds each new socket of a tab
+  // back by up to 5 s when many of its sockets failed (`openOwnFirst`, pool.ts), and it does so in
+  // its own time: with a faster clock in the page, that is a relay that never opens. The place in an
+  // episode needs real listening too.
+  const time = section === 'place' || REAL || BIG === 'gone' ? undefined : worldTime();
   const { wait, till, now } = time ?? await import('./two-devices.mjs').then((m) => ({ now: m.now, till: m.till, wait: (ms) => new Promise((r) => setTimeout(r, ms)) }));
   const lines = [];
   const t = checker((l) => lines.push(l));

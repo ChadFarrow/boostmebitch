@@ -46,6 +46,10 @@ export interface ClipEventsRead {
   ownSilent?: boolean;
 }
 
+/** A whole read found nothing of this clip, the app's own relay in it: only then is it not on Nostr. */
+export const noneInRead = (read: ClipEventsRead, id: string): boolean =>
+  read.complete && !read.ownSilent && !read.own.get(id)?.event && !read.notes.get(id)?.length;
+
 /** An event that went out: how many relays took it, and one line per relay that did not. */
 export interface ClipSent {
   accepted: number;
@@ -400,7 +404,7 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
   const relays = read.ownOnly?.has(id) ? [] : all;
   const own = read.own.get(id);
   const notes = (read.notes.get(id) ?? []).map((e) => e.id);
-  if (!own?.event && !notes.length) return { state: read.complete && !read.ownSilent ? 'absent' : 'unknown' };
+  if (!own?.event && !notes.length) return { state: noneInRead(read, id) ? 'absent' : 'unknown' };
   let at = nowSec();
   let tomb: ClipSent | null = null;
   let tombRefused: string[] = [];

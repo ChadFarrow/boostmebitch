@@ -25,6 +25,7 @@
 //             hear of it, and its removal goes to this relay alone.
 //   asked     ...or that its maker asked to remove in the outage: it stays where it is.
 //   unseen    ...and a DELETE as the first press after the outage sends nothing to them first.
+//   quietly   ...and this relay is silent at the removal: nobody says that it was not on Nostr.
 //   twice     two outages in one tab.   named: a link that names this relay as a source.
 //   stranger  a playlist of a stranger that a visitor opens is not sent there.
 // And: what is not about a podcast, and a repost, never go there; the names come from the read
@@ -32,7 +33,7 @@
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import {
-  FOUR, OWN, REAL, SITE, beWho, countFor, disk, emptyRelays, hold, inSlot, later, net, network, quiet, relayGuard, said, signed,
+  FOUR, OWN, REAL, SITE, beWho, countFor, disk, emptyRelays, hold, inSlot, later, net, network, opened, quiet, relayGuard, said, signed,
   unhandled, until, wire,
 } from './own-relay-net.mjs';
 import { spawnSync } from 'node:child_process';
@@ -356,6 +357,10 @@ const CASES = {
     await on([OWN], w.words.id);
     await network({ own: 'silent' });
     t.equal('this relay does not answer: nobody says that the clip is not on Nostr', (await w.post.remove(w)).state, 'unknown');
+    // The screen of a DELETE says nothing when an earlier read found none.
+    t.ok('...also not by the read before the press', !cl.noneInRead(await cl.readClipEvents(me.id), w.clip));
+    await network({});
+    t.ok('...and it does answer: a clip that is nowhere is on no relay', cl.noneInRead(await cl.readClipEvents(me.id), crypto.randomUUID()));
 
     await w.fresh();
     await network({ others: 'gone' });
@@ -387,6 +392,22 @@ const CASES = {
     t.equal('the clip is removed', (await cl.readClipEvents(me.id)).own.get(w.clip).event, null);
     await quiet();
     t.equal('...and its note stayed: it goes to nobody', theirs(1), 0);
+  },
+  /** Saved in an outage, so on this relay alone, and this one is silent at the removal. */
+  async quietly(w) {
+    if (w.post.kept !== 32333 || REAL) return 'only a playlist (`clipwise` has the clip)';
+    const press = (unread) => pl.deleteNostrAddress(w.d, me.id, undefined, { onlyIfPresent: true, unread });
+    await network({ others: 'gone' });
+    await w.send();
+    await on([OWN], w.note.id);
+    await network({ own: 'silent' });
+    t.equal('nobody says that it was not on Nostr', await press('skip'), 'unknown');
+    t.equal('REMOVE IT ANYWAY: the others take the removal', [await press('delete'), FOUR.every((r) => got(r, 5).length > 0)], ['sent', true]);
+    await network({});
+    await sendRemovals(me.id.pubkey);
+    t.ok('...and this relay gets it when it is back', await until(() => !w.serves(OWN)));
+    await w.fresh();
+    t.equal('all answer, and it is nowhere: nothing is signed', [await press('delete'), FIVE.flatMap((r) => net.get(r).got).length], ['none', 0]);
   },
   /** Two outages in one tab: what was saved in the second one goes to the others too. */
   async twice(w) {
@@ -506,6 +527,30 @@ for (const name of ONLY.join() === 'rest' ? [] : some(Object.keys(POSTS))) {
 stop();
 
 if (!ONLY.length || ONLY.includes('rest')) {
+  // Chrome holds each new socket of a tab back by up to 5 s when 16 of its sockets failed.
+  console.log('\n--- Its socket, in an outage of the others ---');
+  {
+    await network({});
+    const page = async (list) => { // a page load has a pool of its own
+      storage.relays.set(list);
+      opened.length = 0;
+      const { withPool } = await import(`../lib/nostr/pool.ts?${uuid()}`);
+      return withPool([], async (pool) => {
+        await pool.querySync([FOUR[0]], { kinds: [1], limit: 1 });
+        const first = [...opened];
+        pool.close([OWN]);
+        const wait = (await pool.ensureRelay(OWN, { connectionTimeout: 3_000 })).connectionTimeout;
+        pool.close([OWN, FOUR[0]]);
+        return { first, wait };
+      });
+    };
+    const { first, wait } = await page(null);
+    t.equal('it is the first one that a page opens, before any can fail', first, [OWN, FOUR[0]]);
+    t.ok('...and one that opens after 5 s is not given up', wait > 5_500, `${wait} ms`);
+    t.equal('a person with a list of relays of their own opens none', (await page([FOUR[0]])).first, [FOUR[0]]);
+    storage.relays.set(null);
+  }
+
   console.log('\n--- What never goes there ---');
   {
     await network({});

@@ -49,7 +49,7 @@ const MAY = {
   'lib/nostr/own-relay.ts': 'the send and the read',
   'lib/nostr/publish.ts': 'the result of a send, when no other relay took the event',
   'lib/nostr/relays.ts': "keeps it out of a person's own list",
-  'lib/nostr/pool.ts': 'keeps its socket open',
+  'lib/nostr/pool.ts': 'opens its socket first, and keeps it open',
   'lib/nostr/boost-notes.ts': 'kind 1, a boost note',
   'lib/nostr/zap-summary-receipt.ts': 'kind 9735, the receipt of a boost note',
   'lib/nostr/discover.ts': 'the reads of boost notes and of what they quote',

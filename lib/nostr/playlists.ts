@@ -113,16 +113,17 @@ export type NostrPlaylistRead =
       ownAlone?: boolean }
   /** `at`: the newest `created_at` seen for the address (a version or a kind 5), for a writer's next version. */
   | { state: 'deleted'; at?: number }
-  /** Every relay asked answered, and none holds it (`at`: a version it refuses, if one was seen). */
-  | { state: 'missing'; at?: number }
+  /** Every relay asked answered, and none holds it (`at`: a version it refuses, if one was seen).
+   *  `ownSilent`: the app's own relay did not answer, and it can hold one that was saved in an outage. */
+  | { state: 'missing'; at?: number; ownSilent?: boolean }
   /** Not every relay answered, and none that did holds it: NOT "there is none". */
   | { state: 'unreadable' };
 
-interface RelayRead { events: Event[]; kind5s: Event[]; complete: boolean; answeredRelays: string[]; ownOnly: Set<string> }
+interface RelayRead { events: Event[]; kind5s: Event[]; complete: boolean; answeredRelays: string[]; ownOnly: Set<string>; ownSilent: boolean }
 
 async function readOn(asked: string[], p: NostrPlaylistPointer): Promise<RelayRead> {
   const relays = besideOwn(asked);
-  if (!relays.length) return { events: [], kind5s: [], complete: true, answeredRelays: [], ownOnly: new Set() };
+  if (!relays.length) return { events: [], kind5s: [], complete: true, answeredRelays: [], ownOnly: new Set(), ownSilent: false };
   // `before` true: a write can follow, so the app's own relay always gets its second.
   const [mine, dels] = await Promise.all([
     collectBesideOwn(relays, { kinds: [NOSTR_PLAYLIST_KIND], authors: [p.pubkey], '#d': [p.d] }, QUERY_MAX_WAIT_MS,
@@ -137,6 +138,7 @@ async function readOn(asked: string[], p: NostrPlaylistPointer): Promise<RelayRe
     complete: mine.complete && dels.complete,
     answeredRelays: mine.answeredRelays,
     ownOnly: mine.ownOnly,
+    ownSilent: mine.ownSilent,
   };
 }
 
@@ -215,7 +217,7 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
     .map((e) => e.created_at);
   if (!newest) {
     if (!(a.complete && b.complete)) return { state: 'unreadable' };
-    return deletes.length ? { state: 'missing', at: Math.max(...deletes) } : { state: 'missing' };
+    return { state: 'missing', ...(deletes.length ? { at: Math.max(...deletes) } : a.ownSilent && { ownSilent: true }) };
   }
   const at = Math.max(newest.created_at, ...deletes);
   const complete = a.complete && b.complete;
@@ -415,8 +417,9 @@ export async function deleteNostrAddress(d: string, identity: NostrIdentity, sig
   const r = await readOwn(identity.pubkey, d);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes, unless told not to.
-  if (opts.onlyIfPresent && (r.state === 'missing' || r.state === 'deleted')) return 'none';
-  if (opts.unread === 'skip' && r.state === 'unreadable') return 'unknown';
+  const unread = r.state === 'unreadable' || (r.state === 'missing' && r.ownSilent);
+  if (opts.onlyIfPresent && !unread && (r.state === 'missing' || r.state === 'deleted')) return 'none';
+  if (opts.unread === 'skip' && unread) return 'unknown';
   const also = r.state === 'found' ? r.answered : [];
   const tomb = await send(buildTombstoneTemplate(d, nextCreatedAt(nowSec(), writeBase(r)), clientTag()), identity, also, signal, undefined, assertRemoved);
   const kind5 = await send({
