@@ -108,6 +108,7 @@ const invoices = new Map(); // bolt11 -> { name, sats }
 const paid = [];
 /** What the read index says about the live shows. Null: there is no index. */
 let indexed = null;
+let indexAsks = 0;
 page.on(async (m) => {
   if (process.env.DEBUG && m.method === 'Runtime.consoleAPICalled') {
     console.log(`  [page] ${m.params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300)}`);
@@ -132,7 +133,7 @@ page.on(async (m) => {
     invoices.set(pr, { name: u.pathname.slice(4), sats: amountMsat / 1000 });
     return answer(200, { pr, routes: [] });
   }
-  if (indexed && u.pathname === '/api/nostr/index' && u.searchParams.get('path') === '/feed/live') return answer(200, indexed);
+  if (indexed && u.pathname === '/api/nostr/index' && u.searchParams.get('path') === '/feed/live') { indexAsks++; return answer(200, indexed); }
   // No keysend well-known, no BoostBox: each leg is a plain LNURL one.
   return answer(404, { error: 'e2e: not here' });
 });
@@ -367,11 +368,12 @@ if (section(10, 'The relays, the read index and the device have two versions of 
   t.equal('the page pays as the relays say', await boostAt(addr, 'Ten own show'), 'host10 100');
   indexed = { streams: [...relay.events.values()].filter((e) => e.kind === 30311 && e.pubkey === host.pk), profiles: [early] };
   await open('/live');
-  t.ok('the list takes the name of the index', await until(`JSON.parse(localStorage.getItem('bmb:profile4:${host.pk}') ?? 'null')?.v?.name === 'early10'`, 15000), await names());
-  t.equal('...and its card pays as the relays say', await boostCard('Ten own show'), 'host10 100');
+  t.equal('the card pays as the relays say', await boostCard('Ten own show'), 'host10 100');
+  t.ok('...and the list had asked the index', indexAsks > 0);
   silent = host.pk;
   await open('/live');
-  t.equal('the relays say nothing: the card pays as they told this device', await boostCard('Ten own show'), 'host10 100');
+  t.ok('the relays say nothing: the list has the name of the index', await until(`JSON.parse(localStorage.getItem('bmb:profile4:${host.pk}') ?? 'null')?.v?.name === 'early10'`, 15000), await names());
+  t.equal('...and its card pays as the relays told this device', await boostCard('Ten own show'), 'host10 100');
   t.equal('...and so does the page', await boostAt(live(host), 'Ten own show'), 'host10 100');
   silent = null;
   indexed = null;
