@@ -60,9 +60,11 @@
 //  17. The two extra relays never answer: "Published to 4/4" within two seconds, and the
 //      modal closes, on both signing paths.
 //  Last: every boost note of the run went to relay.onlyboosts.social before any other relay.
-//  `ALPHA=1` with a build of the alpha site (NEXT_PUBLIC_ALPHA=1): every note of the site and of
-//  the person also went to the app's own relay, a person's after its receipt, and no note of a
-//  one-time key did. Without it: nothing at all went there.
+//  `ALPHA=1` with a build of the alpha site (NEXT_PUBLIC_ALPHA=1): every note of the site also
+//  went to the app's own relay, but for the person with a relay list of their own (9). No note of
+//  a one-time key did, and none of a person that quotes no receipt, which is each one here: the
+//  app asks for a receipt of the REAL site key, and this server has a throwaway one. A person's
+//  note with its receipt is in e2e:ownrelay. Without ALPHA: nothing at all went there.
 //
 // The page talks to the public relays through a WebSocket stand-in installed
 // before any script runs: it answers the four DEFAULT_RELAYS,
@@ -89,8 +91,8 @@ const SITE_SK_HEX = process.env.E2E_SITE_SK ?? '';
 const REQUIRE_STAMP = process.env.E2E_REQUIRE_STAMP === 'on';
 const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const runs = (n) => ONLY.length === 0 || ONLY.includes(String(n));
-/** The port in the server's SITE_STAMP_LNADDRESS. Two runs side by side need one each. */
-const STAMP_PORT = Number(process.env.E2E_STAMP_PORT ?? 3418);
+/** From the server's SITE_STAMP_LNADDRESS. Two runs side by side need an address each. */
+const STAMP_PORT = Number((process.env.E2E_STAMP_ADDRESS ?? 'stamp@127.0.0.1:3418').split(':')[1]);
 const ALPHA = process.env.ALPHA === '1';
 /** Written out: this test must not learn from the app which address is its own. */
 const OWN_RELAY = 'wss://relay.boostmebitch.com';
@@ -107,7 +109,8 @@ await stampAddr.ready;
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it as the header says.`);
 
 const t = checker();
-const section = (s) => console.log(`\n--- ${s} ---`);
+let part = '';
+const section = (s) => { part = s.slice(0, 40); console.log(`\n--- ${s} ---`); };
 
 const { page } = await launchChrome({
   name: 'site-stamp',
@@ -216,7 +219,7 @@ const convo = nip44.v2.utils.getConversationKey(userSk, userPk);
 const sentAll = [];
 await send('Runtime.addBinding', { name: 'bmbSent' });
 page.on((m) => {
-  if (m.method === 'Runtime.bindingCalled' && m.params.name === 'bmbSent') sentAll.push(JSON.parse(m.params.payload));
+  if (m.method === 'Runtime.bindingCalled' && m.params.name === 'bmbSent') sentAll.push({ ...JSON.parse(m.params.payload), part });
 });
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
@@ -558,9 +561,9 @@ async function pressSend(button = SEND) {
   await js(`(${button}).click()`);
   return true;
 }
+/** The site's note for a person with a relay list of their own (9). */
+let ownListNote = null;
 /** Every boost note the page published, once each (it goes to four relays). */
-/** Notes of a person whose receipt got no answer from the app's own relay: they wait for it. */
-const noReceiptAnswer = new Set();
 const notes = async () => {
   const all = (await js(`window.__published.map((p) => p.event)`)) ?? [];
   return [...new Map(all.filter((e) => e.kind === 1 && String(e.content).startsWith('⚡ Boost ⚡')).map((e) => [e.id, e])).values()];
@@ -801,7 +804,6 @@ if (runs(17)) {
     t.ok(`...and the modal says "Published to 4/4 relays" (${Date.now() - at} ms)`, counted === true && Date.now() - at < 2000, await dialogText());
     t.ok('...and it closes on its own', !!(await until(`!${DIALOG}`, 8000)));
     t.equal('...though the note went to both of them too', await relaysOf(note?.id), ALL_SIX);
-    if (opts.signedIn) noReceiptAnswer.add(note?.id);
   }
 }
 
@@ -849,6 +851,7 @@ if (runs(9)) {
   t.ok('SEND is pressed', await pressSend());
   const note = await noteAfter(30000);
   t.ok('the note reaches the relays', !!note, note ? '' : await dialogText());
+  ownListNote = note?.id;
   t.equal('...signed by the site key', note?.pubkey, sitePk);
   t.equal('one stamp asked and paid', [since(m).asks, since(m).pays], [1, 1]);
   // The receipt it quotes goes where the note goes, whatever relay list this browser holds.
@@ -979,15 +982,14 @@ for (const host of ['onlyboosts', 'chadf']) {
 const own = sentAll.filter((e) => e.url.startsWith(OWN_RELAY));
 if (!ALPHA) t.equal('not alpha: nothing went to the app\'s own relay', own, []);
 else {
-  const place = (id) => own.findIndex((e) => e.id === id);
-  const first = [...new Map(sentAll.filter((e) => e.boost).map((e) => [e.id, e])).values()];
-  const [known, oneTime] = [first.filter((e) => [sitePk, userPk].includes(e.pubkey)), first.filter((e) => ![sitePk, userPk].includes(e.pubkey))];
-  t.ok(`the app's own relay got notes of the site, of the person, and none of the ${oneTime.length} of a one-time key`,
-    known.some((e) => e.pubkey === sitePk) && known.some((e) => e.pubkey === userPk) && oneTime.length > 0 && oneTime.every((e) => place(e.id) < 0));
-  t.equal('...every note of the site and of the person but one whose receipt got no answer',
-    known.filter((e) => (place(e.id) < 0) !== noReceiptAnswer.has(e.id)), []);
-  t.equal('...a person\'s after the receipt that it quotes',
-    known.filter((e) => e.pubkey === userPk && place(e.id) >= 0 && !e.quotes.some((q) => place(q) >= 0 && place(q) < place(e.id))), []);
+  const there = (e) => own.some((x) => x.id === e.id);
+  const all = [...new Map(sentAll.filter((e) => e.boost).map((e) => [e.id, e])).values()];
+  const site = all.filter((e) => e.pubkey === sitePk && e.id !== ownListNote);
+  const never = all.filter((e) => e.id === ownListNote || (e.pubkey === userPk ? !e.quotes.length : e.pubkey !== sitePk));
+  t.ok(`the app's own relay: there are ${site.length} notes of the site, ${never.length} that must not go there`,
+    site.length > 0 && !!ownListNote && [sitePk, userPk].every((k) => never.some((e) => e.pubkey === k)) && never.some((e) => ![sitePk, userPk].includes(e.pubkey)));
+  t.equal('...it got every one of the site', site.filter((e) => !there(e)), []);
+  t.equal('...and none with a one-time key, no receipt, or a relay list of the person\'s own', never.filter(there), []);
   t.equal('...and nothing but boost notes and receipts', own.filter((e) => !e.boost && e.kind !== 9735), []);
 }
 t.equal('no uncaught exception in the page', exceptions, []);
