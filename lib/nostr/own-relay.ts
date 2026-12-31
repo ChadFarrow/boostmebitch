@@ -96,7 +96,8 @@ export async function withOwnRelay(
     } else {
       const left = Date.now() < slowUntil ? 0 : until - Date.now();
       if (left > 0) await Promise.race([ask, new Promise((r) => setTimeout(r, left))]);
-      if (!answered()) slowUntil = Date.now() + SLOW_PAUSE_MS;
+      // A read in the pause did not wait. That says nothing about the relay, so it is no new pause.
+      if (!answered() && Date.now() >= until) slowUntil = Date.now() + SLOW_PAUSE_MS;
     }
   }
   return [...events, ...(held ?? [])];

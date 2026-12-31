@@ -9,7 +9,8 @@ import type { OwnSend } from './own-relay';
 export interface PublishedNote {
   id: string;
   nevent: string;        // bech32 nevent for shareable link
-  /** `OWN_RELAY` is the last of them when it took the event too. It is never in `failedRelays`. */
+  /** The relays of the list that took it, which the screen counts. `OWN_RELAY` stands here only
+   *  when none of them did, and never in `failedRelays`. */
   acceptedRelays: string[];
   failedRelays: string[];
   /**
@@ -205,9 +206,9 @@ export type PublishSend = (pool: SimplePool, signed: Event) => Promise<unknown>[
 // landed.
 //
 // `own` IS THE APP'S OWN RELAY, and nobody waits for it while a relay of the list
-// took the event: it counts when it has answered by then. When none did, its
-// answer is enough, so it is waited for, `OWN_ONLY_WAIT_MS` at most. A refusal
-// counts nowhere.
+// took the event: the result then names that list alone, or the number on the screen
+// would depend on which one was faster. When none did, its answer is enough, so it is
+// waited for, `OWN_ONLY_WAIT_MS` at most. A refusal counts nowhere.
 export async function publishSignedEvent(
   signed: Event,
   relays: string[],
@@ -250,8 +251,7 @@ export async function publishSignedEvent(
     }
     if (isNote) endFeedPauses();
     // A copy: under 'first' the background publishes keep pushing into `accepted`.
-    // The own relay last, so a link names the relays that other apps read first.
-    const took = [...accepted, ...(ownTook && OWN_RELAY ? [OWN_RELAY] : [])];
+    const took = !accepted.length && ownTook && OWN_RELAY ? [OWN_RELAY] : [...accepted];
     return {
       id: signed.id,
       nevent: nip19.neventEncode({ id: signed.id, relays: took.slice(0, 3) }),
