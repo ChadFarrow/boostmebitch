@@ -1075,10 +1075,17 @@ function walletIsLate(now: number): boolean {
   return !pickRail() && now - pressAt < (useApp.getState().walletRestoring ? WALLET_RESTORE_WAIT_MS : WALLET_WAIT_MS);
 }
 
+/** Another tab signed in as somebody else. NWC has one connection per device, so it can be theirs now,
+ *  and this page sends nothing on it. Spark's wallet is this page's own. */
+function isTheirWallet(): boolean {
+  const here = useApp.getState().identity?.npub;
+  return !!here && here !== storage.npub.get() && pickRail() === 'nwc';
+}
+
 /** THE GATE. No payment is queued while this is false: paused, no signal, no wallet yet, or
  *  a ledger that is only a view of the disk. */
 function maySend(now: number): boolean {
-  return sounding && (owned || !ctx) && !useApp.getState().signalWait && !walletIsLate(now);
+  return sounding && (owned || !ctx) && !useApp.getState().signalWait && !walletIsLate(now) && !isTheirWallet();
 }
 
 /**
@@ -1474,8 +1481,8 @@ function noteRecord(c: StreamContext, run: SettleRun, results: BoostResult[], se
 
 async function runSettle(c: StreamContext, run: SettleRun) {
   const { bucket, sats } = run;
-  // Its account left while it stood in line: it waits for that account.
-  if (otherAccount(c)) {
+  // Its account left while it stood in line, or the wallet did: it waits for that account.
+  if (otherAccount(c) || isTheirWallet()) {
     refund(c, run, false);
     return;
   }

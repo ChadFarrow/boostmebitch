@@ -12,7 +12,7 @@
 
 import { decodeLnurl, encodeLnurl } from './lnurl-bech32';
 import type { EventTemplate } from 'nostr-tools';
-import { buildLnurlComment, getErrorMessage, lnurlCallbackRefused, lnurlCommentRetry, lnurlErrorReason } from '../util';
+import { WALLET_CHANGED_MSG, buildLnurlComment, getErrorMessage, lnurlCallbackRefused, lnurlCommentRetry, lnurlErrorReason } from '../util';
 import { sparkPayInvoice } from './spark';
 import { weblnPayInvoice } from './webln';
 import { payerOf, pickRail, type Rail } from './boost';
@@ -169,7 +169,7 @@ export async function sendZap(args: {
   // The last moment the zap can be stopped: nothing has reached a wallet yet.
   if (args.signal?.aborted) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
   // The signer can take minutes. A zap stays with the wallet of its press.
-  if (payerOf(prepared.rail) !== prepared.payer) throw new ZapNotAttemptedError('the wallet changed before the zap was paid');
+  if (payerOf(prepared.rail) !== prepared.payer) throw new ZapNotAttemptedError(WALLET_CHANGED_MSG);
   args.onPaying?.();
 
   let preimage: string;

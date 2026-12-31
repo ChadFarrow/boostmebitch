@@ -531,6 +531,31 @@ await hear(1);
 eq('this page goes on as its own account', [storage.streamed.get(A.npub).filter((e) => e.ok).length, storage.streamed.get(B.npub).length, storage.streamPending.list().some(({ balance: b }) => b.npub === B.npub)], [1, 0, false]);
 stopStreamingEngine();
 
+console.log('\n10e. Streaming: another tab signs in and connects its own NWC wallet');
+await fresh();
+void nwc.saveNwcUri(NWC_A);
+const sent = [];
+const inLine = gate();
+globalThis.__nwcPay = async () => { sent.push(nwc.loadNwcUri() === NWC_A ? 'a' : 'b'); await inLine.p; return 'preimage'; };
+useApp.setState({ isPlaying: false, current: item });
+await listen();
+await hear(1300);
+await until(() => sent.length === 1);
+storage.npub.set(B.npub); // the other tab: one NWC connection for the whole device
+void nwc.saveNwcUri(NWC_B);
+inLine.open();
+await wait(20);
+await hear(700);
+useApp.setState({ isPlaying: false });
+await hear(1);
+useApp.setState({ isPlaying: true });
+await hear(30);
+await wait(20);
+eq('this page asks that wallet for nothing', sent, ['a']);
+eq('...and what it heard waits for its own account', [ofA().reduce((n, [x]) => n + x, 0) > 1300, ofA().some(([, only]) => only), streamingStatus().lastError ?? null], [true, false, null]);
+stopStreamingEngine();
+nwc.clearNwcUri();
+
 console.log('\n11. The callers, read from their source');
 const source = (path) => readFileSync(new URL(path, ROOT), 'utf8');
 for (const [path, sends] of [['components/boost-modal/index.tsx', 3], ['components/boost-all-modal.tsx', 2]]) {
