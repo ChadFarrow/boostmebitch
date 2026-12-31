@@ -71,7 +71,7 @@ page.on(async (m) => {
 await send('Page.enable');
 await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 await send('Runtime.enable');
-await send('Fetch.enable', { patterns: ['*/api/new-episodes?*', '*/api/new-episodes/playlist*', '*/api/episode-by-guid/batch*'].map((urlPattern) => ({ urlPattern })) });
+await send('Fetch.enable', { patterns: ['*/api/new-episodes\\?*', '*/api/new-episodes/playlist*', '*/api/episode-by-guid/batch*'].map((urlPattern) => ({ urlPattern })) });
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 
 /** As an old device has it: the medium that Podcast Index gave. */
@@ -191,6 +191,7 @@ await open({ favs: Array.from({ length: 15 }, (_, i) => ({ ...favorite(FILED_LIS
 const left = async () => /3 more shows have not been checked yet/.test(await main());
 t.equal('12 are read, and the page says that 3 are not', [asked.list, await left()], [12, true]);
 await open({ later: false });
+await until(`/not been checked yet|Nothing new/.test(document.querySelector('main')?.innerText ?? '')`, 15000);
 t.equal('a reload within 15 minutes reads nothing, and still says it', [asked.list, await left(), /Nothing new since/.test(await main())], [0, true, false]);
 await press('Check the rest');
 t.ok('Check the rest reads them, and the sentence goes', await until(`/Nothing new since/.test(document.querySelector('main').innerText) && !/not been checked yet/.test(document.querySelector('main').innerText)`, 15000), (await main()).slice(0, 400));
