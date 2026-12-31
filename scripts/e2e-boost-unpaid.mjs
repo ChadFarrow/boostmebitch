@@ -35,7 +35,10 @@
 //   9. BOOST ALL with an unanswered leg: `?` and "unconfirmed", never "not paid".
 //      SLOW, as 4.
 //  10. The person signs out while the window stands there with one retryable leg:
-//      RETRY says that the boost was made with another account, and pays nothing.
+//      RETRY says that only the account of the boost can go on, and pays nothing.
+//  11. The person signs out while the first payment is on its way. NWC closes its line then, so
+//      that one is unconfirmed, never "failed". The others say that the wallet changed: not
+//      "cancelled", and never "boost again". 55 of the 60 s are skipped, as in 4.
 //
 // Usage:
 //   npm run build && npx next start -p 3418 -H 127.0.0.1
@@ -645,16 +648,9 @@ if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
   w.close();
 }
 
-if (section(10, 'a sign-out while the window is open')) {
-  const w = await stubWallet();
-  lnurlRefuses = true;
-  // Signed in. The WebLN extension is picked too, so a wallet is there after the sign-out and RETRY stays.
-  await open(w, { store: { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07', 'bmb:webln_picked': 'quiet', 'e2e:webln': '1' } });
-  await boost();
-  t.equal('one leg waits for a retry', await line(), '400 of 420 sats paid. App fee was not paid.');
-  const RETRY = button(/^retry 1 unsent$/i);
-  const paid = () => w.asked.filter((a) => /^pay_/.test(a.method)).length;
-  const before = [paid(), lnurlAsked];
+/** Signed in. The WebLN extension is picked too, so a wallet is there after the sign-out and RETRY stays. */
+const SIGNED_IN = { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07', 'bmb:webln_picked': 'quiet', 'e2e:webln': '1' };
+async function signOut() {
   // Under the window, where a session can end by itself: the account menu in the page.
   const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
   await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))?.click()`);
@@ -662,13 +658,25 @@ if (section(10, 'a sign-out while the window is open')) {
   await js(`[...${MENU}.querySelectorAll('button')].find((b) => /^sign out$/i.test(b.textContent.trim()))?.click()`);
   await until(`!localStorage.getItem('bmb:npub') || [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Sign out anyway')`, 5000);
   await js(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign out anyway')?.click()`);
+}
+
+if (section(10, 'a sign-out while the window is open')) {
+  const w = await stubWallet();
+  lnurlRefuses = true;
+  await open(w, { store: SIGNED_IN });
+  await boost();
+  t.equal('one leg waits for a retry', await line(), '400 of 420 sats paid. App fee was not paid.');
+  const RETRY = button(/^retry 1 unsent$/i);
+  const paid = () => w.asked.filter((a) => /^pay_/.test(a.method)).length;
+  const before = [paid(), lnurlAsked];
+  await signOut();
   t.ok('the account is signed out, and the window still stands', await until(`!localStorage.getItem('bmb:npub')`, 5000) && await isOpen());
   t.ok('RETRY is there', await until(`!!${RETRY} && !${RETRY}.disabled`, 5000), await sheet());
   lnurlRefuses = false;
   await js(`${RETRY}?.click()`);
   const said = `(${DIALOG}?.querySelector('[role="alert"]')?.innerText ?? '')`;
   await until(`!!${said}`, 5000);
-  t.equal('it says whose boost it is, and never to boost again', await js(said), 'This boost was made with another account. Only that account can send the rest.');
+  t.equal('it says whose boost it is, and never to boost again', await js(said), 'Only the account that made this boost can send the rest.');
   await wait(1500);
   t.equal('nothing is asked of a wallet or of an address', [paid(), lnurlAsked, await js('window.__enabled')], [...before, 0]);
   await wait(3000); // the confetti of the 400 sats has landed
@@ -677,6 +685,27 @@ if (section(10, 'a sign-out while the window is open')) {
   const wide = await wait(300).then(layout);
   t.ok('390 px: no sideways overflow', wide.card[0] <= wide.card[1] && wide.page[0] <= wide.page[1], JSON.stringify(wide));
   if (SHOTS) console.log(`       390 px: card ${wide.card}, page ${wide.page}`);
+  w.close();
+}
+
+if (section(11, 'a sign-out while a payment is on its way')) {
+  const w = await stubWallet({ keysend: { [P.city]: 'silent' } });
+  await open(w, { store: SIGNED_IN });
+  await pressSend();
+  for (const end = Date.now() + 15000; !w.silentAt && Date.now() < end;) await wait(50);
+  t.ok('the first payment is on its way', !!w.silentAt);
+  await signOut();
+  t.ok('the account is signed out', await until(`!localStorage.getItem('bmb:npub')`, 5000));
+  await page.skip(w.silentAt + 55000 - time());
+  await until(SETTLED, 35000);
+  t.equal('the line', await line(), '0 of 420 sats confirmed as paid. DV and App fee were not paid. CityBeach is unconfirmed: look below before you boost again.');
+  const said = (await sheet()).replace(/\s+/g, ' ');
+  t.ok('the first one is unconfirmed', /1 unconfirmed — your wallet didn.t answer in time\./.test(said), said);
+  t.ok('the others say why', said.includes('2 failed — why The wallet changed before this was paid. Nothing was sent to these recipients.'), said);
+  t.ok('nothing says "cancelled"', !/cancelled/i.test(said), said);
+  t.ok('RETRY is there for the two', await until(`!!${button(/^retry 2 unsent$/i)}`, 5000), said);
+  t.equal('the wallet was asked for one payment', w.asked.filter((x) => /^pay_/.test(x.method)).length, 1);
+  await shot('boost-wallet-changed', true);
   w.close();
 }
 

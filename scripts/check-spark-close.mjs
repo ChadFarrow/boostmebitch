@@ -100,6 +100,7 @@ globalThis.__sdk = {
     };
     starts.push(mnemonicOrSeed);
     await how.open?.p;
+    if (how.fails) throw new Error('Failed to fetch');
     wallets.push(w);
     return { wallet: w };
   },
@@ -131,8 +132,8 @@ const load = (path) => import(new URL(path, ROOT).href);
 const spark = await load('lib/v4v/spark.ts');
 const { useApp } = await load('lib/store.ts');
 const { storage } = await load('lib/storage.ts');
-const { sendBoost, pickRail, payStampInvoice } = await load('lib/v4v/boost.ts');
-const { retryableLegs } = await load('lib/util.ts');
+const { sendBoost, pickRail, payerOf, payStampInvoice } = await load('lib/v4v/boost.ts');
+const { retryableLegs, explainPaymentError } = await load('lib/util.ts');
 
 // ── The report ───────────────────────────────────────────────────────────────
 let fails = 0;
@@ -161,6 +162,9 @@ const fresh = async (id = A) => {
 const block = (...names) => ({ type: 'lightning', method: 'keysend', recipients: names.map((n, i) => ({ name: n, type: 'lnaddress', address: `${n}@pay.test`, split: 50 - i })) });
 const boost = (names, more = {}) => sendBoost({ value: block(...names), totalSats: 100 * names.length, boostagram: { action: 'boost', message: '' }, feedGuid: undefined, rail: 'spark', ...more });
 const payees = (w) => w.paid.map((i) => i.split('n1').pop());
+/** What the window says of a leg that did not pay. */
+const why = (r) => { const { code, nothingSent, action } = explainPaymentError(r.error); return [code, nothingSent, action ?? null, !!r.stopped]; };
+const CHANGED = ['wallet_changed', true, null, false];
 
 console.log('1. Sign-out while the cleanup of the Spark SDK is slow');
 await fresh();
@@ -268,6 +272,41 @@ await until(() => wallets[0].closed);
 read.open();
 eq('no number, and no failure on the screen of the next account', [await info, spark.sparkLastFailure()], [null, null]);
 
+console.log('\n4d. A wallet that did not open, and the next account');
+await fresh();
+next = { fails: true };
+await open(A, SEED_A).catch(() => {});
+eq('its own account reads why', spark.sparkLastFailure()?.op, 'connect');
+spark.sparkKeepOnly(A.pubkey);
+eq('...also after it signs in again', spark.sparkLastFailure()?.op, 'connect');
+spark.sparkKeepOnly(B.pubkey);
+eq("the next account does not read another account's failure", spark.sparkLastFailure(), null);
+
+console.log('\n4e. Two wallets of one account: the one of the key, then the one of the backup or a pasted seed');
+await fresh();
+await open(A, SEED_A);
+next = { open: gate() };
+const pasted = next.open;
+const paste = open(A, SEED_B).then(() => 'open', (e) => e.message);
+await until(() => starts.length === 2);
+void spark.sparkDisconnect({ onlyOpen: true });
+eq('the open one can close alone', spark.hasSpark(), false);
+pasted.open();
+eq('...and the one that was still opening opens', [await paste, spark.sparkSeedIsActive(SEED_B)], ['open', true]);
+await fresh();
+next = { pay: gate() };
+const swap = next.pay;
+await open(A, SEED_A);
+const across = boost(['x', 'y']);
+await until(() => wallets[0].paid.length === 1);
+await open(A, SEED_B);
+eq('a wallet that was replaced pays its payment first', wallets[0].cleaned, 0);
+swap.open();
+const two = await across;
+eq('a boost stays with the wallet that it started on', [payees(wallets[0]), wallets[1].paid, two[0].ok, why(two[1])], [['x'], [], true, CHANGED]);
+await until(() => wallets[0].cleaned === 1);
+eq('...and that one is cleaned up then', [wallets[0].cleaned, wallets[1].cleaned, spark.hasSpark()], [1, 0, true]);
+
 console.log('\n5. A payment that already started when the person signs out');
 await fresh();
 next = { pay: gate() };
@@ -300,6 +339,7 @@ const out = await run;
 eq('the first leg is paid from the wallet that it started on', [payees(wallets[0]), out[0].ok], [['x'], true]);
 eq('the boost stops there', wallets.slice(1).flatMap(payees), []);
 eq('the legs that did not start say that nothing was sent', [out.map((r) => r.ok), retryableLegs(out)], [[true, false, false], [1, 2]]);
+eq('...because the wallet changed: nobody pressed Cancel, and a new boost pays the first one twice', out.slice(1).map(why), [CHANGED, CHANGED]);
 
 console.log('\n7. Another account while an invoice is on its way');
 await fresh();
@@ -312,18 +352,19 @@ signIn(B);
 await open(B, SEED_B);
 inv.open();
 const [r7] = await mid;
-eq('the leg stops, and says that nothing was sent', [wallets.map((w) => w.paid.length), r7.ok, retryableLegs([r7])], [[0, 0], false, [0]]);
+eq('the leg stops, and says that nothing was sent', [wallets.map((w) => w.paid.length), r7.ok, retryableLegs([r7]), why(r7)], [[0, 0], false, [0], CHANGED]);
 
 console.log('\n7b. The stamp of a site note');
 await fresh();
 await open(A, SEED_A);
-await payStampInvoice('spark', 'lnbc50n1stamp', 5, A.pubkey);
+const ofBoost = payerOf('spark');
+await payStampInvoice('spark', 'lnbc50n1stamp', 5, ofBoost);
 eq('the wallet that paid the boost pays it', payees(wallets[0]), ['stamp']);
 eq('with another payer it stops', [await payStampInvoice('spark', 'lnbc50n1stamp', 5, B.pubkey).then(() => 'paid', () => 'refused'), wallets[0].paid.length], ['refused', 1]);
 
 console.log('\n8. The same on NWC');
-const NWC_A = `nostr+walletconnect://${'1'.repeat(64)}?relay=wss://localhost&secret=${'2'.repeat(64)}`;
-const NWC_B = `nostr+walletconnect://${'3'.repeat(64)}?relay=wss://localhost&secret=${'4'.repeat(64)}`;
+const NWC_A = `nostr+walletconnect://${'a1'.repeat(32)}?relay=wss://localhost&secret=${'2'.repeat(64)}`;
+const NWC_B = `nostr+walletconnect://${'b3'.repeat(32)}?relay=wss://localhost&secret=${'4'.repeat(64)}`;
 const nwc = await load('lib/v4v/nwc-state.ts');
 await fresh();
 void nwc.saveNwcUri(NWC_A);
@@ -344,6 +385,20 @@ void nwc.saveNwcUri(NWC_A);
 asked.length = 0;
 eq('a boost with no change of wallet pays each leg', [(await boost(['x', 'y'], { rail: 'nwc' })).map((r) => r.ok), asked.length], [[true, true], 2]);
 nwc.clearNwcUri();
+
+console.log('\n8b. NWC: another connection while the string of this one is still read');
+const real = await load('lib/v4v/nwc.ts');
+const dials = [];
+globalThis.WebSocket = class { constructor(u) { dials.push(String(u)); setTimeout(() => this.onerror?.(new Error('no network')), 1); } close() {} addEventListener() {} removeEventListener() {} send() {} };
+for (const [how, pay] of [['an invoice', () => real.nwcPayInvoice('lnbc1x')], ['a keysend', () => real.nwcKeysend({ pubkey: 'c'.repeat(66), amount_msat: 1000 })]]) {
+  await fresh();
+  storage.nwcId.set('the-connection-of-a');
+  const paid = pay().then(() => 'paid', (e) => e);
+  void nwc.saveNwcUri(NWC_B);
+  const e = await paid;
+  eq(`${how} is not sent`, [dials.length, why({ error: e.message }), e.name], [0, CHANGED, 'NwcNotAttemptedError']);
+  nwc.clearNwcUri();
+}
 
 console.log('\n9. Streaming: another account while an item plays');
 const { startStreamingEngine, stopStreamingEngine, streamingStatus } = await load('lib/v4v/streaming.ts');
@@ -409,6 +464,71 @@ await hear(2);
 eq('the one in line does not start', [wallets[0].paid.length, wallets[1].paid.length], [1, 0]);
 eq('its sats wait for the account that heard them', saved().filter(([who]) => who === A.npub).reduce((n, [, x]) => n + x, 0) > 500, true);
 eq('the log of the payment that was on its way is its own account\'s', [storage.streamed.get(A.npub).filter((e) => e.ok).length, storage.streamed.get(B.npub).length], [1, 0]);
+stopStreamingEngine();
+
+console.log('\n10b. Streaming: a sign-out with no wallet after it, and then another item');
+const other = {
+  podcast: { id: 8, podcastGuid: 'feed-8', title: 'Other show', value: block('y') },
+  episode: { id: 80, guid: 'ep-80', feedId: 8, podcastGuid: 'feed-8', title: 'Other episode', value: block('y') },
+};
+/** The records of A: how many sats, and if only its own item can send them. */
+const ofA = () => storage.streamPending.list().filter(({ balance: b }) => b.npub === A.npub).map(({ balance: b }) => [Math.round(Object.values(b.buckets).reduce((n, m) => n + m, 0) / 1000), !!b.itemOnly]);
+await fresh();
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false });
+await listen();
+await hear(61);
+void spark.sparkDisconnect();
+signIn(null);
+await hear(20);
+const [left] = ofA();
+eq('what A heard with a wallet waits as such', [left?.[0] >= 58 && left?.[0] <= 61, left?.[1]], [true, false]);
+useApp.setState({ current: other, positionSec: 0 });
+await hear(20);
+signIn(B);
+await hear(20);
+eq('another item does not remove it', ofA(), [left]);
+signIn(A);
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false });
+await hear(1);
+useApp.setState({ isPlaying: true });
+await hear(5);
+await until(() => wallets[1].paid.length > 0);
+eq('A signs in again and presses play: it goes to the show that A heard', [payees(wallets[1]).includes('x'), ofA().filter(([n]) => n === left?.[0])], [true, []]);
+stopStreamingEngine();
+
+console.log('\n10c. Streaming: the account changes while the invoice of a payment is on its way');
+await fresh();
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false, current: item });
+await listen();
+const due = gate(); invoiceHold = due.p;
+await hear(615);
+await wait(20);
+void spark.sparkDisconnect();
+signIn(null);
+signIn(B);
+await open(B, SEED_B);
+await hear(2);
+due.open(); invoiceHold = null;
+await wait(40);
+await hear(2);
+eq('nothing is paid, and the sats wait for A as they were', [wallets.map((w) => w.paid.length), ofA().reduce((n, [x]) => n + x, 0) > 580, ofA().some(([, only]) => only)], [[0, 0], true, false]);
+eq('the next account reads no failure of it', [streamingStatus().lastError ?? null, streamingStatus().stopped, storage.streamed.get(B.npub).length], [null, false, 0]);
+stopStreamingEngine();
+
+console.log('\n10d. Streaming: another tab signs in as another account');
+await fresh();
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false });
+await listen();
+await hear(300);
+storage.npub.set(B.npub); // the other tab: the disk says B, and this page still holds A and its wallet
+await hear(310);
+await until(() => wallets[0].paid.length > 0);
+await hear(1);
+eq('this page goes on as its own account', [storage.streamed.get(A.npub).filter((e) => e.ok).length, storage.streamed.get(B.npub).length, storage.streamPending.list().some(({ balance: b }) => b.npub === B.npub)], [1, 0, false]);
 stopStreamingEngine();
 
 console.log('\n11. The callers, read from their source');

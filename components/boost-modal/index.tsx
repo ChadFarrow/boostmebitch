@@ -1170,7 +1170,7 @@ export function BoostModal(props: Props) {
    *  no advice to boost again: a new boost pays everyone a second time. */
   function madeByAnother(sent: SentBoost): boolean {
     if (!sent.draft.npub || sent.draft.npub === draftNpub) return false;
-    setSendErr('This boost was made with another account. Only that account can send the rest.');
+    setSendErr('Only the account that made this boost can send the rest.');
     return true;
   }
 

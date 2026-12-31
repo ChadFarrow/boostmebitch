@@ -7,7 +7,7 @@
 import type { Boostagram, ValueBlock, ValueRecipient, BoostResult, NwcLegCheck } from '@/lib/types';
 import { hasNwc, nwcConnectionId, nwcGetMethods } from './nwc-state';
 import { isWeblnChosen, weblnKeysend, weblnPayInvoice, WeblnNotAttemptedError } from './webln';
-import { hasSpark, sparkOwner, sparkPayInvoice } from './spark';
+import { hasSpark, sparkOwner, sparkPayInvoice, sparkTurn } from './spark';
 import { fetchLnInvoice } from './lnaddr';
 import {
   lookupKeysendTarget,
@@ -17,7 +17,7 @@ import {
 } from './keysend-lookup';
 import { storeBoostMetadata, boostboxIdFromUrl } from './boostbox';
 import { storage } from '@/lib/storage';
-import { payInOrder, recipientOrder, isLnAddressRecipient, splitSats, stoppedLeg, legLogFields, railWhenUnnamed, sparkFeeCap } from '@/lib/util';
+import { payInOrder, recipientOrder, isLnAddressRecipient, splitSats, stoppedLeg, legLogFields, railWhenUnnamed, sparkFeeCap, WALLET_CHANGED_MSG } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
 import { bolt11AmountMsat, bolt11PaymentHash } from './bolt11';
 import { STAMP_MAX_FEE_SATS } from '@/lib/site-stamp';
@@ -125,17 +125,21 @@ export function pickRail(): Rail | null {
 /**
  * The wallet that `rail` pays from at this moment. **A boost stays with the wallet that it started on**:
  * the press keeps this value, and it is compared again right before each wallet call, with no `await`
- * between the two. That holds for each leg, for BOOST ALL, for a show's share and for a note stamp. WebLN
- * is the browser's own wallet and no account's, so its answer never changes.
+ * between the two (`nwc.ts` compares once more, after it read its string). That holds for each leg, for
+ * BOOST ALL, for a show's share and for a note stamp. One account can have two Spark wallets in one page
+ * (the key's, then the backup's), so Spark's answer names the turn too. WebLN is the browser's own
+ * wallet and no account's, so its answer never changes.
  */
 export function payerOf(rail: Rail): string | null {
-  return rail === 'nwc' ? nwcConnectionId() : rail === 'spark' ? sparkOwner() : 'webln';
+  if (rail === 'webln') return 'webln';
+  if (rail === 'nwc') return nwcConnectionId();
+  const owner = sparkOwner();
+  return owner && `${owner} ${sparkTurn()}`;
 }
 
-/** The words are those of a boost with no wallet: nothing was sent, and the leg may be sent again
- *  (`explainPaymentError`). */
+/** Nothing was sent, and the leg may be sent again (`explainPaymentError`). */
 function assertPayer(rail: Rail, payer: string | null): void {
-  if (payerOf(rail) !== payer) throw new Error('No payment provider available (the wallet changed before this was paid)');
+  if (payerOf(rail) !== payer) throw new Error(WALLET_CHANGED_MSG);
 }
 
 // splitSats now lives in lib/util.ts (with recipientOrder, for the same
@@ -678,17 +682,20 @@ export async function sendBoost(args: {
   // order below. Do NOT "simplify" this back to results.push(r); it type-checks,
   // lints and builds while pairing every leg with the wrong recipient.
   const results: BoostResult[] = new Array(recipients.length);
-  // Every leg CANCEL kept from starting, at its own index. Called on both exits
-  // below, so a stopped run never hands back a hole.
+  // CANCEL, or another wallet in the place of this one: no further leg starts.
+  const cancelled = () => !!args.shouldStop?.();
+  const shouldStop = () => cancelled() || payerOf(rail) !== payer;
+  // Every leg that one of the two kept from starting, at its own index. Called on both
+  // exits below, so a stopped run never hands back a hole. Only CANCEL reads "cancelled".
   const markStopped = () => {
     for (let i = 0; i < recipients.length; i++) {
-      if (!results[i]) results[i] = stoppedLeg(recipients[i], splits[i]);
+      results[i] ??= cancelled()
+        ? stoppedLeg(recipients[i], splits[i])
+        : { recipient: recipients[i], sats: splits[i], ok: false, error: WALLET_CHANGED_MSG };
     }
     return results;
   };
-  // CANCEL, or another wallet in the place of this one: no further leg starts.
-  const shouldStop = () => !!args.shouldStop?.() || payerOf(rail) !== payer;
-  // Cancelled before the first leg: skip the capability probe too, which is a
+  // Stopped before the first leg: skip the capability probe too, which is a
   // round trip to the very wallet that is not answering.
   if (shouldStop()) {
     markStopped();

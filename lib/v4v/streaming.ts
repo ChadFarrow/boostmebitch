@@ -145,6 +145,8 @@ interface StreamContext {
   savedMsat?: Record<string, number>;
   /** The account that hears it, for the record on the disk. */
   npub?: string;
+  /** No wallet was connected at the last save (`persist`). */
+  noWallet?: boolean;
   /**
    * The next `/api/value-splits` retry for this context, or null/undefined for
    * none (`splitRetryDelayMs`). `retries` counts the retries already run.
@@ -930,12 +932,13 @@ function ledgerOf({ open: _o, itemOnly: _y, tab: _t, savedMs: _s, npub: _n, item
 function persist(c: StreamContext, l: StreamLedger, open = true) {
   if (!owned) return;
   const now = Date.now();
-  // Heard with no wallet connected: no debt for the day that one is.
-  const itemOnly = !pickRail() && !walletIsLate(now);
+  // Heard with no wallet connected: no debt for the day that one is. An account that left took its
+  // wallet along, and that says nothing about what it heard.
+  if (!otherAccount(c)) c.noWallet = !pickRail() && !walletIsLate(now);
   if (worthSaving(l)) {
     // Only a write starts the 10 s, so the first seconds heard reach the disk at once.
     lastPersistMs = now;
-    storage.streamPending.set(recordId ??= randomId(), balanceOf(c, l, { open, itemOnly }));
+    storage.streamPending.set(recordId ??= randomId(), balanceOf(c, l, { open, itemOnly: c.noWallet }));
   } else if (recordId) { storage.streamPending.take(recordId); recordId = null; }
 }
 
@@ -960,7 +963,7 @@ function stillOurs(l: StreamLedger): StreamLedger {
 
 /** The records that this page may take now, its own open one left out. */
 function waitingRecords(now: number) {
-  const who = { tab: TAB, npub: storage.npub.get(), nowMs: now, playerKey: playerKey() };
+  const who = { tab: TAB, npub: accountHere(), nowMs: now, playerKey: playerKey() };
   return storage.streamPending.list().filter((r) => r.id !== recordId && balanceWaits(r.balance, who));
 }
 
@@ -1288,9 +1291,13 @@ function actionFor(c: StreamContext, bucket: string): 'stream' | 'auto' {
   });
 }
 
+/** The account of THIS page, whose wallet pays. Another tab can sign in as another account, and only
+ *  the disk knows that one. The disk answers while a page load has no account in the store yet. */
+const accountHere = (): string | null => useApp.getState().identity?.npub ?? storage.npub.get();
+
 /** What this context heard belongs to an account that is not signed in any more. A listen that
  *  started signed out has no account, and goes on after a sign-in. */
-const otherAccount = (c: StreamContext): boolean => !!c.npub && c.npub !== storage.npub.get();
+const otherAccount = (c: StreamContext): boolean => !!c.npub && c.npub !== accountHere();
 
 /** One payment in line. */
 interface SettleRun {
@@ -1551,8 +1558,11 @@ async function runSettle(c: StreamContext, run: SettleRun) {
     // next window would send the same sats again. `failedRunIsRefundable`.
     // The sats stay debited; `noteFailure` still counts the run and tells the
     // user the payment may have gone through.
-    if (failedRunIsRefundable(indeterminate)) refund(c, run);
-    noteFailure(c, getErrorMessage(e, 'streaming payment failed'), 'failures', indeterminate);
+    // An account that left did not fail: its sats wait as they were, and the
+    // next account reads nothing of it.
+    const left = otherAccount(c);
+    if (failedRunIsRefundable(indeterminate)) refund(c, run, !left);
+    if (!left) noteFailure(c, getErrorMessage(e, 'streaming payment failed'), 'failures', indeterminate);
   }
 }
 
@@ -1729,7 +1739,8 @@ function releaseContext(settle: boolean) {
  *
  * Records end here, as they always did: one over a day old (`isStaleLedger`; not this item's
  * own, heard in this page), and what this page left of another item that no press can send,
- * because no bucket is over the floor or because it is for that item only.
+ * because no bucket is over the floor or because it is for that item only. Not what another
+ * account heard: that waits for its next sign-in.
  */
 function openContext(c: StreamContext) {
   const now = Date.now();
@@ -1740,10 +1751,10 @@ function openContext(c: StreamContext) {
   if (c.episode.valueTimeSplits?.length) startSplitLoad(c, 0);
   for (const { id, balance: b } of storage.streamPending.list()) {
     const left = b.tab === TAB && b.key !== c.key;
-    const spent = left && (b.itemOnly || !b.item || !payable(contextOf(b), leaveSong(ledgerOf(b))));
+    const spent = left && (!b.npub || b.npub === accountHere()) && (b.itemOnly || !b.item || !payable(contextOf(b), leaveSong(ledgerOf(b))));
     if (spent || (isStaleLedger(b, now) && (left || b.tab !== TAB))) storage.streamPending.take(id);
   }
-  c.npub = storage.npub.get() ?? undefined;
+  c.npub = accountHere() ?? undefined;
   // `randomId`, not `crypto.randomUUID`: this runs from the bare
   // `setInterval(tick)` callback with no `try` above it, and `randomUUID` is
   // secure-context-only. Over `http://<LAN-IP>` a bare call throws before

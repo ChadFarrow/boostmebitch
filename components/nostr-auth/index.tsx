@@ -330,9 +330,10 @@ export function NostrAuth() {
           if (!verdict.restore) {
             // The local fast path brought the derived wallet up before the
             // read. Take it down, but only while it is still the running
-            // wallet: a seed pasted during the read is the user's choice.
+            // wallet: a seed pasted during the read is the user's choice, also
+            // while its wallet still opens.
             if (derived && sparkSeedIsActive(derived)) {
-              await sparkDisconnect();
+              await sparkDisconnect({ onlyOpen: true });
               storage.walletBalance.clear(id.npub);
             }
             // NEVER fall through to the backfill below. With an event in hand

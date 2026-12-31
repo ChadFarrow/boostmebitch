@@ -88,12 +88,13 @@ export { subscribeSpark };
  * or warning — the SDK's text differs on every call (it carries per-request
  * detail), so comparing it wrote one line per retry (measured: six lines for
  * two refreshes); the card still shows the newest text. A success clears it;
- * so does `sparkDisconnect`, so a signed-out account's failure is not shown to
- * the next.
+ * so do `sparkDisconnect` and `sparkKeepOnly`, so a signed-out account's failure
+ * is not shown to the next.
  */
 export type SparkFailure = { op: 'connect' | 'balance'; code: SparkErrorCode; detail: string };
 let lastFailure: SparkFailure | null = null;
 let lastFailureError: unknown = null;
+let lastFailureOwner: string | null = null;
 const failures = createObservable();
 export const subscribeSparkFailure = failures.subscribe;
 export function sparkLastFailure(): SparkFailure | null {
@@ -103,10 +104,11 @@ export function sparkLastFailure(): SparkFailure | null {
 export function sparkFailureIs(e: unknown): boolean {
   return e != null && e === lastFailureError;
 }
-function recordSparkFailure(op: SparkFailure['op'], e: unknown): void {
+function recordSparkFailure(op: SparkFailure['op'], owner: string | null, e: unknown): void {
   const detail = getErrorMessage(e, 'unknown error').slice(0, 300);
   const code = sparkErrorCode(detail);
   lastFailureError = e;
+  lastFailureOwner = owner;
   const repeat = !!lastFailure && lastFailure.op === op && lastFailure.code === code;
   if (repeat && lastFailure!.detail === detail) return;
   lastFailure = { op, code, detail };
@@ -291,7 +293,7 @@ export async function sparkInitFromMnemonic(args: {
   } catch (e) {
     // `doInitFromMnemonic` records its own failure once for every racer; this
     // records the cap, which only the wrapper sees. A wallet that was closed did not fail.
-    if (asked === closes && !sparkFailureIs(e)) recordSparkFailure('connect', e);
+    if (asked === closes && !sparkFailureIs(e)) recordSparkFailure('connect', args.ownerPubkey, e);
     throw e;
   } finally {
     clearTimeout(timer);
@@ -325,7 +327,7 @@ async function doInitFromMnemonic(args: {
     }));
   } catch (e) {
     // Once per init, whoever is waiting: the racers share this promise.
-    if (asked === closes) recordSparkFailure('connect', e);
+    if (asked === closes) recordSparkFailure('connect', args.ownerPubkey, e);
     throw e;
   }
   if (asked !== closes) {
@@ -333,6 +335,8 @@ async function doInitFromMnemonic(args: {
     throw new Error(CLOSED_WHILE_OPENING);
   }
 
+  // The key's wallet, when the backup holds another one: nobody can reach it after this line.
+  if (sdk) closing = settledWithin(Promise.all([closing, cleanUp(sdk)]), SPARK_CLOSE_WAIT_MS);
   sdk = wallet as unknown as SparkSdk;
   activePubkey = args.ownerPubkey;
   activeMnemonic = normalizeSeed(args.mnemonic);
@@ -390,26 +394,30 @@ export { sparkMnemonicFromKey } from './spark-derive';
  *
  * **It is out of reach before this function waits for anything**, so the next line of the caller
  * already sees no wallet. The SDK is cleaned up behind it, and nobody waits for that: a cleanup can
- * be slow, fail or never end. A wallet that is still opening does not open any more.
+ * be slow, fail or never end. A wallet that is still opening does not open any more, but with
+ * `onlyOpen`: that one is the person's own choice, made after the wallet that closes here.
  */
-export async function sparkDisconnect(): Promise<void> {
+export async function sparkDisconnect({ onlyOpen = false } = {}): Promise<void> {
   const old = sdk;
-  const opening = initInFlight?.promise.catch(() => {});
+  const opening = onlyOpen ? null : initInFlight?.promise.catch(() => {});
   sdk = null;
   activePubkey = null;
   activeMnemonic = null;
-  initInFlight = null;
-  closes += 1;
+  if (!onlyOpen) {
+    initInFlight = null;
+    closes += 1;
+  }
   walletTurn += 1;
   if (old || opening) closing = settledWithin(Promise.all([closing, opening, old && cleanUp(old)]), SPARK_CLOSE_WAIT_MS);
   clearSparkFailure();
   notify();
 }
 
-/** An account signs in: close a wallet, open or still opening, that is another account's. Its own
- *  stays (a new account starts its wallet before it is in the store). */
+/** An account signs in: close a wallet, open or still opening, that is another account's, and forget
+ *  its failure. Its own stay (a new account starts its wallet before it is in the store). */
 export function sparkKeepOnly(pubkey: string): void {
   if ((sdk && activePubkey !== pubkey) || (initInFlight && initInFlight.owner !== pubkey)) void sparkDisconnect();
+  if (lastFailureOwner !== pubkey) clearSparkFailure();
 }
 
 /** Fetch the wallet's current balance in sats. */
@@ -427,7 +435,7 @@ export async function sparkGetInfo(): Promise<{ balanceSats: number; identityPub
   } catch (e) {
     // Still `null` to the callers (they read it as "no reading"), but no longer
     // silent: see `SparkFailure`. A wallet that closed meanwhile has nothing to say.
-    if (sdk === active) recordSparkFailure('balance', e);
+    if (sdk === active) recordSparkFailure('balance', activePubkey, e);
     return null;
   }
 }
