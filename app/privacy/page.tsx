@@ -214,7 +214,8 @@ export default function PrivacyPage() {
               note, a comment, an answer, a like or a playlist{IS_ALPHA && ', and also a clip or a record of streamed sats'}.
               A boost note goes with a public record of the amount, also when you post as Anonymous.
               Your browser also reads such posts from there, when you open a page that shows them.
-              The relay sees your IP address and does not store it.
+              The relay sees your IP address. It keeps it only in memory, for a day at most, to stop
+              floods, and never writes it to a disk or a log.
               <span className="mt-2 block">
                 If you are signed in, the relay also keeps a copy of what you save to Nostr: your
                 favorites, your settings
