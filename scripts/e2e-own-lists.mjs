@@ -21,6 +21,12 @@
 //   nolist    an outage, and it has no list: nothing new starts here, and the change waits.
 //   old       an outage, and it holds an older version than this device saw: that one does not
 //             win, and no change goes over it.
+//   fork      an outage, it holds an older version, and this device is new, so it cannot know. A
+//             change is saved over the old one. When the others are back with the newer list,
+//             nothing of that one is lost, and the change is in it. the favorites have more
+//             writers than this app, and the main site does not write here: an old copy here is normal.
+//   mute      the same with relays that connect and say nothing.
+//   undo      the same with a favorite that is taken back and one that is taken off.
 //   late      it has a newer version than the others, and says so too late: that send does not go
 //             over it.
 //   slow      the same, but only its first answer is late: a change has all of its version.
@@ -137,7 +143,7 @@ const { useApp } = await import('../lib/store.ts');
 const { withPool } = await import('../lib/nostr/pool.ts');
 const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
 const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
-const { syncFavoritesNow } = await import('../lib/nostr/favorites-sync.ts');
+const { syncFavoritesNow, withdrawThisDevice } = await import('../lib/nostr/favorites-sync.ts');
 const site = await import('../lib/nostr/site-settings-run.ts');
 const { changed } = await import('../lib/nostr/site-settings.ts');
 const { removeNowPlaying } = await import('../lib/nostr/now-playing.ts');
@@ -171,12 +177,14 @@ const LISTS = {
       return syncFavoritesNow(id);
     },
     holds: (e) => e.tags.some((x) => x[1] === `podcast:guid:${guid(99)}`), all: (e) => e.tags.filter((x) => x[0] === 'i').length === 6,
+    empty: (e) => !e.tags.some((x) => x[0] === 'i'),
+    remove: async (id) => { const out = await withdrawThisDevice(id); if (out.kind === 'nothing-there') return null; if (out.kind !== 'published') throw new Error(out.kind); return out.note; },
   },
   settings: {
-    kind: 30078, d: 'boostmebitch:settings', text: (n) => JSON.stringify({ favPrivacy: n > 3 ? 'private' : 'public' }), on: () => {},
+    kind: 30078, d: 'boostmebitch:settings', text: (n) => JSON.stringify({ favPrivacy: n > 3 ? 'private' : 'public', railPref: n > 3 ? 'spark' : 'nwc' }), on: () => {},
     look: (id) => hydrateSettings(id), says: (npub) => ({ public: 3, private: 5 })[storage.favPrivacy.get(npub)] ?? 0,
     change: async (id) => { storage.favPrivacy.set(id.npub, 'off'); storage.settingsWaiting.add(id.npub, 'favPrivacy', 'private', false); await hydrateSettings(id, 'change'); },
-    holds: (e) => open(e).includes('"off"'),
+    holds: (e) => open(e).includes('"off"'), all: (e) => JSON.parse(open(e)).railPref === 'spark',
     // No `remove`: on alpha REMOVE FROM NOSTR empties the event of this site (`site`), and the
     // shared one stays (`removeSettingsFromNostr`).
   },
@@ -265,6 +273,8 @@ async function world(name) {
     /** Does each of these relays hold a version with the person's change in it? */
     changed: (on, ms) => until(() => on.every((r) => { const e = inSlot(r, v3); return !!e && list.holds(e); }), ms),
     all: (relay) => !list.all || list.all(inSlot(relay, v3)),
+    /** Has this version nothing in it? */
+    empty: (e) => (list.empty ?? ((x) => x.content === ''))(e),
     says: () => list.says(id.npub),
     shows: (n) => until(() => list.says(id.npub) === n),
     /** A page load of this person. The first one signs in. */
@@ -377,6 +387,54 @@ const CASES = {
     t.ok('...the others are back: the change is on all', await w.changed([OWN, ...FOUR], 8_000));
     t.ok('...with all that was in the newest version', w.all(OWN));
   },
+  async fork(w, others = 'gone') {
+    hold(OWN, w.v3);
+    for (const r of FOUR) hold(r, w.v5);
+    await w.network({ others });
+    await w.look();
+    t.ok('a new device shows the old version, the only one that is there', await until(() => w.says() === 3, 12_000));
+    await w.change();
+    if (others === 'gone') t.ok('...and a change is saved here', await w.changed([OWN], 8_000));
+    // Two more looks, the second one long after: by then a change that stood counts as done.
+    await w.look();
+    ahead += 120_000;
+    await w.look();
+    await quiet();
+    await w.network({});
+    await w.look();
+    const both = () => [OWN, ...FOUR].every((r) => { const e = w.at(r); return !!e && list(e); });
+    const list = (e) => w.list.holds(e) && (!w.list.all || w.list.all(e));
+    t.ok('the others are back with a newer one: all have the change, and all of the newer one', await until(both, 10_000));
+    await w.look();
+    await quiet();
+    t.ok('...and it stays so', both());
+    if (w.list.kind === 10333) t.equal('...on the device too', w.says(), 6);
+  },
+  mute: (w) => CASES.fork(w, 'silent'),
+  async undo(w) {
+    hold(OWN, w.v3);
+    for (const r of FOUR) hold(r, w.v5);
+    await w.network({ others: 'gone' });
+    await w.look();
+    await w.shows(3);
+    await w.change();
+    await w.changed([OWN], 8_000);
+    const without = async (...gone) => {
+      const s = useApp.getState();
+      s.setFavorites(Object.fromEntries(Object.entries(s.favorites).filter(([g]) => !gone.includes(g))));
+      await syncFavoritesNow(w.id);
+    };
+    const shows = (r) => w.at(r).tags.filter((x) => x[0] === 'i').map((x) => Number(x[1].slice(-36, -28))).sort((a, b) => a - b);
+    await w.look();
+    await without(guid(99));
+    t.equal('a favorite of the outage is taken back in the outage', shows(OWN), [1, 2, 3]);
+    await without(guid(1));
+    t.equal('...and an older one is taken off', shows(OWN), [2, 3]);
+    await w.network({});
+    await w.look();
+    await until(() => FOUR.every((r) => shows(r).length === 4), 8_000);
+    t.equal('the others are back with five: they have the other four', [OWN, ...FOUR].map((r) => shows(r).join()), Array(5).fill('2,3,4,5'));
+  },
   async late(w) {
     for (const r of FOUR) hold(r, w.v3);
     hold(OWN, w.v5);
@@ -409,11 +467,11 @@ const CASES = {
     await w.shows(5);
     await w.network({ own: 'gone' });
     await w.remove();
-    t.ok('it is gone: the empty version is on the others', w.others().every((e) => e.content === ''));
+    t.ok('it is gone: the empty version is on the others', w.others().every(w.empty));
     t.equal('...and here is the list still', w.at(OWN).id, w.v5.id);
     await w.network({});
     await w.remove().catch(() => {});
-    t.ok('...and the next press, or look, empties it here too', await until(() => w.at(OWN).content === ''));
+    t.ok('...and the next press, or look, empties it here too', await until(() => w.empty(w.at(OWN))));
   },
   async notgone(w) {
     if (!w.list.remove) return;
@@ -421,9 +479,15 @@ const CASES = {
     await w.look();
     await w.shows(5);
     await w.network({ others: 'gone' });
-    const how = await w.remove().then(() => 'removed', () => 'not removed');
-    t.equal('the others are gone: the press says "not removed"', how, 'not removed');
+    const press = () => w.remove().then((note) => (note ? 'removed' : 'there is none'), () => 'not removed');
+    t.equal('the others are gone: the press says "not removed"', await press(), 'not removed');
     t.ok('...and the others have the list still', w.others().every((e) => e.id === w.v5.id));
+    // With the empty version here alone, the next press took it for the newest one.
+    t.equal('...and the next press says the same', await press(), 'not removed');
+    t.equal('...and here is the list still', w.at(OWN).id, w.v5.id);
+    await w.network({});
+    t.equal('they are back: a press removes it', await press(), 'removed');
+    t.ok('...there, and here', w.others().every(w.empty) && await until(() => w.empty(w.at(OWN))));
   },
 };
 
@@ -432,9 +496,11 @@ const stops = [startNowSync(''), site.startSiteSettings(), marks.startBookmarkSy
 if (SITE !== 'alpha') {
   for (const name of ['favorites', 'settings']) {
     const w = await world(name);
-    for (const r of FOUR) hold(r, w.v5);
+    for (const r of FOUR) hold(r, r === FOUR[0] ? w.v3 : w.v5);
     await w.look();
     await w.shows(5);
+    await quiet();
+    t.equal(`${name}: a relay that is behind stays so, as before`, w.at(FOUR[0]).id, w.v3.id);
     await w.change();
     t.ok(`${name}: the change is on the four`, await w.changed(FOUR));
   }
@@ -465,6 +531,7 @@ if (REAL) {
       if (ONLY.some((o) => CASES[o]) && !ONLY.includes(name)) continue;
       if (ONLY.some((o) => LISTS[o]) && !ONLY.includes(list)) continue;
       if (!LISTS[list].remove && /removed|notgone/.test(name)) continue;
+      if (name === 'undo' && list !== 'favorites') continue;
       console.log(`\n--- ${name}: ${list} ---`);
       const before = t.fails;
       await run(await world(list));

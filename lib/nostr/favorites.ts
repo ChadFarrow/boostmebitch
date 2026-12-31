@@ -6,7 +6,7 @@ import {
   type PublishedNote,
 } from './publish';
 import { resend, supersedes } from './read-trust';
-import { asSigned, assertRemoved, bringOwnUpToDate, NO_OWN, readList, sawVersion, sendOverOwn, type ListLook, type OwnCopy } from './own-list';
+import { afterList, asSigned, assertRemoved, bringOwnUpToDate, NO_OWN, readList, sawVersion, sendOverOwn, type ListLook, type OwnCopy } from './own-list';
 import type { OwnSend } from './own-relay';
 import { OWN_RELAY } from '../beta';
 import { QUERY_MAX_WAIT_MS } from './pool';
@@ -435,7 +435,7 @@ export async function publishFavoritesTags(
   owner: string,
   /** The app's own relay, for the read that this list was made from: `overOwn(read)`. REQUIRED,
    *  so that no writer forgets it. */
-  own: OwnSend | null,
+  own: OwnOver,
   /** Asked after the signature, before any relay: a throw publishes nothing. */
   beforePublish?: () => Promise<void>,
 ): Promise<PublishedNote> {
@@ -444,17 +444,19 @@ export async function publishFavoritesTags(
   if (!owner) throw new Error('[favorites] no owner pubkey for this publish — nothing published');
   const template: EventTemplate = {
     kind: FAVORITES_KIND,
-    created_at: nextCreatedAt(Date.now() / 1000, readCreatedAt),
+    created_at: nextCreatedAt(own.alone ? 0 : Date.now() / 1000, readCreatedAt),
     tags,
     content,
   };
-  const note = assertPublished(await signAndPublish(template, relays, { owner, beforePublish, own }), 'favorites');
+  const note = assertPublished(await signAndPublish(template, relays, { owner, beforePublish, own: own.send }), 'favorites');
   sawVersion({ kind: FAVORITES_KIND, pubkey: owner }, note.event);
   return note;
 }
 
-/** The send to the app's own relay of a list that was made from `read`. */
-export const overOwn = (read: FavoritesRead): OwnSend | null => sendOverOwn(read.own, read.event);
+/** The send to the app's own relay of a list that was made from `read`. `alone`: only that relay
+ *  gave `read`, and then the date of the new one is right after it (`dateOver`, own-list.ts). */
+export interface OwnOver { send: OwnSend | null; alone: boolean }
+export const overOwn = (read: FavoritesRead): OwnOver => ({ send: sendOverOwn(read.own, read.event), alone: read.own.alone });
 
 /** The user answered again while the signer held the signature. */
 class OverruledError extends Error {}
@@ -474,6 +476,12 @@ export interface SyncOptions {
   sawList?: () => boolean;
   /** Called with the new baseline once the event lands. */
   onSynced: (baseline: FavoritesBaseline) => void;
+  /**
+   * The app's own relay (own-list.ts). `alone`: this cycle saves over a version that only that
+   * relay gave, called before `onSynced`. Else: a relay of the list gave the version, called after
+   * the read and before `baseline`. See `agreedBefore`.
+   */
+  onOwnRelay?: (alone: boolean) => void;
   /** Called just before `onSynced`: may a later publish that nobody pressed for add to this
    *  list (`mayAddUnasked`)? The setting that the yes is for, or null. */
   onMayAdd?: (under: FavoritesPrivacy | null) => void;
@@ -670,6 +678,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // Signed out, or another account, while the signer held the read: `local()` is
   // somebody else's list now. `runHydrate` stops at the same place.
   if (opts.stillOurs && !opts.stillOurs()) return null;
+  if (read.exists && !read.own.alone) opts.onOwnRelay?.(false);
 
   // THE LIST'S OWN ANSWER OUTRANKS THIS DEVICE'S SETTING.
   //
@@ -1071,7 +1080,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // "no": `onSynced` does not run, so the baseline still lacks the change and
     // this account's next cycle publishes it under its own key, as #785 keeps
     // a mute change.
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey, overOwn(read),
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey, opts.withdraw ? { send: afterList(overOwn(read).send), alone: false } : overOwn(read),
       async () => { if (overruled()) throw new OverruledError(); });
     // Off the app's own relay alone is not "off the relays".
     if (opts.withdraw) assertRemoved(published, 'favorites removal');
@@ -1079,6 +1088,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
     opts.onMayAdd?.(mayAddUnasked({ exists: true, tags: plan.tags, mode }) ? stored : null);
+    if (read.own.alone) opts.onOwnRelay?.(true);
     opts.onSynced(claims);
     // Our own write: the next load reads these exact bytes back, and must not
     // spend a signer request to learn what it just encrypted.

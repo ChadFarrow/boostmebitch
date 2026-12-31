@@ -16,7 +16,7 @@
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { askSignerOnce } from './bunker';
-import { assertRemoved, bringUpToDate, readList, sendOverOwn, type ListLook } from './own-list';
+import { afterList, assertRemoved, bringUpToDate, dateOver, readList, sendOverOwn, type ListLook } from './own-list';
 import { ownSend } from './own-relay';
 import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
@@ -106,7 +106,7 @@ export async function sendBookmarkList(identity: NostrIdentity, plaintext: strin
   };
   const base = look.event && look.event.created_at >= known ? look.event : { id: '', created_at: known };
   const { event } = assertPublished(await askSignerOnce(() => signAndPublish(
-    template(content, noteDate(Math.floor(Date.now() / 1000), Math.max(known, look.event?.created_at ?? 0))),
+    template(content, noteDate(dateOver(look), Math.max(known, look.event?.created_at ?? 0))),
     look.relays,
     { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: sendOverOwn(look.own, base) },
   )).catch((e: unknown) => {
@@ -131,6 +131,6 @@ export async function removeBookmarkList(identity: NostrIdentity): Promise<Publi
   return assertRemoved(await signAndPublish(
     template('', noteDate(Math.floor(Date.now() / 1000), look?.event?.created_at)),
     look?.relays.length ? look.relays : resolvePublishRelays(identity),
-    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish, own: ownSend() },
+    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish, own: afterList(ownSend()) },
   ), 'bookmarks removal');
 }

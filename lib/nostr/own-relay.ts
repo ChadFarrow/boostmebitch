@@ -23,8 +23,9 @@ export function ownRelay(exact = false): string | null {
   return OWN_RELAY && !exact && !storage.relays.get() ? OWN_RELAY : null;
 }
 
-/** One send to `OWN_RELAY`. It never rejects: true is "it has the event". */
-export type OwnSend = (pool: SimplePool, signed: Event) => Promise<boolean>;
+/** One send to `OWN_RELAY`. It never rejects: true is "it has the event". `listTook`: did a relay of
+ *  the list take this event? Known at the first yes, or when each one said no. */
+export type OwnSend = (pool: SimplePool, signed: Event, listTook?: Promise<boolean>) => Promise<boolean>;
 
 /** The sends of this tab by event id, the last `MAX_SENT` of them. */
 const sent = new Map<string, Promise<boolean>>();

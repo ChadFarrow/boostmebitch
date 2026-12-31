@@ -220,7 +220,8 @@ export default function PrivacyPage() {
               That is the same on every Nostr relay. Public favorites are public here too. The
               relay sees your IP address and does not store it. Your wallet backups do not go
               there. When you remove a list from Nostr, the relay deletes it, and it is gone from
-              our backups after 14 days at most.
+              our backups after 14 days at most. If the relay cannot be reached at that moment, it
+              can keep the old copy until you remove the list again.
             </li>
           )}
           <li>

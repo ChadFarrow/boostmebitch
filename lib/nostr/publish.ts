@@ -230,7 +230,8 @@ export async function publishSignedEvent(
     let firstAccepted!: () => void;
     const first = new Promise<void>((resolve) => { firstAccepted = resolve; });
     let ownTook = false;
-    const ownSent = own?.(pool, signed).then((took) => {
+    let listSaid!: (took: boolean) => void;
+    const ownSent = own?.(pool, signed, new Promise((resolve) => { listSaid = resolve; })).then((took) => {
       ownTook = took;
       if (took) firstAccepted();
     });
@@ -238,13 +239,14 @@ export async function publishSignedEvent(
     const all = Promise.allSettled(
       publishes.map((p, i) =>
         p
-          .then(() => { accepted.push(relays[i]); firstAccepted(); })
+          .then(() => { accepted.push(relays[i]); firstAccepted(); listSaid?.(true); })
           .catch((e: unknown) => {
             failed.push(relays[i]);
             reasons.push(e instanceof Error ? e.message : String(e ?? ''));
           }),
       ),
     );
+    void all.then(() => listSaid?.(accepted.length > 0));
     await (settle === 'first' ? Promise.race([first, all]) : all);
     if (ownSent && !ownTook && !accepted.length) {
       await Promise.race([ownSent, new Promise((r) => setTimeout(r, OWN_ONLY_WAIT_MS))]);

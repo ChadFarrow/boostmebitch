@@ -17,7 +17,7 @@ import { readSettingsToReplace, SETTINGS_KIND, SITE_SETTINGS_D_TAG, type Setting
 import { decryptWithTimeout, requireNip44 } from './signer';
 import { nowSyncOn } from './now-playing';
 import { readNote, noteText, type Doc } from './site-settings';
-import { bringUpToDate, sendOverOwn } from './own-list';
+import { bringUpToDate, dateOver, sendOverOwn } from './own-list';
 import { SETTINGS_SITE } from '../beta';
 import { BRAND } from '../brand';
 import { storage } from '../storage';
@@ -99,7 +99,7 @@ export const repairSiteNote = (look: SettingsLook, known: Version | null) => bri
 /** Send `doc` to `relays`, and to the app's own relay. `over`: the newest version of the note,
  *  which `doc` was joined with; it goes out with a later date. Nothing goes out when the switch or
  *  the account changed meanwhile. Resolves once a relay has it. */
-export async function sendSiteNote(identity: NostrIdentity, doc: Doc, over: Version | null, { own }: SettingsLook, relays: string[], press: boolean): Promise<Version> {
+export async function sendSiteNote(identity: NostrIdentity, doc: Doc, over: Version | null, look: SettingsLook, relays: string[], press: boolean): Promise<Version> {
   const { npub, pubkey } = identity;
   const mayStill = async () => { if (!siteOn(npub)) throw new SignStoppedError(); };
   if (!(await signerReady())) throw new SignerGoneError();
@@ -109,11 +109,11 @@ export async function sendSiteNote(identity: NostrIdentity, doc: Doc, over: Vers
   const seal = async () => { const sealed = await encryptForOwner(pubkey, requireNip44(), plain); return sealed; };
   const content = press ? await pressed(seal()) : await askQuietly(seal);
   await mayStill();
-  const event = template(content, Math.max(Math.floor(Date.now() / 1000), (over?.created_at ?? 0) + 1));
+  const event = template(content, Math.max(dateOver(look), (over?.created_at ?? 0) + 1));
   const from = Date.now();
   let signed = false;
   const beforePublish = async () => { signed = true; await mayStill(); };
-  const go = (ms: number) => signAndPublish(event, relays, { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: sendOverOwn(own, over) });
+  const go = (ms: number) => signAndPublish(event, relays, { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: sendOverOwn(look.own, over) });
   const note = await (press ? go(PRESS_MS) : askSignerOnce(() => go(quietMs()))).catch((e: unknown) => {
     throw signed ? e : new SignerQuietError(!press && Date.now() - from > quietMs() * 2 + 5_000);
   });

@@ -1006,6 +1006,7 @@ function dropBaselineIfWriteFailed(landed: boolean, npub: string | undefined, wh
   // reads them as another writer's and carries them through every republish:
   // unremovable, while the app still renders a heart for them.
   storage.favBaseline.set(npub, { ...storage.favBaseline.get(npub), feeds: [], items: [] });
+  storage.favBefore.set(npub, null);
   console.warn(
     `[favorites] the ${what} cache did not reach disk — dropping this device's baseline so it `
     + 'cannot be read as a removal on the next load. Local state is intact for this session only.',

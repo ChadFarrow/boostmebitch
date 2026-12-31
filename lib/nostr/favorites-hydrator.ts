@@ -88,6 +88,7 @@ import {
   storeFavoritesBaseline,
   syncPrivateRestore,
   onFavoritesSignerAbsent,
+  agreedBefore,
   trustedBaseline,
   recordFavoritesBaseline,
   listDecryptOnLoadOk,
@@ -414,6 +415,7 @@ async function runHydrate(
     console.warn('[favorites] relay read was degraded — keeping local favorites as-is');
     return;
   }
+  if (read.exists && !read.own.alone) agreedBefore(identity.npub, false);
 
   // Does this account carry an encrypted half at all — the free half of the
   // question, answered here because this is the one trustworthy read of the
