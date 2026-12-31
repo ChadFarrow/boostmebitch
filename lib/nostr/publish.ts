@@ -1,6 +1,10 @@
 import { nip19, type Event, type EventTemplate, type SimplePool } from 'nostr-tools';
 import { withPool } from './pool';
-import { activeNostr, isExtensionSigner, type Nip44Api } from './signer';
+import { activeNostr, isAmberActive, isExtensionSigner, ownSignerMissing, subscribeSigner, type Nip44Api } from './signer';
+import { signerOnItsWay } from './auth';
+import { asksSignerOnce } from './bunker';
+import { sessionNow } from './session-end';
+import { storage } from '../storage';
 import { trackPending } from './debounced-publish';
 import { endFeedPauses } from './feed-pause';
 import { OWN_RELAY } from '../beta';
@@ -83,6 +87,49 @@ export function unlessStopped<T>(p: Promise<T>, signal: AbortSignal | undefined)
   });
 }
 
+/** So long a press waits for a signer that is on its way. A phone is first woken by a push. */
+const PRESS_SIGNER_WAIT_MS = 10_000;
+const PRESS_LOOK_MS = 200;
+
+/**
+ * THE SIGNER OF A PRESS THAT CAME BEFORE IT. The page is on the screen long before a remote
+ * signer has answered its `connect`, and a press in that time said "No Nostr signer available"
+ * about a signer that was there some seconds later. The one place for it: every press that signs
+ * reads `activeNostr() ?? (await lateSigner(signal))`, in that form, because with a signer
+ * present nothing may stand before the request (`askSignerOnce` covers only what is called
+ * before the first `await`). docs/signers.md, "A press waits for a signer that is on its way".
+ *
+ * `undefined`, and at once, when none is on its way: the caller says so as before. The same after
+ * `PRESS_SIGNER_WAIT_MS`. Throws `SignStoppedError` when `signal` fires, and when the session of
+ * the press ended or became another one: a press belongs to the account that made it, so the next
+ * account's signer is not even asked.
+ */
+export async function lateSigner(signal?: AbortSignal): Promise<Window['nostr'] | undefined> {
+  if (asksSignerOnce() || !signerOnItsWay()) return undefined;
+  const [session, npub, kind] = [sessionNow(), storage.npub.get(), storage.signer.get()];
+  const over = () => signal?.aborted || sessionNow() !== session || storage.npub.get() !== npub || storage.signer.get() !== kind;
+  const until = Date.now() + PRESS_SIGNER_WAIT_MS;
+  await new Promise<void>((resolve) => {
+    const look = () => {
+      if (!over() && ownSignerMissing() && Date.now() < until && signerOnItsWay()) return;
+      clearInterval(poll);
+      off();
+      resolve();
+    };
+    // The poll sees all the ends of the wait. The listener only makes the good one quick: see
+    // `signerOnItsWay` for why it asks nothing else.
+    const poll = setInterval(look, PRESS_LOOK_MS);
+    const off = subscribeSigner(() => { if (!ownSignerMissing()) look(); });
+  });
+  if (over()) throw new SignStoppedError();
+  if (ownSignerMissing()) return undefined;
+  const nostr = activeNostr();
+  // A sign-in installs its signer BEFORE the session counts as another one, so the signer says
+  // whose it is. That asks nobody: a remote signer's adapter and a local key know it.
+  if (!nostr || isAmberActive() || nip19.npubEncode(await nostr.getPublicKey()) !== npub || over()) throw new SignStoppedError();
+  return nostr;
+}
+
 /** Thrown by {@link signAndPublish} when the signature is not `owner`'s. Nothing
  *  was published. */
 export class WrongSignerError extends Error {
@@ -160,7 +207,8 @@ export async function signAndPublish(
     beforePublish?: (signed: Event) => Promise<void>;
   } = {},
 ): Promise<PublishedNote> {
-  const nostr = activeNostr();
+  // Not in `trackPending`: a sign-out ends this wait, so it has nothing to ask about.
+  const nostr = activeNostr() ?? (await lateSigner(opts.signal));
   if (!nostr) {
     throw new Error('No Nostr signer available');
   }

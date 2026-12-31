@@ -87,7 +87,8 @@ export const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
 export const AU = `document.querySelector('${MINI_BAR} audio')`;
 export const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 
-/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. */
+/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. `wake`:
+ *  awaited before the answer to `connect`, as a phone that must wake up. `refuse`: that answer is no. */
 export async function makeSigner(RELAY, p, time = REAL) {
   const sk = generateSecretKey(); const pk = getPublicKey(sk);
   const clientSk = generateSecretKey(); const client = getPublicKey(clientSk);
@@ -107,7 +108,7 @@ export async function makeSigner(RELAY, p, time = REAL) {
     if (work && s.mode === 'no') a.error = 'user rejected';
     else if (work && s.mode === 'pending') a.error = 'permission denied';
     else if (q.method === 'sign_event') { const e = finalizeEvent(JSON.parse(q.params[0]), p.sk); s.kinds.push(e.kind); a.result = JSON.stringify(e); }
-    else if (q.method === 'connect') a.result = 'ack';
+    else if (q.method === 'connect') { await s.wake?.(); if (s.refuse) a.error = s.refuse; else a.result = 'ack'; }
     else if (q.method === 'get_public_key') a.result = p.pk;
     else if (q.method === 'ping') a.result = 'pong';
     else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], own(p));
