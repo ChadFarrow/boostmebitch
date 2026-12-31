@@ -205,8 +205,8 @@ request, because `askSignerOnce` covers only what is called before the first `aw
   account or the kind of signer changes. A sign-in installs its signer BEFORE `newSession()`, so the
   session number alone lets the next account's signer through: the key of the signer that came is compared
   too. That one is never asked, so no prompt comes up for a press of somebody else.
-- **The wait is not in `trackPending`**, so a sign-out does not ask to stay for it. A follow counts from
-  its press, as before.
+- **The wait is not in `trackPending`**, so a sign-out does not ask to stay for it. A follow, and a
+  favorites or mute save that is scheduled, count from their press, as before.
 - **Nothing is asked twice.** The button stays busy in the wait. The reply box did not: REPLY closed it and
   opened it again with SEND on, over a reply that was still with the signer. It stays as it is now until the
   answer. CANCEL there ends a reply that the signer has not answered.
@@ -1261,8 +1261,10 @@ contradict it.
 do.** During `'probing'` the session's own adapter is still installed and still
 signs — `pingBunkerAdapter` only asks it a question. `'connecting'` begins after
 `closeStaleBunkerTransport`, so from there a signature has nothing to reach, and
-*"anything that needs your signature will fail until this finishes"* is the
-sentence the notice can then honestly say. One setter,
+a press waits for the new one, for 10 s at most (`lateSigner`): the notice says
+*"waits a few seconds for it. If that fails, retry"*. It said "will fail until this
+finishes" until #1157, beside a tile that said WAITING. **Never "press again"
+there**: the same notice stands under a boost whose sats have moved. One setter,
 `setBunkerRestorePhase(phase | null)`, so `restoring` cannot disagree with
 `phase`.
 

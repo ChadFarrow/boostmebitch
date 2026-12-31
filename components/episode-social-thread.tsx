@@ -47,6 +47,8 @@ export function EpisodeSocialThread({
   const [sendErr, setSendErr] = useState<string | null>(null);
   /** CANCEL ends a send that the signer has not answered. */
   const sendStop = useRef<AbortController | null>(null);
+  /** The episode on screen, for a send that ends after the next one came. */
+  const shownUri = useRef(entries[0].uri);
 
   // Optimistic comments survive a wholesale setNotes (the reply-tree replace or
   // a later revalidation) until a fetch genuinely carries them back.
@@ -90,6 +92,7 @@ export function EpisodeSocialThread({
     setSendState('idle');
     setSendErr(null);
     pendingOptimistic.current = [];
+    shownUri.current = primary.uri;
   }, [primary.uri]);
 
   // Stale-while-revalidate: paint cache (or the root-only progressive paint)
@@ -182,18 +185,19 @@ export function EpisodeSocialThread({
         signal,
       });
       const optimistic = noteFromEvent(event, relays, identity.profile ?? null);
-      pendingOptimistic.current = [...pendingOptimistic.current, optimistic];
       const next = (notes ?? []).map((n, i) =>
         i === 0 ? { ...n, replies: [...n.replies, optimistic] } : n,
       );
-      setNotes(next);
       storage.socialThread.set(primary.uri, next);
+      if (shownUri.current !== primary.uri) return; // posted, but another episode's thread and box are here now
+      pendingOptimistic.current = [...pendingOptimistic.current, optimistic];
+      setNotes(next);
       if (signal.aborted) return; // the box was closed, and may hold other words by now
       setDraft('');
       setComposerOpen(false);
       setSendState('done');
     } catch (e) {
-      if (signal.aborted) return;
+      if (signal.aborted || shownUri.current !== primary.uri) return;
       setSendErr(getErrorMessage(e, 'comment failed'));
       setSendState('error');
     }

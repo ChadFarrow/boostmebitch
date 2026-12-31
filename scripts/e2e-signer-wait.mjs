@@ -1,5 +1,5 @@
 // `npm run e2e:signerwait`: a press that signs waits for a remote signer that is on its way
-// (`signerForPress`, lib/nostr/publish.ts; docs/signers.md, "A press waits for a signer that is on
+// (`lateSigner`, lib/nostr/publish.ts; docs/signers.md, "A press waits for a signer that is on
 // its way"). The real app in a real browser, every relay there, and a signer that answers late.
 //
 // WHY. The app is on the screen long before a remote signer (Clave, Amber as a bunker, Bunker46)
@@ -265,6 +265,7 @@ async function world(section) {
     async never() {
       await signedIn(); await likeTile(); const at = Date.now(); await tap(LIKE);
       t.ok('the tile says WAITING', await until(`/WAITING/.test(${LIKE}?.textContent)`, 8000), await text(LIKE));
+      t.ok('the notice at the top says that a press waits, not that it fails', await until(`/Reconnecting to your signer[\\s\\S]*waits a few seconds for it/.test(document.body.innerText)`, 8000), (await text()).slice(0, 300));
       await d.shot('waiting');
       t.ok('a signer that does not come: the press says so', await till(async () => (await alarm()).some((l) => GONE.test(l)), 15000), JSON.stringify(await alarm()));
       const took = Date.now() - at;
