@@ -19,7 +19,7 @@
 import { FEED_QUERY_MAX_WAIT_MS, withPool } from './pool';
 import { askSignerOnce } from './bunker';
 import { BOOST_NOTE_RELAY } from './boost-relay';
-import { bringOwnUpToDate, readList, sendOverOwn, type OwnCopy } from './own-list';
+import { afterList, bringOwnUpToDate, dateOver, readList, sendOverOwn, type OwnCopy } from './own-list';
 import { ownRelay, ownSend } from './own-relay';
 import { encryptForOwner, publishSignedEvent, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
@@ -124,7 +124,7 @@ export async function readQueueList(identity: NostrIdentity): Promise<QueueLook 
   // One relay alone that says "none" is not the word of all of them: a list this device has
   // never seen would be written over by its own. (`complete`: each one that was reached did answer.)
   if (!event && !(main.complete && answered.length >= Math.min(2, set.length))) return null;
-  return { event, behind, answered, beside, own };
+  return { event, behind, answered, beside, own: { ...own, alone: own.alone && ![...held.values()].some((e) => e.id === event?.id) } };
 }
 
 /** The add notes of 30 days: one press of "+ Queue" in another app each. No read of them needs
@@ -208,12 +208,12 @@ export async function sendQueueList(identity: NostrIdentity, publish: NonNullabl
   };
   const ms = quietMs();
   const at = Date.now();
-  // A removal goes there whatever it holds, and is done only when another relay took it too.
+  // A removal goes there whatever it holds, after a relay of the list took it.
   const closes = publish.tags.some((t) => t[0] === 'deleted');
   const send = () => signAndPublish(
-    { kind: publish.kind, created_at: publish.created_at, tags: publish.tags, content },
+    { kind: publish.kind, created_at: dateOver(o.look, publish.created_at), tags: publish.tags, content },
     queueRelays(identity),
-    { owner: pubkey, signal: AbortSignal.timeout(o.person ? 120_000 : ms), beforePublish, own: closes ? ownSend() : sendOverOwn(o.look.own, o.look.event) },
+    { owner: pubkey, signal: AbortSignal.timeout(o.person ? 120_000 : ms), beforePublish, own: closes ? afterList(ownSend()) : sendOverOwn(o.look.own, o.look.event) },
   );
   const note = await (o.person ? send() : askSignerOnce(send)).catch((e: unknown) => {
     throw signed || o.person ? e : new SignerQuietError(Date.now() - at > ms * 2 + 5_000);

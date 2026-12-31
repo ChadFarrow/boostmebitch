@@ -54,6 +54,7 @@ const MAY = {
   'lib/nostr/zap-summary-receipt.ts': 'kind 9735, the receipt of a boost note',
   'lib/nostr/discover.ts': 'the reads of boost notes and of what they quote',
   'lib/nostr/own-list.ts': 'the read, the send and the repair of a list',
+  'lib/nostr/index.ts': 'hands `sendRemovals` to the page load',
   'lib/nostr/favorites.ts': 'kind 10333, the favorites',
   'lib/nostr/favorites-hydrator.ts': 'the repair of older copies of the favorites',
   'lib/nostr/settings-backup.ts': "kind 30078, `boostmebitch:settings`, and the removal of the site's own",

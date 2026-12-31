@@ -318,6 +318,7 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // fail independently, and a single flag across them let a good read on one
     // clear a notice the other's failure had raised. There is one event now, so
     // a partial failure is not expressible and a single flag cannot lie.
+    onOwnRelay: (alone) => agreedBefore(identity.npub, alone),
     onSynced: (baseline) => recordFavoritesBaseline(identity, baseline),
     onMayAdd: (under) => {
       if (useApp.getState().identity?.npub === identity.npub) useApp.getState().setFavoritesMayAdd(under);
@@ -356,6 +357,23 @@ export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): v
   const stored = { feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}) };
   storage.favBaseline.set(npub, stored);
   if (ours) tabPrivate.set(npub, knownPrivate(stored));
+}
+
+/**
+ * A SAVE THAT ONLY THE APP'S OWN RELAY HAS CAN STILL LOSE. A newer list on a relay that is down
+ * now wins over it (`dateOver`, own-list.ts), and the baseline of that save would then read this
+ * device's own changes as taken off elsewhere. So before the first such save (`alone`) the
+ * baseline is kept beside, and it counts again at the next version that a relay of the list
+ * gives: what was favorited in the outage is added to that one, and what was taken off is removed.
+ */
+export function agreedBefore(npub: string, alone: boolean): void {
+  const kept = storage.favBefore.get(npub);
+  if (alone) {
+    if (!kept) storage.favBefore.set(npub, storage.favBaseline.get(npub));
+  } else if (kept) {
+    storeFavoritesBaseline(npub, kept);
+    storage.favBefore.set(npub, null);
+  }
 }
 
 /**

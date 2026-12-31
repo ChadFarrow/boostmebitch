@@ -670,6 +670,7 @@ function RestoreBackup() {
       if (!stillSignedInAs(p.event.pubkey)) return;
       // Fresh-device state, in this order. See the note above.
       storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
+      storage.favBefore.set(identity.npub, null);
       storage.favCleared.set(identity.npub, false);
       setFavorites({});
       setFavoriteEpisodes({});

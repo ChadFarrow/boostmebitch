@@ -206,6 +206,7 @@ export {
   type NwcBackupHead,
 } from './wallet-backup';
 
+export { sendRemovals } from './own-list';
 export { nowSyncState, removeNowPlaying, setNowSync, testSigner, type NowSyncState } from './now-playing';
 export { bookmarkSyncState, removeBookmarkList, testBookmarkSigner, type BookmarkSyncState } from './bookmark-list';
 export { queueSwitchFor, queueSyncState, testQueueSigner, type QueueSyncState } from './queue-list';

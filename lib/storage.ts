@@ -188,6 +188,7 @@ const KEYS = {
   heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
+  ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
   listSeenPrefix: 'bmb:list_seen', // + ':<pubkey>:<kind>[:<d>]' — { id, created_at }: the newest version of a list on Nostr that this device saw, for the lists that also live on the app's own relay (lib/nostr/own-list.ts). An older copy there is then no answer. No content, so it stays after a sign-out. Not evictable: without it an old copy can come back while the other relays are down.
   siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
@@ -209,6 +210,7 @@ const KEYS = {
   favClearedPrefix: 'bmb:fav_cleared', // + ':<npub>' — '1' while this device is DELIBERATELY holding no favorites. The one thing that tells "the user unfavorited everything" from "the store has not hydrated yet", which are otherwise the same bytes: an empty store beside a baseline that claims ids. Set only by a removal that empties the list; cleared by any add and by the publish that carries the removal.
   favPrivacyPrefix: 'bmb:fav_privacy', // + ':<npub>' — 'public' | 'private' | 'off'. WHERE this account's favorites go, not a cache: absent means "never chosen", which is a third state the hydrator seeds from the wire and the first-favorite prompt asks about. Deliberately absent from EVICTABLE_PREFIXES — evicting it would silently republish a private list in plaintext.
   favPrivateOptIn: 'bmb:fav_private_optin', // device-wide '1' — the escape hatch for testing the private half before PRIVATE_FAVORITES_ENABLED goes true. Not per-npub: it is a build switch a human flips on their own machine, not a user preference.
+  favBeforePrefix: 'bmb:fav_before', // + ':<npub>' — the same as `favBaselinePrefix`, from before the first save that only the app's own relay has (own-list.ts). Gone when a relay of the list gives a version
   favBaselinePrefix: 'bmb:favbaseline', // + ':<npub>' — {feeds,items} of NIP-73 ids this device last agreed with the kind:10333 list on. NOT a cache: without it a shared, replaceable, many-writer event can't tell "another app added this" from "I removed this". See lib/nostr/favorites-list.ts.
   podcastMetaPrefix: 'bmb:pmeta',     // /api/by-guid result, keyed by guid
   episodeMetaPrefix: 'bmb:epmeta',    // /api/episode-by-guid result, keyed by '<feedGuid>:<itemGuid>'
@@ -1188,7 +1190,34 @@ function setBoostShare(key: string, value: string): boolean {
 
 const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
 
+interface SignedEvent { id: string; pubkey: string; created_at: number; kind: number; tags: string[][]; content: string; sig: string }
+/** Every kept removal of this account but the one of the list that `e` belongs to, and `more`. */
+function saveOwnRemovals(e: SignedEvent, more: SignedEvent[]): void {
+  const list = ({ kind, tags }: SignedEvent) => `${kind}:${tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
+  const left = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
+  const key = `${KEYS.ownRemovalsPrefix}:${e.pubkey}`;
+  if (left.length) safeSet(key, JSON.stringify(left)); else safeRemove(key);
+}
+
 const listSeenKey = (pubkey: string, kind: number, d?: string) => [KEYS.listSeenPrefix, pubkey, kind, ...(d === undefined ? [] : [d])].join(':');
+
+/** A favorites baseline from its text, or null when there is none that can be read. The two private
+ *  arrays read back as [] when absent: a baseline from before the private half existed is
+ *  all-public, and "unknown" would make the first private cycle on an upgraded device treat every
+ *  entry as another app's. */
+function readBaseline(raw: string | null): FavoritesBaseline | null {
+  if (!raw) return null;
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  try {
+    const p = JSON.parse(raw);
+    return {
+      feeds: strings(p?.feeds), items: strings(p?.items),
+      privateFeeds: strings(p?.privateFeeds), privateItems: strings(p?.privateItems), privateHere: strings(p?.privateHere),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export const storage = {
   npub: {
@@ -2360,6 +2389,17 @@ export const storage = {
     },
     set: (pubkey: string, kind: number, d: string | undefined, v: { id: string; created_at: number }): boolean =>
       safeSet(listSeenKey(pubkey, kind, d), JSON.stringify(v)),
+  },
+  /** The removals of a list that the app's own relay does not have yet: signed events, one per list. */
+  ownRemovals: {
+    get: (pubkey: string): SignedEvent[] => {
+      try {
+        const v: unknown = JSON.parse(safeGet(`${KEYS.ownRemovalsPrefix}:${pubkey}`) ?? '[]');
+        return Array.isArray(v) ? v.filter((e): e is SignedEvent => e?.pubkey === pubkey && typeof e.id === 'string' && typeof e.kind === 'number' && Array.isArray(e.tags)) : [];
+      } catch { return []; }
+    },
+    put: (e: SignedEvent): void => saveOwnRemovals(e, [e]),
+    drop: (e: SignedEvent): void => saveOwnRemovals(e, []),
   },
   /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
   siteSettings: {
@@ -3745,31 +3785,19 @@ export const storage = {
    * deleting another app's entry is not.
    */
   favBaseline: {
-    get: (npub: string | null | undefined): FavoritesBaseline => {
-      const raw = safeGet(identityKey(KEYS.favBaselinePrefix, npub));
-      if (!raw) return { feeds: [], items: [] };
-      const strings = (v: unknown): string[] =>
-        (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-      try {
-        const parsed = JSON.parse(raw);
-        // The two private arrays are read back as [] when absent rather than
-        // left undefined, so a baseline written before the private half existed
-        // reads as all-public — which is exactly what it is. Reading them as
-        // "unknown" instead would make the first private cycle on an upgraded
-        // device treat every entry as another app's.
-        return {
-          feeds: strings(parsed?.feeds),
-          items: strings(parsed?.items),
-          privateFeeds: strings(parsed?.privateFeeds),
-          privateItems: strings(parsed?.privateItems),
-          privateHere: strings(parsed?.privateHere),
-        };
-      } catch {
-        return { feeds: [], items: [] };
-      }
-    },
+    get: (npub: string | null | undefined): FavoritesBaseline =>
+      readBaseline(safeGet(identityKey(KEYS.favBaselinePrefix, npub))) ?? { feeds: [], items: [] },
     set: (npub: string | null | undefined, v: FavoritesBaseline) => {
       safeSet(identityKey(KEYS.favBaselinePrefix, npub), JSON.stringify(v));
+    },
+  },
+  /** The baseline from before the first save that only the app's own relay has (`agreedBefore`,
+   *  favorites-sync.ts). Null: no such save. */
+  favBefore: {
+    get: (npub: string): FavoritesBaseline | null => readBaseline(safeGet(`${KEYS.favBeforePrefix}:${npub}`)),
+    set: (npub: string, v: FavoritesBaseline | null) => {
+      if (v) safeSet(`${KEYS.favBeforePrefix}:${npub}`, JSON.stringify(v));
+      else safeRemove(`${KEYS.favBeforePrefix}:${npub}`);
     },
   },
 

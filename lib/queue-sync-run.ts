@@ -281,7 +281,7 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
       sayHere(state.log.filter((c) => !known(c)));
       const p = plan({
         now: nowSec(), pubkey, mark: mark?.event ?? null, staleSince: state.staleSince, turn: state.turn,
-        log: state.log.filter(goes), notes: notesNow(npub), ...inPlayer(), read: { event, plaintext: text, behind: look.behind.length > 0 },
+        log: state.log.filter(goes), notes: notesNow(npub), ...inPlayer(), read: { event, plaintext: text, behind: look.behind.length > 0, alone: look.own.alone },
       });
       return { mark, state, text, goes, doubt, p };
     }

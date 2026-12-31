@@ -5,7 +5,9 @@
  *
  * TWO GROUPS THAT DO NOT WAIT FOR EACH OTHER: the relays of the list, and this one. The newest
  * version of both wins. An OLD copy of this relay never does: this device keeps the date of the
- * newest version it saw (`storage.listSeen`), and an older one from here is no answer. Three things
+ * newest version it saw (`storage.listSeen`), and an older one from here is no answer. A new device
+ * cannot tell, so a save over a version that this relay ALONE gave never beats a newer list that
+ * is on a relay that is down (`dateOver`). Three things
  * are never decided by this relay alone:
  *   - "there is no list". On 2026-11-18 a sign-in put 2 favorites in the place of 81, because
  *     one relay said "none". So its "none" is no answer for anybody who counts answers;
@@ -19,7 +21,7 @@ import type { Event } from 'nostr-tools';
 import { OWN_RELAY } from '../beta';
 import { storage } from '../storage';
 import { fetchLatestEventDetailed, newestPerRelay } from './event-queries';
-import { OWN_READ_WAIT_MS, ownRelay, sendOnce, waitBeside, type OwnSend } from './own-relay';
+import { OWN_READ_WAIT_MS, ownRelay, ownSend, refused, sendOnce, waitBeside, type OwnSend } from './own-relay';
 import { withPool } from './pool';
 import { NoRelayAcceptedError, publishSignedEvent, type PublishedNote } from './publish';
 import { readIsTrustworthy, supersedes } from './read-trust';
@@ -32,10 +34,12 @@ export interface OwnCopy {
   held: Event | null;
   /** `held` is null and proves nothing: it did not answer in time, or with an old version. */
   silent: boolean;
+  /** The newest version came from this relay alone: no relay of the list gave it (`dateOver`). */
+  alone: boolean;
   /** What it holds, old or not, once it answers. Null: none. Undefined: no answer, or not asked. */
   later: Promise<Event | null | undefined>;
 }
-export const NO_OWN: OwnCopy = { held: null, silent: false, later: Promise.resolve(undefined) };
+export const NO_OWN: OwnCopy = { held: null, silent: false, alone: false, later: Promise.resolve(undefined) };
 
 const newestOf = (a: Event | null, b: Event | null): Event | null => (b && supersedes(b, a) ? b : a);
 
@@ -99,12 +103,23 @@ export async function readList(relays: string[], name: ListName, all: boolean, m
   if (event) sawVersion(name, event);
   const answered = answeredRelays.length;
   return {
-    event, copies, own: { held, silent: !!url && (old || said === undefined), later },
+    event, copies, own: { held, silent: !!url && (old || said === undefined), alone: !!event && !copies.some((c) => c.event.id === event.id), later },
     answered, answeredRelays, outage: !reached,
     complete: readIsTrustworthy({ eventInHand: false, reached, answered }),
     trustworthy: readIsTrustworthy({ eventInHand: !!event, reached, answered }),
   };
 }
+
+/**
+ * The date of a new version: `now`, but one second after the version that it is made from when
+ * `OWN_RELAY` ALONE gave that one.
+ *
+ * The main site and other apps do not write here, so an old version here is normal, and a new
+ * device cannot tell. With the date of now, a change over it would win over the newer list on every
+ * relay that is down at this moment. So that list wins, and the device adds its change to it.
+ */
+export const dateOver = ({ own, event }: Pick<ListLook, 'own' | 'event'>, now = Math.floor(Date.now() / 1000)): number =>
+  (own.alone && event ? event.created_at + 1 : now);
 
 /**
  * The send of a new version to `OWN_RELAY`, for `signAndPublish`. `base`: the version that the new
@@ -120,7 +135,7 @@ export function sendOverOwn({ later }: OwnCopy, base: Version | null | undefined
       console.info(`[own-relay] kind ${signed.kind} does not go there:`, there ? 'it holds a newer version' : 'it did not answer');
       return false;
     }
-    return sendOnce(pool, url, signed);
+    return !refused.has(signed.id) && sendOnce(pool, url, signed);
   };
 }
 
@@ -155,7 +170,8 @@ const AGAIN_MS = 600_000;
  * Not for the favorites: there an older copy can be the last good list (`mayReplaceCopies`).
  */
 export function bringUpToDate({ event, copies, own }: ListLook, answered: readonly string[], known: Version | null | undefined): void {
-  if (!event || (known && known.id !== event.id && supersedes(known, event))) return;
+  // On a site without this relay a load sends nothing, as before.
+  if (!OWN_RELAY || !event || (known && known.id !== event.id && supersedes(known, event))) return;
   bringOwnUpToDate(own, event);
   const held = new Map(copies.map((c) => [c.relay, c.event]));
   if (!held.size && isEmptied(event)) return;
@@ -170,6 +186,30 @@ export function bringUpToDate({ event, copies, own }: ListLook, answered: readon
     for (const r of acceptedRelays) again.set(`${r} ${event.id}`, Infinity);
     console.info(`[lists] sent kind ${event.kind} again to ${to.length} relay(s) with an older version; ${acceptedRelays.length} took it`);
   }).catch(() => { /* the next read says it again */ });
+}
+
+/**
+ * The send of a removal: `OWN_RELAY` gets it after a relay OF THE LIST took it. With the empty
+ * version there alone, after a removal that failed, the next press reads it as the newest one and
+ * says "There is no copy on Nostr", while every other relay still holds the list.
+ *
+ * The device keeps it until this relay has it (`sendRemovals`): after a removal the app reads that
+ * list no more, so no later look would bring it there.
+ */
+export const afterList = (send: OwnSend | null): OwnSend | null => send && (async (pool, signed, listTook) => {
+  if (!(await listTook)) return false;
+  storage.ownRemovals.put(asSigned(signed));
+  const took = await send(pool, signed);
+  if (took || refused.has(signed.id)) storage.ownRemovals.drop(signed);
+  return took;
+});
+
+/** At a page load: the removals that this relay missed, as they were signed. When it holds a newer
+ *  version, because the person saved that list again, it says so (`replaced:`) and keeps that one. */
+export async function sendRemovals(pubkey: string): Promise<void> {
+  const send = afterList(ownSend());
+  const kept = send ? storage.ownRemovals.get(pubkey) : [];
+  if (send && kept.length) await withPool([], async (pool) => { for (const e of kept) await send(pool, e, Promise.resolve(true)); });
 }
 
 /** Throw unless a relay OF THE LIST took this removal. With `OWN_RELAY` alone the list still

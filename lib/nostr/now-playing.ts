@@ -19,7 +19,7 @@
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { askSignerOnce } from './bunker';
-import { assertRemoved, bringUpToDate, readList, type ListRead } from './own-list';
+import { afterList, assertRemoved, bringUpToDate, readList, type ListRead } from './own-list';
 import { ownSend } from './own-relay';
 import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, signerReady, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
@@ -138,6 +138,6 @@ export async function removeNowPlaying(identity: NostrIdentity): Promise<Publish
   return assertRemoved(await signAndPublish(
     template('', noteDate(Math.floor(Date.now() / 1000), event?.created_at)),
     relays.length ? relays : resolvePublishRelays(identity),
-    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish, own: ownSend() },
+    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish, own: afterList(ownSend()) },
   ), 'now playing removal');
 }
