@@ -246,17 +246,17 @@ const libraryIn = async (urls) => (await Promise.all(urls.map(async (u) => LIBRA
 // ---- the clips -----------------------------------------------------------------------------------
 const owner = randomBytes(32).toString('hex');
 const TITLE = 'Ten seconds on camera';
-const CLIPS = { mine: 'e2epost008', picked: 'e2epost009', video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', said: 'e2epost010', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007', stops: 'e2epost011', alone: 'e2epost012' };
+const CLIPS = { mine: 'e2epost008', picked: 'e2epost009', video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', said: 'e2epost010', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007', stops: 'e2epost011', alone: 'e2epost012', titled: 'e2epost013' };
 let db;
 if (!OFF) {
   const DB_URL = localDbUrl();
   if (!DB_URL) { console.error('COMMUNITY_DB_URL (a LOCAL Postgres) is needed'); await exit(2); }
   db = new pg.Client({ connectionString: DB_URL });
   await db.connect();
-  const row = (id, item, title, start, end, tagged, by = owner) => {
+  const row = (id, item, title, start, end, tagged, by = owner, episodeTitle = null) => {
     const it = itemOf(SAVE_SHOW, item);
     return db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [id, by, SAVE_SHOW.guid, it.guid, it.enclosure, it.duration, start, end, title, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt: SAVE_SHOW.image, ...(tagged ? { video: { file: 'main', url: it.enclosure, type: 'video/mp4' } } : {}) }]);
+      [id, by, SAVE_SHOW.guid, it.guid, it.enclosure, it.duration, start, end, title, { episodeTitle: episodeTitle ?? it.title, showTitle: SAVE_SHOW.title, showArt: SAVE_SHOW.image, ...(tagged ? { video: { file: 'main', url: it.enclosure, type: 'video/mp4' } } : {}) }]);
   };
   await db.query('delete from community_clips where id = any($1)', [Object.values(CLIPS)]);
   await row(CLIPS.video, 'On Camera', TITLE, 2, 12, true);
@@ -265,6 +265,7 @@ if (!OFF) {
   await row(CLIPS.stops, 'On Camera', 'Stopped at each step', 3, 8, true, aHex);
   await row(CLIPS.alone, 'On Camera', 'The link alone', 3, 8, true, aHex);
   await row(CLIPS.secret, 'On Camera', `my key ${nip19.nsecEncode(B)}`, 2, 12, true);
+  await row(CLIPS.titled, 'On Camera', 'A key in the episode', 2, 12, true, owner, `my key ${nip19.nsecEncode(B)}`);
   await row(CLIPS.said, 'On Camera', 'A key in the words', 14, 18, true);
   await row(CLIPS.late, 'On Camera', 'Not there any more', 100, 110, true);
   await row(CLIPS.long, 'On Tape', 'Three minutes', 0, 186);
@@ -666,8 +667,10 @@ t.ok('...and its words', /^This post has no video\. Under these words comes the 
 await shot('link-alone');
 
 console.log('--- 11. what does not work ---');
-t.ok('a name with a secret key', await visit(false, CLIPS.secret));
-t.equal('...MAKE VIDEO is off, and why', [await press('[data-save-make]'), /hold a secret key or a wallet connection/.test(await text('[data-save-video] [role=alert]'))], [false, true]);
+for (const [what, id] of [['a name', CLIPS.secret], ['an episode title', CLIPS.titled]]) {
+  t.ok(`${what} with a secret key`, await visit(false, id));
+  t.equal('...MAKE VIDEO is off, and why', [await press('[data-save-make]'), /hold a secret key or a wallet connection/.test(await text('[data-save-video] [role=alert]'))], [false, true]);
+}
 t.ok('a clip after the end of the file', await visit(false, CLIPS.late));
 t.equal('...said, and no empty video', [await make(), await text('[data-save-message]'), await made()], [true, 'The episode ends before this clip. Its file changed since the clip was made.', false]);
 t.ok('a host that refuses the browser', await visit(false, CLIPS.closed));
