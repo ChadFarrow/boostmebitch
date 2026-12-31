@@ -127,9 +127,9 @@ export default function PrivacyPage() {
         </p>
         {OWN_RELAY && (
           <p>
-            When you are signed in, the app&apos;s own Nostr relay also keeps a copy of what you have
-            on Nostr (see “Servers we do talk to”). Clearing your browser does not remove that copy.
-            Nothing else of it is sent to us.
+            When you are signed in, the app&apos;s own Nostr relay also keeps a copy of some of what
+            you have on Nostr (see “Servers we do talk to”). Clearing your browser does not remove
+            that copy. Nothing else of it is sent to us.
           </p>
         )}
         <p>

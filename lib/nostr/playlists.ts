@@ -173,9 +173,9 @@ const WRITES_ON = NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON;
  * version it replaces (a later `created_at`, also on a slow clock) and the copy
  * a DELETE must tombstone. `missing` when this deploy writes nothing.
  */
-function readOwn(pubkey: string, d: string, passOn = true): Promise<NostrPlaylistRead> {
+function readOwn(pubkey: string, d: string): Promise<NostrPlaylistRead> {
   if (!WRITES_ON) return Promise.resolve({ state: 'missing' });
-  return readCached({ pubkey, d, relays: [], address: playlistAddress(pubkey, d) }, { fresh: true, passOn });
+  return readCached({ pubkey, d, relays: [], address: playlistAddress(pubkey, d) }, { fresh: true });
 }
 
 /** The newest `created_at` a read saw for the address: what a new version must come after. */
@@ -185,17 +185,16 @@ function writeBase(r: NostrPlaylistRead): number | null {
   return null;
 }
 
-function readCached(p: NostrPlaylistPointer, opts: { fresh?: boolean; passOn?: boolean }): Promise<NostrPlaylistRead> {
+function readCached(p: NostrPlaylistPointer, opts: { fresh?: boolean }): Promise<NostrPlaylistRead> {
   const held = reads.get(p.address);
   if (!opts.fresh && held && Date.now() - held.at < READ_TTL_MS) return held.p;
-  const run = readPlaylist(p, opts.passOn);
+  const run = readPlaylist(p);
   reads.set(p.address, { at: Date.now(), p: run });
   void run.then((r) => { if (r.state === 'unreadable' && reads.get(p.address)?.p === run) reads.delete(p.address); });
   return run;
 }
 
-/** `mayPassOn` false: a removal comes next, and it must not send the playlist to a relay first. */
-async function readPlaylist(p: NostrPlaylistPointer, mayPassOn = true): Promise<NostrPlaylistRead> {
+async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead> {
   const first = sanitizeRelays([...p.relays, ...DEFAULT_RELAYS]).slice(0, MAX_READ_RELAYS);
   // The maker's write relays are asked AT THE SAME TIME as the first read, so a
   // playlist on the defaults costs one round, not two.
@@ -235,7 +234,7 @@ async function readPlaylist(p: NostrPlaylistPointer, mayPassOn = true): Promise<
    *  that was removed on a site that does not write there must not stay because one relay is down. */
   const passOn = () => {
     const once = complete ? word.id : `own ${word.id}`;
-    if (!mayPassOn || rebroadcast.has(once) || (!complete && (!onlyOwn || (!gone && ofOwn(newest))))) return;
+    if (rebroadcast.has(once) || (!complete && (!onlyOwn || (!gone && ofOwn(newest))))) return;
     // Somebody asked to remove it, and no relay did. It stays where it is until the next press.
     if (!gone && !newest.tags.some((t) => t[0] === 'deleted') && storage.askedGone.has(p.address)) return;
     rebroadcast.add(once);
@@ -411,8 +410,9 @@ export async function playlistEntry(pubkey: string, d: string, now?: PointerDraf
 export async function deleteNostrAddress(d: string, identity: NostrIdentity, signal?: AbortSignal,
   opts: { onlyIfPresent?: boolean; unread?: 'delete' | 'skip' } = {}): Promise<'sent' | 'none' | 'unknown'> {
   const address = playlistAddress(identity.pubkey, d);
+  // Before the read, so that the read does not send the playlist to a relay first.
   if (OWN_RELAY) storage.askedGone.set(address, true);
-  const r = await readOwn(identity.pubkey, d, false);
+  const r = await readOwn(identity.pubkey, d);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes, unless told not to.
   if (opts.onlyIfPresent && (r.state === 'missing' || r.state === 'deleted')) return 'none';

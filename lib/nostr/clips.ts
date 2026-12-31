@@ -178,8 +178,7 @@ async function passOn(mine: Beside, posts: Beside, kind5s: Event[], read: ClipEv
   }
 }
 
-/** `mayPassOn` false: a removal comes next, and it must not send the clip to a relay first. */
-async function readOn(relays: string[], pubkey: string, mayPassOn = true): Promise<ClipEventsRead> {
+async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead> {
   const k = [String(CLIP_EVENT_KIND)];
   const ask = (filter: Filter & { kinds: number[] }) =>
     collectBesideOwn(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds }, true);
@@ -204,7 +203,7 @@ async function readOn(relays: string[], pubkey: string, mayPassOn = true): Promi
     read.ownOnly = new Set([...read.own.keys(), ...read.notes.keys()].filter((id) => all && !elsewhere.has(id)
       && (read.notes.get(id) ?? []).every((n) => posts.ownOnly.has(n.id))));
   }
-  if (mayPassOn) void passOn(mine, posts, dels.events, read, pubkey);
+  void passOn(mine, posts, dels.events, read, pubkey);
   return read;
 }
 
@@ -394,9 +393,10 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
   Promise<{ state: 'absent' | 'unknown' } | ({ state: 'removed'; at: number; sure: boolean } & ClipSent)> {
   if (!CLIP_EVENTS_ON) return { state: 'absent' };
   const address = clipAddress(identity.pubkey, id);
+  // Before the read, so that the read does not send the clip to a relay first.
   if (OWN_RELAY) storage.askedGone.set(address, true);
   const all = await clipRelays(identity);
-  const read = await readOn(all, identity.pubkey, false);
+  const read = await readOn(all, identity.pubkey);
   const relays = read.ownOnly?.has(id) ? [] : all;
   const own = read.own.get(id);
   const notes = (read.notes.get(id) ?? []).map((e) => e.id);
