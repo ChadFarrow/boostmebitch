@@ -2087,10 +2087,19 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);
-  for (const [page, starts] of [['app/stream/[naddr]/page.tsx', 3], ['app/live/[npub]/page.tsx', 2]]) {
+  // One less on each page than before: the payee of a live show came with a second start of it.
+  // `settleStream` sets the payee alone now, and the check after these keeps that no start.
+  for (const [page, starts] of [['app/stream/[naddr]/page.tsx', 2], ['app/live/[npub]/page.tsx', 1]]) {
     const src = readFileSync(new URL(`../${page}`, import.meta.url), 'utf8');
     check(`${page}: each start is the link's`, [src.match(/\bplayFromLink\(/g)?.length ?? 0, /\bs\.play\b|[^\w.]play\(/.test(src)].join(), `${starts},false`);
   }
+  const settle = readFileSync(new URL('../lib/nostr/settle-stream.ts', import.meta.url), 'utf8');
+  const setPayee = /\n  settleCurrentStream: \(\{[\s\S]*?\n    \}\),\n/.exec(readFileSync(new URL('../lib/store.ts', import.meta.url), 'utf8'))?.[0] ?? '';
+  check('the payee of a live show that plays is no start: it sets the item, and nothing of the player', [
+    /return \{ current: \{ \.\.\.s\.current, episode: \{ \.\.\.s\.current\.episode, value, liveValueState \} \} \};/.test(setPayee),
+    /isPlaying|linkStarts|autoResumeKey|started\(/.test(setPayee),
+    /\.settleCurrentStream\(/.test(settle), /[pP]lay(FromLink)?\(|setState/.test(settle),
+  ].join(), 'true,false,true,false');
   check('the ?t= link too', /else useApp\.getState\(\)\.playFromLink\(ep, pod, startSec\);/.test(readFileSync(new URL('../components/home-page.tsx', import.meta.url), 'utf8')), true);
 }
 
