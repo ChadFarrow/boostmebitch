@@ -165,7 +165,9 @@ async function world(section) {
       const v = { pk: () => who.pk, sign: () => finalizeEvent(a[0], who.sk), enc: () => nip44.v2.encrypt(a[1], own(who)), dec: () => nip44.v2.decrypt(a[1], own(who)) }[op]();
       await js(`window.__said[${id}](${JSON.stringify(v)}); 1`);
     });
-    const press = async (el) => { const ok = await until(`!!${el} && !${el}.disabled`, 15000); await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await wait(100); await tap(el); return ok; };
+    // Chrome holds back the socket of a remote signer too. Until that one is there a press that signs
+    // says "No Nostr signer available" and offers RETRY, so a press waits for it, as a person does.
+    const press = async (el) => { if (d.p) await until('!!window.nostr', 20000); const ok = await until(`!!${el} && !${el}.disabled`, 15000); await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await wait(100); await tap(el); return ok; };
     const start = { 'bmb:relays': undefined, 'e2e:big': BIG, 'bmb:share_nostr': '1', 'bmb:share_nostr_as': 'self' };
     return Object.assign(d, {
       press,
@@ -271,7 +273,7 @@ async function world(section) {
       await mac.episode(0);
       const LIKE = `[...document.querySelectorAll('button')].find((b) => /^(Unl|L)ike episode/.test(b.getAttribute('aria-label') ?? '') && b.getClientRects().length)`;
       await mac.likes(LIKE); await mac.press(LIKE);
-      t.ok('the like stays', await mac.until(`${LIKE}?.getAttribute('aria-pressed') === 'true' && ${LIKE}.getAttribute('aria-busy') !== 'true'`, 20000), await mac.js(`${LIKE}?.getAttribute('aria-label')`));
+      t.ok('the like stays', await mac.until(`${LIKE}?.getAttribute('aria-pressed') === 'true' && ${LIKE}.getAttribute('aria-busy') !== 'true'`, 20000), await mac.js(`${LIKE}?.parentElement.innerText`));
       t.equal('...and is on the own relay', (await there({ kinds: [17], authors: [you.pk] }).catch(() => [])).length, 1);
       const reply = (await replies())[0]?.id ?? 'none';
       await phone.as(me); await phone.open('/');
