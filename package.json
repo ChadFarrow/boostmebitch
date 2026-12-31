@@ -135,6 +135,8 @@
     "check:llms": "node scripts/check-llms.mjs",
     "e2e:links": "node scripts/e2e-links.mjs",
     "e2e:docktap": "node scripts/e2e-dock-tap.mjs",
+    "e2e:headerpicture": "node scripts/e2e-header-picture.mjs",
+    "e2e:headerpicturewebkit": "node scripts/e2e-header-picture.mjs --webkit",
     "probe:live": "node --experimental-strip-types scripts/probe-live-item.mjs",
     "probe:liveroster": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/probe-live-roster.mjs",
     "probe:playlists": "node --experimental-strip-types scripts/probe-playlists.mjs",

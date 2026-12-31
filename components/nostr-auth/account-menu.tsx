@@ -392,7 +392,10 @@ export function AccountMenu({
               generated 20x20 avatar in the same box, where the old one hid
               itself and left the name with no mark beside it. */}
           {pic ? (
+            // `key`: a new picture is tried also after one that did not load.
             <Avatar
+              key={pic}
+              own
               pubkey={identity.pubkey}
               picture={pic}
               name={name}
