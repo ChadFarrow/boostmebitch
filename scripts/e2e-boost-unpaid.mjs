@@ -34,6 +34,8 @@
 //      paid in part (it showed ✓), the reasons, and no confetti under half.
 //   9. BOOST ALL with an unanswered leg: `?` and "unconfirmed", never "not paid".
 //      SLOW, as 4.
+//  10. The person signs out while the window stands there with one retryable leg:
+//      RETRY says that the boost was made with another account, and pays nothing.
 //
 // Usage:
 //   npm run build && npx next start -p 3418 -H 127.0.0.1
@@ -640,6 +642,34 @@ if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
   t.ok('below, it says what to do, and names the artist', /1 unconfirmed — your wallet didn.t answer in time\. These may already have been paid; check your wallet before boosting again\.\s*· Artist 2 \(90 sats\)/.test(await sheet()), await sheet());
   t.equal('it says what a new boost would do', await text('[data-pays-again]'), 'A new boost pays everyone again, also the ones who were paid.');
   t.ok('nothing says "not paid"', !/not paid/i.test(await sheet()));
+  w.close();
+}
+
+if (section(10, 'a sign-out while the window is open')) {
+  const w = await stubWallet();
+  lnurlRefuses = true;
+  // Signed in. The WebLN extension is picked too, so a wallet is there after the sign-out and RETRY stays.
+  await open(w, { store: { 'bmb:npub': nip19.npubEncode(userPk), 'bmb:signer': 'nip07', 'bmb:webln_picked': 'quiet', 'e2e:webln': '1' } });
+  await boost();
+  t.equal('one leg waits for a retry', await line(), '400 of 420 sats paid. App fee was not paid.');
+  const RETRY = button(/^retry 1 unsent$/i);
+  const paid = () => w.asked.filter((a) => /^pay_/.test(a.method)).length;
+  const before = [paid(), lnurlAsked];
+  // Under the window, where a session can end by itself: the account menu in the page.
+  const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
+  await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))?.click()`);
+  await until(`!!${MENU}`, 5000);
+  await js(`[...${MENU}.querySelectorAll('button')].find((b) => /^sign out$/i.test(b.textContent.trim()))?.click()`);
+  await until(`!localStorage.getItem('bmb:npub') || [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Sign out anyway')`, 5000);
+  await js(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign out anyway')?.click()`);
+  t.ok('the account is signed out, and the window still stands', await until(`!localStorage.getItem('bmb:npub')`, 5000) && await isOpen());
+  t.ok('RETRY is there', await until(`!!${RETRY} && !${RETRY}.disabled`, 5000), await sheet());
+  lnurlRefuses = false;
+  await js(`${RETRY}?.click()`);
+  t.ok('it says that the boost was made with another account', await until(`/made with another account/.test(${DIALOG}?.querySelector('[role="alert"]')?.innerText ?? '')`, 5000), await sheet());
+  await wait(1500);
+  t.equal('nothing is asked of a wallet or of an address', [paid(), lnurlAsked, await js('window.__enabled')], [...before, 0]);
+  await shot('boost-other-account', true);
   w.close();
 }
 
