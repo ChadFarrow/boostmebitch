@@ -14,7 +14,8 @@
 //   1. A round through all tabs of the dock: in each frame the button has its loaded picture, not a lazy one, and the
 //      host of the picture is asked once. With a normal cache header, and with `no-cache`. In Chrome also on the screen.
 //   2. A picture that does not load shows the drawn avatar, on each tab. A new picture of the same account then shows.
-//   3. Sign out leaves no picture in the header.
+//   3. The same picture in the Account row of Settings: a circle of 28 x 28, not lazy, and a new one after one that failed.
+//   4. Sign out leaves no picture in the header.
 //
 // The page is signed in from its own caches with a throwaway key; the picture comes from this process.
 import sharp from 'sharp';
@@ -100,7 +101,7 @@ await before(SEEN_WHATS_NEW);
 await before(`window.__frames = []; (function look() { window.__frames.push(${LOOK}); requestAnimationFrame(look); })();`);
 
 /** A load of the app, signed in from its caches with `picture`. */
-async function signedIn(picture) {
+async function signedIn(picture, path = '/') {
   await go(`${APP}/privacy`);
   await js(`(() => {
     localStorage.setItem('bmb:npub', ${JSON.stringify(nip19.npubEncode(pk))});
@@ -110,8 +111,8 @@ async function signedIn(picture) {
   // As in an installed app: the service worker holds the page from its start. On the very first visit it takes over
   // later, and WebKit then asks for the picture once more, one time (measured 2026-12-31).
   await until(`!!navigator.serviceWorker?.controller`, 15000);
-  await go(`${APP}/`);
-  return until(`!!${BUTTON}`, 30000);
+  await go(`${APP}${path}`);
+  return until(`location.pathname === '${path}' && !!${BUTTON}`, 30000);
 }
 const TABS = ['/music', '/podcasts', '/live', '/listen', '/'];
 /** A round through the dock. What the button showed in each frame, and what the screen did. */
@@ -170,6 +171,16 @@ if (!WEBKIT) { // the fence gives WebKit's page no relay
   await wait(200); ws.close();
   // The load that finds the new profile paints the old one first, in the same button.
   t.ok('a new picture of the account shows, with the old one tried first', await signedIn(`${HOST}/gone/me.jpg`) && await until(`${LOOK} === 'picture' && ${BUTTON}.querySelector('img').src.endsWith('/normal/new.jpg')`), await js(LOOK));
+}
+
+section('The Account row of Settings');
+const ROW = `document.querySelector('[data-menu-row="group-account"] img')`;
+await signedIn(`${HOST}/normal/me.jpg`, '/settings');
+t.ok('its picture is there', await until(`!!${ROW}?.naturalWidth`));
+t.equal('...a circle, and not lazy', await js(`(() => { const i = ${ROW}, r = i.getBoundingClientRect(); return [r.width, r.height, i.loading]; })()`), [28, 28, 'eager']);
+if (!WEBKIT) {
+  await signedIn(`${HOST}/gone/me.jpg`, '/settings');
+  t.ok('a new picture shows there too, with the old one tried first', await until(`${ROW}?.naturalWidth && ${ROW}.src.endsWith('/normal/new.jpg')`), await js(`${ROW}?.src`));
 }
 
 section('Sign out');

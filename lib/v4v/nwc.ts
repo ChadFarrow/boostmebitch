@@ -67,6 +67,17 @@ export {
   shouldDemoteAddress,
 };
 
+/**
+ * The methods of a `get_info` answer. NIP-47 names the pushes in a list of their own (`notifications`), so a wallet
+ * that has them gets the word `notifications` here too, which is how `nwcPushes` knows it. An empty list stays empty:
+ * it means "not known" (see `nwcGetMethods`).
+ */
+function methodsOf(info: { methods?: string[]; notifications?: string[] }): string[] {
+  const methods = info.methods ?? [];
+  const pushes = info.notifications?.includes('payment_sent') && info.notifications.includes('payment_received');
+  return methods.length && pushes && !methods.includes('notifications') ? [...methods, 'notifications'] : methods;
+}
+
 /** Fetch and cache the wallet's supported methods. No-op if not connected. */
 export async function nwcFetchCapabilities(): Promise<string[]> {
   if (!hasNwc()) return [];
@@ -78,7 +89,7 @@ export async function nwcFetchCapabilities(): Promise<string[]> {
     // A read, so a retry is safe — see `withNwcClient`.
     const info = await withNwcClient((c) => c.getInfo(), { retry: true });
     if (!askedOf || !answerIsForConnectedWallet(askedOf, nwcConnectionId())) return nwcGetMethods() ?? [];
-    return setNwcMethods(info.methods ?? []);
+    return setNwcMethods(methodsOf(info));
   } catch {
     return nwcGetMethods() ?? [];
   }
@@ -277,7 +288,7 @@ export async function nwcValidate(uri: string): Promise<string | null> {
       const info = await withTimeout(c.getInfo());
       // Captured here, at connect, so the boost path already knows whether
       // this wallet can keysend and never pays for the check mid-payment.
-      setNwcMethods(info.methods ?? [], uri);
+      setNwcMethods(methodsOf(info), uri);
       return null;
     } catch (infoErr) {
       // get_info may not be granted on this connection. Try get_balance —
