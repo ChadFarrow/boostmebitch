@@ -148,7 +148,8 @@ const isEmptied = (e: Event) => !e.content && !e.tags.some((t) => t[0] === 'i');
 export const asSigned = ({ id, pubkey, created_at, kind, tags, content, sig }: Event): Event => ({ id, pubkey, created_at, kind, tags, content, sig });
 
 /** `event`, the newest version that a read found, to `OWN_RELAY` when it holds an older one or
- *  none. The same signed bytes, so the signer is not asked. Not awaited: nobody waits for it. */
+ *  none: it is a copy of the others, whatever the newest version is. The same signed bytes, so the
+ *  signer is not asked. Not awaited: nobody waits for it. */
 export function bringOwnUpToDate(own: OwnCopy, event: Event | null): void {
   const send = event && sendOverOwn(own, event);
   if (!send) return;

@@ -26,6 +26,7 @@ import {
 // predicate is pure and pinned by check:favsync, and routing it through the
 // module that owns the network calls would only widen what this file depends on.
 import {
+  EMPTY_PARSED,
   baselineIsTrustworthy,
   baselineSawList,
   claimsAfterOutage,
@@ -367,16 +368,21 @@ export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): v
  * baseline is kept beside, and it counts again at the next version that a relay of the list
  * gives (`read`): what was favorited in the outage is added to that one, and what was taken off is
  * removed. That version can also be a later one of this device: `claimsAfterOutage`.
+ *
+ * Each half on its own: a page load that does not ask the signer (Amber, a bunker that connects
+ * late) reads the public one only. The claims of the encrypted one then wait (`sealed`) for the
+ * read that opens it, in a second outage too, else a heart of the first one is lost there.
+ * `saves` false: a page load, which only reads.
  */
-export function agreedBefore(npub: string, alone: boolean, read: FavoritesRead): void {
+export function agreedBefore(npub: string, alone: boolean, read: FavoritesRead, saves = true): void {
   const kept = storage.favBefore.get(npub);
-  if (alone) {
-    if (!kept) storage.favBefore.set(npub, storage.favBaseline.get(npub));
-  } else if (kept) {
-    const hidden = read.privateUnreadable ? null : read.privateList;
-    storeFavoritesBaseline(npub, claimsAfterOutage(kept, storage.favBaseline.get(npub), read.list, hidden));
-    storage.favBefore.set(npub, null);
-  }
+  const now = storage.favBaseline.get(npub);
+  // The public half of a `sealed` one is agreed: what counts for it is what is claimed now.
+  const before = kept?.sealed ? { ...kept, feeds: now.feeds, items: now.items } : kept;
+  const hidden = read.privateUnreadable ? null : read.privateList ?? EMPTY_PARSED;
+  if (before && (!alone || kept?.sealed)) storeFavoritesBaseline(npub, claimsAfterOutage(before, now, read.list, hidden));
+  if (alone && saves) storage.favBefore.set(npub, { ...(before ?? now), sealed: false });
+  if (!alone && before) storage.favBefore.set(npub, hidden ? null : { ...before, sealed: true });
 }
 
 /**
