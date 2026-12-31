@@ -52,13 +52,13 @@ const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol',
  *  refuses the kind. */
 const MORE = ['wss://relay.ditto.pub', 'wss://chadf.nostr1.com', 'wss://purplepag.es', 'wss://relay.onlyboosts.social'];
 const GONE = 'ws://127.0.0.1:9';
-const net = new Map(); // address → { url, relay, mode: 'ok' | 'gone' | 'silent' | 'late', got }
+const net = new Map(); // address → { url, relay, mode: 'ok' | 'gone' | 'silent' | 'late' | 'soon', got }
 for (const at of [OWN, ...FOUR, ...MORE]) {
   const n = { mode: 'ok', no: MORE.includes(at) ? 'blocked: not this kind' : null, got: [], asked: 0 };
   n.relay = createRelay({
     port: 0, log: null,
     refuse: (e) => { heardAt = realNow(); n.got.push(e); return n.no ?? undefined; },
-    reqDelay: () => { heardAt = realNow(); n.asked += 1; return n.mode === 'late' ? 2_500 : 0; },
+    reqDelay: () => { heardAt = realNow(); n.asked += 1; return { late: 2_500, soon: 200 }[n.mode] ?? 0; },
   });
   n.url = at === OWN && REAL ? REAL : `ws://127.0.0.1:${await n.relay.ready}`;
   net.set(at, n);
@@ -395,7 +395,8 @@ const CASES = {
     await w.network({ own: 'late' });
     await w.look();
     await w.shows(3);
-    net.get(OWN).mode = 'ok'; // the socket is open now, and a phone's first answer is the slow one
+    // The socket is open now, and a phone's first answer is the slow one. Still later than the others.
+    net.get(OWN).mode = 'soon';
     await wait(2_600);
     await w.change();
     t.ok('only its first answer was late: the change goes to all', await w.changed([OWN, ...FOUR]));

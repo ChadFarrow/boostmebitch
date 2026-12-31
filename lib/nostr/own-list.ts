@@ -69,13 +69,14 @@ export interface ListRead extends ListLook {
 
 /**
  * One list, from `relays` and from `OWN_RELAY` beside them. `all`: wait for each relay, for a
- * caller that writes over what it read. Else the first good answer ends it soon.
+ * caller that writes over what it read. Else the first good answer ends it soon. `saves`: a save
+ * can follow this read.
  *
  * `OWN_RELAY` adds a second at most (`waitBeside`), and before a save it always gets that second:
  * after an outage it can hold the only copy of the last change. In an outage it is the only
  * source, and then it is waited for.
  */
-export async function readList(relays: string[], name: ListName, all: boolean, maxWait: number): Promise<ListRead> {
+export async function readList(relays: string[], name: ListName, all: boolean, maxWait: number, saves = all): Promise<ListRead> {
   const { kind, pubkey, d } = name;
   const filter = { kinds: [kind], authors: [pubkey], ...(d === undefined ? {} : { '#d': [d] }), limit: 1 };
   // `dTag: ''` is an event with NO `d` tag (`acceptsEvent`), which a kind without one must be.
@@ -89,7 +90,7 @@ export async function readList(relays: string[], name: ListName, all: boolean, m
     ? newestPerRelay(relays, filter, expect, maxWait).then((r) => ({ ...r, copies: Array.from(r.held, ([relay, event]) => ({ relay, event })) }))
     : fetchLatestEventDetailed(relays, filter, maxWait, expect));
   const { reached, copies, answeredRelays } = main;
-  if (url) await (reached ? waitBeside(later, until, all) : later);
+  if (url) await (reached ? waitBeside(later, until, saves) : later);
   const theirs = copies.reduce<Event | null>((best, c) => newestOf(best, c.event), null);
   const seen = url && storage.listSeen.get(pubkey, kind, d);
   const old = !!said && !!seen && seen.id !== said.id && supersedes(seen, said);

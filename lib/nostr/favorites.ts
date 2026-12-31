@@ -326,7 +326,7 @@ export async function fetchFavoritesList(
 ): Promise<FavoritesRead> {
   // It takes no event of another pubkey or kind, and none with a `d` tag (`acceptsEvent`): what
   // lands here is merged over and republished under the user's key.
-  const { event, trustworthy, answered, copies, own } = await readList(queryRelays, { kind: FAVORITES_KIND, pubkey }, false, QUERY_MAX_WAIT_MS);
+  const { event, trustworthy, answered, copies, own } = await readList(queryRelays, { kind: FAVORITES_KIND, pubkey }, false, QUERY_MAX_WAIT_MS, true);
   if (!event) return { ...EMPTY_READ, trustworthy, answered, own };
 
   const priv = await readPrivateHalf(pubkey, event.content, opts);
