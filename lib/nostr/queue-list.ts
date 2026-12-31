@@ -211,7 +211,7 @@ export async function sendQueueList(identity: NostrIdentity, publish: NonNullabl
   // A removal goes there whatever it holds, after a relay of the list took it.
   const closes = publish.tags.some((t) => t[0] === 'deleted');
   const send = () => signAndPublish(
-    { kind: publish.kind, created_at: dateOver(o.look, publish.created_at), tags: publish.tags, content },
+    { kind: publish.kind, created_at: closes ? publish.created_at : dateOver(o.look, publish.created_at), tags: publish.tags, content },
     queueRelays(identity),
     { owner: pubkey, signal: AbortSignal.timeout(o.person ? 120_000 : ms), beforePublish, own: closes ? afterList(ownSend()) : sendOverOwn(o.look.own, o.look.event) },
   );

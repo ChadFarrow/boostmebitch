@@ -27,6 +27,12 @@
 //             writers than this app, and the main site does not write here: an old copy here is normal.
 //   mute      the same with relays that connect and say nothing.
 //   undo      the same with a favorite that is taken back and one that is taken off.
+//   after     a favorite of the outage is taken off when it is over, in the page that is still open:
+//             it is gone from all, and stays so. After a page load, and after another heart (after2).
+//   blind     it has an old copy, and the others say nothing at the read and are back at the
+//             signature: a removal of the favorites is refused, and the newer list stands.
+//   sealed    the same for a switch to Private, which must leave no entry in plain text anywhere.
+//   dated     a removal over a version that it alone has is dated now, not right after that one.
 //   late      it has a newer version than the others, and says so too late: that send does not go
 //             over it.
 //   slow      the same, but only its first answer is late: a change has all of its version.
@@ -114,10 +120,12 @@ let who = null; // the account that is signed in
 /** What was signed for the list of this case. The settings of the site go out beside any other. */
 let signed = 0;
 let ours = '';
+/** Runs once, while the signer has the next request for the list of this case. */
+let atSign = null;
 const box = (sk) => nip44.v2.utils.getConversationKey(sk, getPublicKey(sk));
 globalThis.nostr = {
   getPublicKey: async () => getPublicKey(who),
-  signEvent: async (e) => { if (slot({ ...e, pubkey: getPublicKey(who) }) === ours) signed += 1; said.push(`signed ${JSON.stringify(e).slice(0, 150)}`); return finalizeEvent(e, who); },
+  signEvent: async (e) => { if (slot({ ...e, pubkey: getPublicKey(who) }) === ours) { signed += 1; const job = atSign; atSign = null; await job?.(); } said.push(`signed ${JSON.stringify(e).slice(0, 150)}`); return finalizeEvent(e, who); },
   nip44: { encrypt: async (_, text) => nip44.v2.encrypt(text, box(who)), decrypt: async (_, text) => nip44.v2.decrypt(text, box(who)) },
 };
 const guid = (n) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
@@ -144,7 +152,7 @@ const { useApp } = await import('../lib/store.ts');
 const { withPool } = await import('../lib/nostr/pool.ts');
 const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
 const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
-const { syncFavoritesNow, withdrawThisDevice } = await import('../lib/nostr/favorites-sync.ts');
+const { syncFavoritesNow, syncFavoritesNowDetailed, withdrawThisDevice } = await import('../lib/nostr/favorites-sync.ts');
 const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const site = await import('../lib/nostr/site-settings-run.ts');
 const { changed } = await import('../lib/nostr/site-settings.ts');
@@ -264,6 +272,7 @@ async function world(name) {
   }, who);
   const [v3, v5] = [version(3, 5_000), version(5, 1_000)];
   signed = 0;
+  atSign = null;
   ours = slot(v3);
   said.length = 0;
   let isIn = false;
@@ -398,7 +407,7 @@ const CASES = {
     await w.look();
     t.ok('a new device shows the old version, the only one that is there', await until(() => w.says() === 3, 25_000)); // two looks of 8 s, when no relay says a word
     await w.change();
-    if (others === 'gone') t.ok('...and a change is saved here', await w.changed([OWN], 8_000));
+    t.ok('...and a change is saved here', await w.changed([OWN], others === 'gone' ? 8_000 : 40_000));
     // Two more looks, the second one long after: by then a change that stood counts as done.
     await w.look();
     ahead += 120_000;
@@ -439,6 +448,51 @@ const CASES = {
     await until(() => FOUR.every((r) => shows(r).length === 4), 8_000);
     t.equal('the others are back with five: they have the other four', [OWN, ...FOUR].map((r) => shows(r).join()), Array(5).fill('2,3,4,5'));
   },
+  /** The heart of an outage, taken off after it, in the page that is still open. */
+  async after(w, next = 'a page load') {
+    const { list, id } = w;
+    const names = (r) => list.holds(w.at(r));
+    const off = async () => { const s = useApp.getState(); s.setFavorites(Object.fromEntries(Object.entries(s.favorites).filter(([g]) => g !== guid(99)))); await syncFavoritesNow(id); };
+    hold(OWN, w.v5);
+    for (const r of FOUR) hold(r, w.v3);
+    await w.network({ others: 'gone' });
+    await w.look(); await w.shows(5);
+    await w.change(); await w.changed([OWN], 8_000);
+    await w.network({});
+    if (next === 'a page load') await w.look();
+    else { const s = useApp.getState(); s.setFavorites({ ...s.favorites, [guid(98)]: { id: 7, podcastGuid: guid(98), title: 'Next', medium: 'podcast', addedAt: nowSec() } }); await syncFavoritesNow(id); }
+    t.ok(`the outage is over, ${next}: its favorite is on all`, await w.changed([OWN, ...FOUR], 8_000));
+    await off();
+    t.ok('...it is taken off, and is gone from all', await until(() => ![OWN, ...FOUR].some(names)));
+    await quiet(); await w.look(); await quiet();
+    t.equal('...and stays so', [[OWN, ...FOUR].some(names), !!useApp.getState().favorites[guid(99)]], [false, false]);
+  },
+  after2: (w) => CASES.after(w, 'another heart'),
+  /** This relay has an old copy, the others say nothing at the read, and are back at the signature. */
+  async blind(w, name = 'a removal') {
+    const out = (o) => (o.kind === 'published' ? 'done' : 'refused');
+    const privately = async () => { storage.favPrivacy.set(w.id.npub, 'private'); const o = await syncFavoritesNowDetailed(w.id, 'user-initiated', 'private'); if (out(o) === 'refused') storage.favPrivacy.set(w.id.npub, 'public'); return out(o); };
+    const press = { 'a removal': async () => out(await withdrawThisDevice(w.id)), 'a switch to Private': privately };
+    const go = press[name];
+    hold(OWN, w.v3);
+    for (const r of FOUR) hold(r, w.v5);
+    await w.network({ others: 'silent' });
+    await w.look(); await w.shows(3);
+    atSign = () => { for (const r of FOUR) net.get(r).mode = 'ok'; };
+    t.equal(`${name} from an old copy: it says that it is not done`, await go(), 'refused');
+    await quiet();
+    t.equal('...and the newer list stands, and the old copy too', [w.at(OWN).id, ...w.others().map((e) => e.id)], [w.v3.id, ...FOUR.map(() => w.v5.id)]);
+    await w.network({ others: 'gone' });
+    t.equal('...the same with the others down', [await go(), w.at(OWN).id], ['refused', w.v3.id]);
+    await w.network({ own: 'gone' });
+    await w.look(); await w.shows(5);
+    t.equal('...they are back, and this relay is down: it is done', await go(), 'done');
+    t.ok('...no entry stands in plain text on them', await until(() => w.others().every(w.empty)));
+    await w.network({});
+    await w.load();
+    t.ok('...nor here, after the next page load', await until(() => w.empty(w.at(OWN))));
+  },
+  sealed: (w) => CASES.blind(w, 'a switch to Private'),
   async late(w) {
     for (const r of FOUR) hold(r, w.v3);
     hold(OWN, w.v5);
@@ -480,6 +534,19 @@ const CASES = {
     hold(OWN, w.v5);
     await w.load(); await quiet();
     t.equal('...once: the device keeps nothing after that', w.at(OWN).id, w.v5.id);
+  },
+  /** The newest version is here alone: a newer one can stand on a relay that is down. */
+  async dated(w) {
+    if (!w.list.remove) return;
+    hold(OWN, w.v5);
+    for (const r of FOUR) hold(r, w.v3);
+    await w.network({ others: 'gone' });
+    await w.look(); await w.shows(5);
+    await w.network({});
+    const from = nowSec();
+    await w.remove();
+    t.ok('the removal is on all', await until(() => [OWN, ...FOUR].every((r) => w.empty(w.at(r)))));
+    t.ok('...and is dated now, so it wins there too', w.at(FOUR[0]).created_at >= from);
   },
   /** The same, but the person saves the list again before this relay is back. */
   async again(w) {
@@ -553,7 +620,7 @@ if (REAL) {
       if (ONLY.some((o) => CASES[o]) && !ONLY.includes(name)) continue;
       if (ONLY.some((o) => LISTS[o]) && !ONLY.includes(list)) continue;
       if (!LISTS[list].remove && /removed|notgone/.test(name)) continue;
-      if (name === 'undo' && list !== 'favorites') continue;
+      if (['undo', 'after', 'after2', 'blind', 'sealed'].includes(name) && list !== 'favorites') continue;
       console.log(`\n--- ${name}: ${list} ---`);
       const before = t.fails;
       await run(await world(list));

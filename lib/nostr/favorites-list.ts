@@ -1292,6 +1292,36 @@ export function baselineOfList(list: ParsedList | null | undefined): FavoritesBa
 }
 
 /**
+ * The claims after an outage (`agreedBefore`, favorites-sync.ts): the ones from BEFORE it, plus
+ * each LATER one that the version now read still names. A version that this device made names them
+ * all, so to take off a favorite of the outage is a removal and not another app's entry. A newer
+ * list from elsewhere does not name it, and it is added there. What was taken off in the outage
+ * is in `before` still, so it is taken off that list too.
+ *
+ * `hidden` null: the encrypted half did not open. Its later claims all stay: for an entry that is
+ * gone there the person is asked (`'private-missing'`), and nothing is lost in silence.
+ */
+export function claimsAfterOutage(
+  before: FavoritesBaseline, later: FavoritesBaseline, open: ParsedList, hidden: ParsedList | null,
+): FavoritesBaseline {
+  const join = (was: string[] = [], since: string[] = [], on: string[] | null) => {
+    const names = new Set(on);
+    const bare = new Set(on?.map(bareClaim));
+    // The pair. When one side tells no show, the item guid alone matches, as in `namedBy`.
+    const named = (c: string) => !on || names.has(c) || names.has(bareClaim(c)) || (bareClaim(c) === c && bare.has(c));
+    return [...new Set([...was, ...since.filter(named)])];
+  };
+  const pub = baselineOfList(open);
+  const priv = hidden && baselineOfList(hidden);
+  return {
+    feeds: join(before.feeds, later.feeds, pub.feeds),
+    items: join(before.items, later.items, pub.items),
+    privateFeeds: join(before.privateFeeds, later.privateFeeds, priv && priv.feeds),
+    privateItems: join(before.privateItems, later.privateItems, priv && priv.items),
+  };
+}
+
+/**
  * What a cycle that publishes WITHOUT PAINTING may claim: the entries this
  * device holds, and the ones it claimed before.
  *

@@ -212,16 +212,23 @@ export default function PrivacyPage() {
               <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
               when you post a boost note, your browser also sends it there, with a public record
               of the amount, also when you post as Anonymous. Your browser also reads boost notes
-              from there, when you open a page that shows them. If you are signed in, the relay
-              also keeps a copy of what you save to Nostr: your favorites, your settings
-              {IS_ALPHA && ' and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
-              Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
-              relay can see that your account has such a list, how big it is and when it changed.
-              That is the same on every Nostr relay. Public favorites are public here too. The
-              relay sees your IP address and does not store it. Your wallet backups do not go
-              there. When you remove a list from Nostr, the relay deletes it, and it is gone from
-              our backups after 14 days at most. If the relay cannot be reached at that moment,
-              the list goes from there the next time you open the app on the same device.
+              from there, when you open a page that shows them. The relay sees your IP address and
+              does not store it.
+              <span className="mt-2 block">
+                If you are signed in, the relay also keeps a copy of what you save to Nostr: your
+                favorites, your settings
+                {IS_ALPHA && ' and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
+                Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
+                relay can see that your account has such a list, how big it is and when it changed.
+                That is the same on every Nostr relay. Public favorites are public here too. Your
+                wallet backups do not go there.
+              </span>
+              <span className="mt-2 block">
+                When you remove a list from Nostr, the relay deletes it, and it is gone from our
+                backups after 14 days at most. If the relay cannot be reached at that moment, the
+                app removes the list from there the next time you open it on the same device,
+                signed in to the same account.
+              </span>
             </li>
           )}
           <li>
