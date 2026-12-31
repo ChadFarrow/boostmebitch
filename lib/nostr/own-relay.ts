@@ -28,21 +28,25 @@ export type OwnSend = (pool: SimplePool, signed: Event) => Promise<boolean>;
 
 /** The sends of this tab by event id, the last `MAX_SENT` of them. */
 const sent = new Map<string, Promise<boolean>>();
+/** What it will never take: "blocked" and "invalid" are its last word on an event. */
+const refused = new Set<string>();
 const MAX_SENT = 200;
 
 /**
  * Send one event there, once. A second send of an id waits for the first one: nostr-tools keeps
  * ONE waiting publish per event id and relay, so two at a time leave the first with no answer.
- * It goes out again only when the first did not get there.
+ * It goes out again only when the first did not get there, and never after a refusal for good.
  */
-function sendOnce(pool: SimplePool, url: string, e: Event): Promise<boolean> {
-  const run = (sent.get(e.id) ?? Promise.resolve(false)).then((took) => took || pool.publish([url], e)[0].then(
+export function sendOnce(pool: SimplePool, url: string, e: Event): Promise<boolean> {
+  const run = (sent.get(e.id) ?? Promise.resolve(false)).then((took) => took || (!refused.has(e.id) && pool.publish([url], e)[0].then(
     () => true,
     (why: unknown) => {
-      console.info(`[own-relay] did not take kind ${e.kind}:`, why instanceof Error ? why.message : why);
+      const said = why instanceof Error ? why.message : String(why);
+      if (/^\s*(blocked|invalid):/i.test(said)) refused.add(e.id);
+      console.info(`[own-relay] did not take kind ${e.kind}:`, said);
       return false;
     },
-  ));
+  )));
   sent.delete(e.id);
   sent.set(e.id, run);
   if (sent.size > MAX_SENT) sent.delete(sent.keys().next().value!);
@@ -68,6 +72,16 @@ export const OWN_READ_WAIT_MS = 1000;
 const SLOW_PAUSE_MS = 60_000;
 let slowUntil = 0;
 
+/** Wait for `ask`, which never rejects, beside relays that are there: until `until` at most.
+ *  `always`: also in the pause after a late answer, for a read before a save (own-list.ts). */
+export async function waitBeside(ask: Promise<unknown>, until: number, always = false): Promise<void> {
+  const left = !always && Date.now() < slowUntil ? 0 : Math.max(0, until - Date.now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = await Promise.race([ask.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), left); })]);
+  clearTimeout(timer);
+  if (late) slowUntil = Date.now() + SLOW_PAUSE_MS;
+}
+
 /**
  * The events of `main`, a read of `relays`, and those that `own` holds for the same filter.
  *
@@ -85,21 +99,12 @@ export async function withOwnRelay(
 ): Promise<Event[]> {
   if (!own) return (await main).events;
   const until = Date.now() + OWN_READ_WAIT_MS;
-  let held: Event[] | null = null;
+  let held: Event[] = [];
   const ask = collectEventsByAuthors(pool, [own], filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)
-    .then((r) => { held = r.events; }, () => { held = []; });
+    .then((r) => { held = r.events; }, () => {});
   const { events } = await main;
-  const answered = () => held !== null;
-  if (!answered()) {
-    if (!events.length && !anyConnected(pool, relays)) {
-      await ask;
-    } else {
-      const left = Date.now() < slowUntil ? 0 : until - Date.now();
-      if (left > 0) await Promise.race([ask, new Promise((r) => setTimeout(r, left))]);
-      if (!answered()) slowUntil = Date.now() + SLOW_PAUSE_MS;
-    }
-  }
-  return [...events, ...(held ?? [])];
+  await (!events.length && !anyConnected(pool, relays) ? ask : waitBeside(ask, until));
+  return [...events, ...held];
 }
 
 function anyConnected(pool: SimplePool, relays: readonly string[]): boolean {

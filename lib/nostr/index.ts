@@ -123,6 +123,7 @@ export {
 } from './publish';
 
 export {
+  overOwn,
   FAVORITES_KIND,
   LIST_ALT,
   showId,

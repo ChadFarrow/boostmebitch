@@ -25,7 +25,7 @@
 //      disagree about what this device is asserting.
 
 import { useApp } from '@/lib/store';
-import { IS_ALPHA } from '@/lib/beta';
+import { IS_ALPHA, OWN_RELAY } from '@/lib/beta';
 import { storage } from '@/lib/storage';
 import {
   piMaybeUp,
@@ -50,6 +50,7 @@ import {
   showId,
   type ListHalf,
   fetchFavoritesList,
+  overOwn,
   resendList,
   groupLocalFavorites,
   looksLikeFeedGuid,
@@ -1079,8 +1080,9 @@ async function runHydrate(
     // ALPHA ONLY (Chad, 2026-12-25). Here, because every refusal above has
     // returned, the account is still this one, and a cycle that publishes sends its
     // own newer list to all relays. Not awaited: a ♡ must not wait for a slow relay.
-    else if (IS_ALPHA) {
-      void resendList(read, relays.length)
+    // To the app's own relay on each site that uses it.
+    else if (IS_ALPHA || OWN_RELAY) {
+      void resendList(read, relays.length, IS_ALPHA)
         .catch((e) => console.warn('[favorites] could not repair an older copy:', (e as Error)?.message ?? e));
     }
   } else {
@@ -1258,7 +1260,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
       try {
         // `read.content` verbatim: this hook edits the PUBLIC half only, and
         // rewriting a private half it never decrypted would delete it.
-        await publishFavoritesTags(tagsFromList(kept), read.content, relays, read.updatedAt, identity.pubkey);
+        await publishFavoritesTags(tagsFromList(kept), read.content, relays, read.updatedAt, identity.pubkey, overOwn(read));
       } catch (e) {
         // Reporting "removed N" for an event no relay took would be a lie the
         // user acts on — they'd stop running it. The baseline below stays

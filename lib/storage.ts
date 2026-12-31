@@ -188,6 +188,7 @@ const KEYS = {
   heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
+  listSeenPrefix: 'bmb:list_seen', // + ':<pubkey>:<kind>[:<d>]' — { id, created_at }: the newest version of a list on Nostr that this device saw, for the lists that also live on the app's own relay (lib/nostr/own-list.ts). An older copy there is then no answer. No content, so it stays after a sign-out. Not evictable: without it an old copy can come back while the other relays are down.
   siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
   siteOwner: 'bmb:site_owner', // alpha only: the npub last signed in here, whose settings the device-wide keys hold. Another account never sends them as its own. Not evictable.
@@ -1186,6 +1187,8 @@ function setBoostShare(key: string, value: string): boolean {
 }
 
 const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
+
+const listSeenKey = (pubkey: string, kind: number, d?: string) => [KEYS.listSeenPrefix, pubkey, kind, ...(d === undefined ? [] : [d])].join(':');
 
 export const storage = {
   npub: {
@@ -2346,6 +2349,17 @@ export const storage = {
       } catch { return null; }
     },
     set: (npub: string, copy: SettingsCopy): boolean => safeSet(`${KEYS.settingsCopyPrefix}:${npub}`, JSON.stringify(copy)),
+  },
+  /** The newest version of a list on Nostr that this device saw: its id and its date, no more. */
+  listSeen: {
+    get: (pubkey: string, kind: number, d?: string): { id: string; created_at: number } | null => {
+      try {
+        const v = JSON.parse(safeGet(listSeenKey(pubkey, kind, d)) ?? 'null');
+        return typeof v?.id === 'string' && typeof v.created_at === 'number' ? v : null;
+      } catch { return null; }
+    },
+    set: (pubkey: string, kind: number, d: string | undefined, v: { id: string; created_at: number }): boolean =>
+      safeSet(listSeenKey(pubkey, kind, d), JSON.stringify(v)),
   },
   /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
   siteSettings: {

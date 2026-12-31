@@ -16,9 +16,10 @@
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { askSignerOnce } from './bunker';
+import { assertRemoved, bringUpToDate, readList, sendOverOwn, type ListLook } from './own-list';
+import { ownSend } from './own-relay';
 import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
-import { collectEventsDetailed } from './event-queries';
 import { supersedes } from './read-trust';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { decryptWithTimeout, requireNip44 } from './signer';
@@ -54,22 +55,20 @@ const template = (content: string, created_at: number) => ({ kind: KIND, created
 export const testBookmarkSigner = (identity: NostrIdentity) => testQuietSigner(identity, template);
 
 /** `relays`: those that answered and may be written to. */
-export interface BookmarkLook { event: Event | null; relays: string[] }
+export interface BookmarkLook extends ListLook { relays: string[] }
 
-/** The newest list on the relays, or null for a read that proves nothing: then nothing is
- *  written. One relay alone that says "none" is not the word of all of them. No signer. */
+/** The newest list on the relays, the app's own one included, or null for a read that proves
+ *  nothing: then nothing is written. One relay alone that says "none" is not the word of all of
+ *  them, and the "none" of the app's own relay counts for nothing. No signer. */
 export async function readBookmarkList(identity: NostrIdentity): Promise<BookmarkLook | null> {
-  const { events, answeredRelays, complete } = await collectEventsDetailed(
-    backupReadRelays(identity),
-    { kinds: [KIND], authors: [identity.pubkey], '#d': [BOOKMARKS_D_TAG], limit: 1 },
-    FEED_QUERY_MAX_WAIT_MS,
-    { pubkey: identity.pubkey, kinds: [KIND], dTag: BOOKMARKS_D_TAG },
-  );
-  const event = events.reduce<Event | null>((best, e) => (supersedes(e, best) ? e : best), null);
-  const own = resolvePublishRelays(identity);
-  if (!event && !(complete && answeredRelays.length >= Math.min(2, own.length))) return null;
-  return { event, relays: own.filter((r) => answeredRelays.includes(r)) };
+  const read = await readList(backupReadRelays(identity), { kind: KIND, pubkey: identity.pubkey, d: BOOKMARKS_D_TAG }, true, FEED_QUERY_MAX_WAIT_MS);
+  const publish = resolvePublishRelays(identity);
+  if (!read.event && !(read.complete && read.answered >= Math.min(2, publish.length))) return null;
+  return { ...read, relays: publish.filter((r) => read.answeredRelays.includes(r)) };
 }
+
+/** The newest list, as it was signed, to the relays that are behind. */
+export const repairBookmarkList = (npub: string, look: BookmarkLook) => bringUpToDate(look, look.relays, storage.bookmarkCopy.get(npub));
 
 /** The plaintext of `event`. Throws `SignerQuietError`. */
 export async function openBookmarkList({ npub, pubkey }: NostrIdentity, event: Event): Promise<string> {
@@ -108,7 +107,7 @@ export async function sendBookmarkList(identity: NostrIdentity, plaintext: strin
   const { event } = assertPublished(await askSignerOnce(() => signAndPublish(
     template(content, noteDate(Math.floor(Date.now() / 1000), Math.max(known, look.event?.created_at ?? 0))),
     look.relays,
-    { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish },
+    { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: sendOverOwn(look.own, look.event && look.event.created_at >= known ? look.event : { id: '', created_at: known }) },
   )).catch((e: unknown) => {
     throw signed ? e : new SignerQuietError(Date.now() - at > ms * 2 + 5_000);
   }), 'bookmarks');
@@ -123,11 +122,14 @@ export async function removeBookmarkList(identity: NostrIdentity): Promise<Publi
     if (bookmarkSyncOn(identity.npub) || storage.npub.get() !== identity.npub) throw new SignStoppedError();
   };
   const look = await readBookmarkList(identity);
-  if (look && !look.event?.content) return null;
+  if (look && !look.event?.content && (look.event || !look.own.silent)) {
+    bringUpToDate(look, look.relays, null);
+    return null;
+  }
   await beforePublish();
-  return assertPublished(await signAndPublish(
+  return assertRemoved(await signAndPublish(
     template('', noteDate(Math.floor(Date.now() / 1000), look?.event?.created_at)),
     look?.relays.length ? look.relays : resolvePublishRelays(identity),
-    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish },
+    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish, own: ownSend() },
   ), 'bookmarks removal');
 }

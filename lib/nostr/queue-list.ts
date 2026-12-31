@@ -19,13 +19,15 @@
 import { FEED_QUERY_MAX_WAIT_MS, withPool } from './pool';
 import { askSignerOnce } from './bunker';
 import { BOOST_NOTE_RELAY } from './boost-relay';
+import { bringOwnUpToDate, readList, sendOverOwn, type OwnCopy } from './own-list';
+import { ownRelay, ownSend } from './own-relay';
 import { encryptForOwner, publishSignedEvent, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
 import { collectEventsDetailed, newestPerRelay } from './event-queries';
 import { resolvePublishRelays, sanitizeRelays } from './relays';
 import { decryptWithTimeout, requireNip44 } from './signer';
 import { storage } from '../storage';
-import { IS_ALPHA } from '../beta';
+import { IS_ALPHA, OWN_RELAY } from '../beta';
 import { LIST_D, LIST_KIND, NOTE_KIND, gather, isOwnQueue, mayPublish, newest, notNow, relayWord, type Plan, type RelayWord } from '../queue-sync';
 import type { NostrIdentity } from './auth';
 import type { Event } from 'nostr-tools';
@@ -78,7 +80,7 @@ export const takingRelays = (identity: NostrIdentity) => queueRelays(identity).f
 
 /** Returns the relays that said "not now" to this one, for the first time. */
 function noteWords({ acceptedRelays, failedRelays, failedReasons }: PublishedNote): string[] {
-  const said = [...acceptedRelays.map((r) => [r, null] as const), ...failedRelays.map((r, i) => [r, failedReasons[i] ?? ''] as const)];
+  const said = [...acceptedRelays.filter((r) => r !== OWN_RELAY).map((r) => [r, null] as const), ...failedRelays.map((r, i) => [r, failedReasons[i] ?? ''] as const)];
   const words = { ...storage.queueRelays.get() };
   for (const [r, why] of said) { const w = relayWord(wordOf(r), why); if (w) words[r] = w; }
   storage.queueRelays.set(words);
@@ -95,7 +97,7 @@ export function forgetNoes(identity: NostrIdentity): void {
 
 /** What the relays hold. `event` null means "none", and is only said when it may be believed.
  *  `beside`: the relays that refused until now. A yes of theirs counts as one of `answered`. */
-export interface QueueLook { event: Event | null; behind: string[]; answered: string[]; beside: string[] }
+export interface QueueLook { event: Event | null; behind: string[]; answered: string[]; beside: string[]; own: OwnCopy }
 
 /** The most that a list on a relay that refuses may add to a read. */
 const BESIDE_WAIT_MS = 1_000;
@@ -105,19 +107,24 @@ export async function readQueueList(identity: NostrIdentity): Promise<QueueLook 
   const { pubkey } = identity;
   const set = takingRelays(identity);
   const beside = queueRelays(identity).filter((r) => !set.includes(r));
-  const read = (from: string[], ms: number) => (!from.length ? null
-    : newestPerRelay(from, filterFor(pubkey), { pubkey, kinds: [LIST_KIND], dTag: LIST_D }, ms));
-  const [main, more] = await Promise.all([read(set, FEED_QUERY_MAX_WAIT_MS), read(beside, BESIDE_WAIT_MS)?.catch(() => null) ?? null]);
-  const answered = main?.answeredRelays ?? [];
-  const said = (r: string, got: typeof main, no: boolean) =>
-    ({ relay: r, events: [got?.held.get(r)].filter((e) => !!e), done: !!got?.answeredRelays.includes(r), refuses: no });
+  const [main, more] = await Promise.all([
+    readList(set, { kind: LIST_KIND, pubkey, d: LIST_D }, true, FEED_QUERY_MAX_WAIT_MS),
+    beside.length ? newestPerRelay(beside, filterFor(pubkey), { pubkey, kinds: [LIST_KIND], dTag: LIST_D }, BESIDE_WAIT_MS).catch(() => null) : null,
+  ]);
+  const { own, answeredRelays: answered } = main;
+  const held = new Map([...main.copies.map((c) => [c.relay, c.event] as const), ...more?.held ?? []]);
+  const said = (r: string, done: boolean, no: boolean) => ({ relay: r, events: [held.get(r)].filter((e) => !!e), done, refuses: no });
   const { event, resendTo: behind } = gather({
-    answers: [...set.map((r) => said(r, main, false)), ...beside.map((r) => said(r, more, true))], pubkey, d: LIST_D,
+    answers: [
+      ...set.map((r) => said(r, answered.includes(r), false)), ...beside.map((r) => said(r, !!more?.answeredRelays.includes(r), true)),
+      // The app's own relay: its list is a list, its "none" is no answer (own-list.ts).
+      { relay: OWN_RELAY ?? '', events: own.held ? [own.held] : [], done: false, refuses: true },
+    ], pubkey, d: LIST_D,
   });
   // One relay alone that says "none" is not the word of all of them: a list this device has
   // never seen would be written over by its own. (`complete`: each one that was reached did answer.)
-  if (!event && !(main?.complete && answered.length >= Math.min(2, set.length))) return null;
-  return { event, behind, answered, beside };
+  if (!event && !(main.complete && answered.length >= Math.min(2, set.length))) return null;
+  return { event, behind, answered, beside, own };
 }
 
 /** The add notes of 30 days: one press of "+ Queue" in another app each. No read of them needs
@@ -144,7 +151,7 @@ export function watchQueueList(identity: NostrIdentity, onEvent: (e: Event) => v
     if (closed) return;
     const relays = queueRelays(identity);
     subs = [
-      pool.subscribeMany(relays, filterFor(identity.pubkey), { onevent: (e: Event) => { if (!closed && isOwnQueue(e, identity.pubkey)) onEvent(e); } }),
+      pool.subscribeMany([...relays, ...(ownRelay() ? [ownRelay()!] : [])], filterFor(identity.pubkey), { onevent: (e: Event) => { if (!closed && isOwnQueue(e, identity.pubkey)) onEvent(e); } }),
       pool.subscribeMany(relays, notesOf(identity.pubkey), { onevent: (e: Event) => { if (!closed && isMyNote(e, identity.pubkey)) onNote(e); } }),
     ];
   }).catch(() => { /* the next return to the app opens it again */ });
@@ -201,19 +208,24 @@ export async function sendQueueList(identity: NostrIdentity, publish: NonNullabl
   };
   const ms = quietMs();
   const at = Date.now();
+  // A removal goes there whatever it holds, and is done only when another relay took it too.
+  const closes = publish.tags.some((t) => t[0] === 'deleted');
   const send = () => signAndPublish(
     { kind: publish.kind, created_at: publish.created_at, tags: publish.tags, content },
     queueRelays(identity),
-    { owner: pubkey, signal: AbortSignal.timeout(o.person ? 120_000 : ms), beforePublish },
+    { owner: pubkey, signal: AbortSignal.timeout(o.person ? 120_000 : ms), beforePublish, own: closes ? ownSend() : sendOverOwn(o.look.own, o.look.event) },
   );
   const note = await (o.person ? send() : askSignerOnce(send)).catch((e: unknown) => {
     throw signed || o.person ? e : new SignerQuietError(Date.now() - at > ms * 2 + 5_000);
   });
   noteWords(note);
   if (!o.person && queueSyncOn(npub)) answeredOn(storage.queueSync, npub);
-  const ok = note.acceptedRelays.some((r) => o.look.answered.includes(r) || o.look.beside.includes(r));
+  const ok = note.acceptedRelays.some((r) => o.look.answered.includes(r) || o.look.beside.includes(r) || (r === OWN_RELAY && !closes));
   return { event: note.event, okAt: ok ? Math.floor(Date.now() / 1000) : null };
 }
+
+/** The same for the app's own relay. It is asked beside the others, so it is in no list of theirs. */
+export const repairOwnQueue = (look: QueueLook, event: Event | null) => bringOwnUpToDate(look.own, event);
 
 /** The same signed bytes again, for relays that hold an older list or none. No signer.
  *  `again`: those that said "not now" to it, and may be asked once more. */

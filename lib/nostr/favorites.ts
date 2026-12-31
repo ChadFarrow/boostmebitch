@@ -5,8 +5,10 @@ import {
   encryptForOwner, publishSignedEvent, signAndPublish,
   type PublishedNote,
 } from './publish';
-import { fetchLatestEventDetailed, type DetailedRead } from './event-queries';
-import { resend } from './read-trust';
+import { resend, supersedes } from './read-trust';
+import { asSigned, assertRemoved, bringOwnUpToDate, NO_OWN, readList, sawVersion, sendOverOwn, type ListLook, type OwnCopy } from './own-list';
+import type { OwnSend } from './own-relay';
+import { OWN_RELAY } from '../beta';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import {
   EMPTY_LOCAL,
@@ -116,7 +118,9 @@ export interface FavoritesRead {
    */
   answered: number;
   /** Each relay's own newest copy, for `resendList`. */
-  copies: DetailedRead['copies'];
+  copies: ListLook['copies'];
+  /** What the app's own relay holds. Its version counts, and its "none" is not in `answered`. */
+  own: OwnCopy;
 
   // -- the private half -----------------------------------------------------
 
@@ -214,6 +218,7 @@ const EMPTY_READ: FavoritesRead = {
   trustworthy: true,
   answered: 0,
   copies: [],
+  own: NO_OWN,
   content: '',
   privateList: null,
   privateTags: [],
@@ -319,21 +324,10 @@ export async function fetchFavoritesList(
   queryRelays: string[],
   opts: FavoritesReadOptions = {},
 ): Promise<FavoritesRead> {
-  const { event, trustworthy, answered, copies } = await fetchLatestEventDetailed(
-    queryRelays,
-    { kinds: [FAVORITES_KIND], authors: [pubkey], limit: 1 },
-    QUERY_MAX_WAIT_MS,
-    // Belt and braces on the one read where a wrong event is worst: whatever
-    // lands here is merged over and republished under the user's key, so an
-    // event for another pubkey or kind would be laundered into their favorites.
-    //
-    // `dTag: ''` matches an event with NO `d` tag (see `acceptsEvent`), which is
-    // what kind 10333 is — a plain replaceable event, one per pubkey. Without
-    // it an addressable event that happened to share the kind would be
-    // accepted, and its `d` tag would then be dropped on republish.
-    { pubkey, kinds: [FAVORITES_KIND], dTag: '' },
-  );
-  if (!event) return { ...EMPTY_READ, trustworthy, answered };
+  // It takes no event of another pubkey or kind, and none with a `d` tag (`acceptsEvent`): what
+  // lands here is merged over and republished under the user's key.
+  const { event, trustworthy, answered, copies, own } = await readList(queryRelays, { kind: FAVORITES_KIND, pubkey }, false, QUERY_MAX_WAIT_MS);
+  if (!event) return { ...EMPTY_READ, trustworthy, answered, own };
 
   const priv = await readPrivateHalf(pubkey, event.content, opts);
 
@@ -348,6 +342,7 @@ export async function fetchFavoritesList(
     trustworthy: true, // an event in hand is its own proof the query worked
     answered,
     copies,
+    own,
   };
 }
 
@@ -364,25 +359,35 @@ export async function fetchFavoritesList(
  * `runHydrate`. A repair that holds back says why in the console: the person has
  * lost nothing, so it is no notice on screen.
  *
+ * The app's own relay is one of them, by the same rule. Holding none, it gets the list: nothing
+ * there can be lost. `toList`: also to the relays of the list, not only to that one.
+ *
  * Only the seven signed fields go out: a relay can add one of its own to the JSON.
  */
-export async function resendList(read: FavoritesRead, asked: number): Promise<void> {
-  if (new Set(read.copies.map((c) => c.event.id)).size < 2) return; // no older copy
+export async function resendList(read: FavoritesRead, asked: number, toList: boolean): Promise<void> {
+  const there = await read.own.later;
+  if (there === null) bringOwnUpToDate(read.own, read.event);
+  // A newer one that came late: the next read merges it.
+  if (there && supersedes(there, read.event)) return;
+  const copies = there && OWN_RELAY ? [...read.copies, { relay: OWN_RELAY, event: there }] : read.copies;
+  if (new Set(copies.map((c) => c.event.id)).size < 2) return; // no older copy
   const cleared = read.answered >= asked && mayReplaceCopies(
     { tags: read.tags, privateTags: read.privateUnreadable ? null : read.privateTags },
-    read.copies.map(({ event: { tags, content } }) => ({
+    copies.map(({ event: { tags, content } }) => ({
       tags,
       privateTags: content === '' ? [] : content === read.content ? read.privateTags : null,
     })),
   );
-  const { event, relays } = resend(read.copies.map((c) => ({ ...c, cleared })));
+  const { event, relays: behind } = resend(copies.map((c) => ({ ...c, cleared })));
+  if (event && behind.some((r) => r === OWN_RELAY)) bringOwnUpToDate(read.own, event);
+  const relays = toList ? behind.filter((r) => r !== OWN_RELAY) : [];
+  if (event && behind.length > 0 && relays.length === 0) return;
   if (!event || relays.length === 0) {
     console.info(`[favorites] a relay holds an older copy of the list, and it stays: ${read.answered < asked
       ? 'not every relay answered' : 'the newest list holds much less, or an encrypted half is not open'}`);
     return;
   }
-  const { id, pubkey, created_at, kind, tags, content, sig } = event;
-  const { acceptedRelays } = await publishSignedEvent({ id, pubkey, created_at, kind, tags, content, sig }, relays);
+  const { acceptedRelays } = await publishSignedEvent(asSigned(event), relays);
   console.info(`[favorites] sent the newest list to ${relays.length} relay(s) with an older copy; ${acceptedRelays.length} took it`);
 }
 
@@ -428,6 +433,9 @@ export async function publishFavoritesTags(
    * pubkey and publishes nothing on a mismatch (`WrongSignerError`, #785).
    */
   owner: string,
+  /** The app's own relay, for the read that this list was made from: `overOwn(read)`. REQUIRED,
+   *  so that no writer forgets it. */
+  own: OwnSend | null,
   /** Asked after the signature, before any relay: a throw publishes nothing. */
   beforePublish?: () => Promise<void>,
 ): Promise<PublishedNote> {
@@ -440,8 +448,13 @@ export async function publishFavoritesTags(
     tags,
     content,
   };
-  return assertPublished(await signAndPublish(template, relays, { owner, beforePublish }), 'favorites');
+  const note = assertPublished(await signAndPublish(template, relays, { owner, beforePublish, own }), 'favorites');
+  sawVersion({ kind: FAVORITES_KIND, pubkey: owner }, note.event);
+  return note;
 }
+
+/** The send to the app's own relay of a list that was made from `read`. */
+export const overOwn = (read: FavoritesRead): OwnSend | null => sendOverOwn(read.own, read.event);
 
 /** The user answered again while the signer held the signature. */
 class OverruledError extends Error {}
@@ -1058,8 +1071,10 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // "no": `onSynced` does not run, so the baseline still lacks the change and
     // this account's next cycle publishes it under its own key, as #785 keeps
     // a mute change.
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey,
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey, overOwn(read),
       async () => { if (overruled()) throw new OverruledError(); });
+    // Off the app's own relay alone is not "off the relays".
+    if (opts.withdraw) assertRemoved(published, 'favorites removal');
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.

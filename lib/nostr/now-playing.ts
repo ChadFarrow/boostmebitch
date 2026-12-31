@@ -19,9 +19,10 @@
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { askSignerOnce } from './bunker';
+import { assertRemoved, bringUpToDate, readList, type ListRead } from './own-list';
+import { ownSend } from './own-relay';
 import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, signerReady, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
-import { collectEventsDetailed, fetchLatestEventDetailed } from './event-queries';
 import { supersedes } from './read-trust';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { decryptWithTimeout, requireNip44 } from './signer';
@@ -61,28 +62,24 @@ export const testSigner = (identity: NostrIdentity) => testQuietSigner(identity,
 /** The switch, after `testSigner` or the person's "off". */
 export const setNowSync = (npub: string, on: boolean) => storage.nowSync.set(npub, on ? signerKind() : null);
 
-/** The newest note the relays hold. `all`: wait for every relay (before a late send), else
- *  the first good answer is enough. `relays`: the ones a send may go to. `ok`: a relay did
- *  answer, so "none" means none. No request to the signer. */
-export async function readNowPlaying(identity: NostrIdentity, all: boolean): Promise<{ event: Event | null; relays: string[]; ok: boolean }> {
-  const query: Parameters<typeof collectEventsDetailed> = [
-    backupReadRelays(identity),
-    { kinds: [KIND], authors: [identity.pubkey], '#d': [NOW_PLAYING_D_TAG], limit: 1 },
-    FEED_QUERY_MAX_WAIT_MS,
-    { pubkey: identity.pubkey, kinds: [KIND], dTag: NOW_PLAYING_D_TAG },
-  ];
+/** `relays`: the ones a send may go to. `ok`: a relay did answer, so "none" means none. */
+export interface NowLook extends ListRead { relays: string[]; ok: boolean }
+
+/** The newest note the relays hold, the app's own one included. `all`: wait for every relay
+ *  (before a late send), else the first good answer is enough. No request to the signer. */
+export async function readNowPlaying(identity: NostrIdentity, all: boolean): Promise<NowLook> {
+  const read = await readList(backupReadRelays(identity), { kind: KIND, pubkey: identity.pubkey, d: NOW_PLAYING_D_TAG }, all, FEED_QUERY_MAX_WAIT_MS);
   const publish = resolvePublishRelays(identity);
-  if (!all) {
-    const { event, trustworthy } = await fetchLatestEventDetailed(...query);
-    return { event, relays: publish, ok: trustworthy };
-  }
-  const { events, answeredRelays } = await collectEventsDetailed(...query);
   return {
-    event: events.reduce<Event | null>((best, e) => (supersedes(e, best) ? e : best), null),
-    relays: publish.filter((r) => answeredRelays.includes(r)),
-    ok: answeredRelays.length > 0,
+    ...read,
+    relays: all ? publish.filter((r) => read.answeredRelays.includes(r)) : publish,
+    ok: all ? read.answered > 0 || !!read.event : read.trustworthy,
   };
 }
+
+/** The newest note, as it was signed, to the relays that are behind. */
+export const repairNowPlaying = (npub: string, look: NowLook) =>
+  bringUpToDate(look, look.relays.filter((r) => look.answeredRelays.includes(r)), storage.nowCopy.get(npub));
 
 /** What `event` says, asked of the signer once per event (`storage.nowCopy`). Null when the
  *  signer is not there yet; throws `SignerQuietError`. An emptied note names nothing. */
@@ -114,7 +111,9 @@ export async function sendNowPlaying(identity: NostrIdentity, heard: Heard, afte
   const { event } = assertPublished(await askSignerOnce(() => signAndPublish(
     template(content, noteDate(heard.at, after)),
     relays,
-    { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish },
+    // No look at what the app's own relay holds: the date is the time of the listening, so a
+    // relay with a later one refuses this, and that is right.
+    { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: ownSend() },
   )).catch((e: unknown) => {
     throw signed ? e : new SignerQuietError(Date.now() - from > ms * 2 + 5_000);
   }), 'now playing');
@@ -128,13 +127,17 @@ export async function removeNowPlaying(identity: NostrIdentity): Promise<Publish
   const beforePublish = async () => {
     if (nowSyncOn(identity.npub) || storage.npub.get() !== identity.npub) throw new SignStoppedError();
   };
-  const { event, ok, relays } = await readNowPlaying(identity, true);
-  if (ok && !event?.content) return null;
+  const look = await readNowPlaying(identity, true);
+  const { event, own, relays } = look;
+  if (look.ok && !event?.content && (event || !own.silent)) {
+    bringUpToDate(look, relays, null);
+    return null;
+  }
   storage.nowCopy.clear(identity.npub);
   await beforePublish();
-  return assertPublished(await signAndPublish(
+  return assertRemoved(await signAndPublish(
     template('', noteDate(Math.floor(Date.now() / 1000), event?.created_at)),
     relays.length ? relays : resolvePublishRelays(identity),
-    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish },
+    { owner: identity.pubkey, signal: AbortSignal.timeout(120_000), beforePublish, own: ownSend() },
   ), 'now playing removal');
 }

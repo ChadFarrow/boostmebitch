@@ -13,10 +13,11 @@ import { escapeJsonForAmber } from './amber-safe-text';
 import { askSignerOnce } from './bunker';
 import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, unlessStopped } from './publish';
 import { answeredOn, askQuietly, quietMs, signerIsThere, signerKind, signerReady, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
-import { readSettingsToReplace, SETTINGS_KIND, SITE_SETTINGS_D_TAG } from './settings-backup';
+import { readSettingsToReplace, SETTINGS_KIND, SITE_SETTINGS_D_TAG, type SettingsLook } from './settings-backup';
 import { decryptWithTimeout, requireNip44 } from './signer';
 import { nowSyncOn } from './now-playing';
 import { readNote, noteText, type Doc } from './site-settings';
+import { bringUpToDate, sendOverOwn } from './own-list';
 import { SETTINGS_SITE } from '../beta';
 import { BRAND } from '../brand';
 import { storage } from '../storage';
@@ -90,9 +91,15 @@ export async function openSiteNote({ npub, pubkey }: NostrIdentity, event: Event
   return readNote(raw);
 }
 
-/** Send `doc`. `after`: the date of the event it replaces. Nothing goes out when the switch or
+type Version = { id: string; created_at: number };
+/** The newest note, as it was signed, to the relays that are behind. `known`: the newest one that
+ *  this device knows. */
+export const repairSiteNote = (look: SettingsLook, known: Version | null) => bringUpToDate(look, look.writers, known);
+
+/** Send `doc` to `relays`, and to the app's own relay. `over`: the newest version of the note,
+ *  which `doc` was joined with; it goes out with a later date. Nothing goes out when the switch or
  *  the account changed meanwhile. Resolves once a relay has it. */
-export async function sendSiteNote(identity: NostrIdentity, doc: Doc, after: number, relays: string[], press: boolean): Promise<{ id: string; created_at: number }> {
+export async function sendSiteNote(identity: NostrIdentity, doc: Doc, over: Version | null, { own }: SettingsLook, relays: string[], press: boolean): Promise<Version> {
   const { npub, pubkey } = identity;
   const mayStill = async () => { if (!siteOn(npub)) throw new SignStoppedError(); };
   if (!(await signerReady())) throw new SignerGoneError();
@@ -102,11 +109,11 @@ export async function sendSiteNote(identity: NostrIdentity, doc: Doc, after: num
   const seal = async () => { const sealed = await encryptForOwner(pubkey, requireNip44(), plain); return sealed; };
   const content = press ? await pressed(seal()) : await askQuietly(seal);
   await mayStill();
-  const event = template(content, Math.max(Math.floor(Date.now() / 1000), after + 1));
+  const event = template(content, Math.max(Math.floor(Date.now() / 1000), (over?.created_at ?? 0) + 1));
   const from = Date.now();
   let signed = false;
   const beforePublish = async () => { signed = true; await mayStill(); };
-  const go = (ms: number) => signAndPublish(event, relays, { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish });
+  const go = (ms: number) => signAndPublish(event, relays, { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish, own: sendOverOwn(own, over) });
   const note = await (press ? go(PRESS_MS) : askSignerOnce(() => go(quietMs()))).catch((e: unknown) => {
     throw signed ? e : new SignerQuietError(!press && Date.now() - from > quietMs() * 2 + 5_000);
   });

@@ -20,7 +20,7 @@ import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resol
 import { isPlayableRow, mapLimit, queueRowKey, queueShowFor, randomId, syncPairOf, trimForQueue } from './util';
 import { addedTo, entriesOf, firstLog, joinRows, newer, notesToOpen, noteText, opensQuietly, pairKey, plan, removalsInDoubt, settle, wholeLog, type Change, type Pair, type PlanStatus } from './queue-sync';
 import {
-  forgetNoes, keepsNothing, openQueueList, openQueueNote, queueStrike, queueSyncState, QueueMovedError, readQueueList, readQueueNotes, resendQueueList, sendQueueList, takingRelays, watchQueueList,
+  forgetNoes, keepsNothing, openQueueList, openQueueNote, queueStrike, queueSyncState, QueueMovedError, readQueueList, readQueueNotes, repairOwnQueue, resendQueueList, sendQueueList, takingRelays, watchQueueList,
   type QueueLook,
 } from './nostr/queue-list';
 import { SignerQuietError, signerIsThere, signerReady } from './nostr/quiet-signer';
@@ -323,6 +323,7 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
   // From here to the send nothing waits: the log and the queue are those of this moment.
   const { p, state, mark, text, goes } = now;
   if (p.resend) heal(p.resend, p.status === 'stale' ? null : look);
+  if (!p.publish) repairOwnQueue(look, p.status === 'stale' ? mark!.event : event);
   if (p.status === 'stale') {
     storage.queueLog.set(npub, { ...state, staleSince: state.staleSince ?? nowSec() });
     say({ why: 'offline' });
@@ -600,6 +601,7 @@ export function removeQueueFromNostr(identity: NostrIdentity): Promise<Event | n
         // Closed before, but a relay can have missed that and hold the old list. The same signed
         // bytes go to it. An open list that stays there is no "there is none".
         const open = read.event?.id !== event.id;
+        repairOwnQueue(look, event);
         const { took } = await resendQueueList(event, open ? [...new Set([...read.answered, ...read.behind])] : read.behind);
         if (open && read.event && !took.length) throw new Error('no relay took it');
         return open && read.event ? event : null;

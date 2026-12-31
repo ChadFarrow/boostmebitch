@@ -1,0 +1,506 @@
+// End-to-end for a person's LISTS on the app's own relay (`OWN_RELAY`, lib/beta.ts;
+// lib/nostr/own-list.ts): favorites, settings, the settings of the site, bookmarks, queue, place.
+//
+// Usage:
+//   npm run e2e:ownlists                          # ONLY=queue,behind for some lists or cases
+//   OWN_RELAY_URL=ws://127.0.0.1:4071 npm run e2e:ownlists   # does the real relay take each list?
+//
+// Needs no dev server and no browser: it drives the SHIPPING cycle of each list in this process,
+// as a build of the ALPHA site, with a throwaway key per case. NOTHING LEAVES THIS MACHINE: each
+// public address is MAPPED to a relay on 127.0.0.1, and the fence (no-public-relays.mjs) ends the
+// run on an address with no map entry.
+//
+// WHY. On 2026-11-18 a sign-in put 2 favorites in the place of 81, because one relay said "none".
+// This relay is one more that can say "none", or hold an old copy. So for each list:
+//   behind    it holds an older version, or none: it gets the newest one, as it was signed.
+//   ahead     only it has the newest version: the device shows that one, and the others get it.
+//   silent    it does not answer: a change ends as fast, and nothing says that it failed.
+//   refuses   the same when it says no.
+//   outage    every other relay is gone: a new device gets the list from here, and a change is
+//             saved here. When the others are back, they get it.
+//   nolist    an outage, and it has no list: nothing new starts here, and the change waits.
+//   old       an outage, and it holds an older version than this device saw: that one does not
+//             win, and no change goes over it.
+//   late      it has a newer version than the others, and says so too late: that send does not go
+//             over it.
+//   slow      the same, but only its first answer is late: a change has all of its version.
+//   removed   REMOVE FROM NOSTR while it is gone: it gets the empty version at a later look.
+//   notgone   the same in an outage: that is "not removed", because the others still have it.
+// And: no wallet backup goes there, and on the main site nothing at all.
+
+// FIRST, before anything that imports nostr-tools. Moving it down disarms it.
+import { relayGuard } from './no-public-relays.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { register } from 'node:module';
+register('./e2e-resolve-hook.mjs', import.meta.url);
+
+import { createRelay } from './local-relay.mjs';
+import { checker, exit, wait } from './cdp.mjs';
+
+const SITE = process.argv.find((a) => a.startsWith('--site='))?.slice(7) ?? 'alpha';
+delete process.env.NEXT_PUBLIC_BETA;
+delete process.env.NEXT_PUBLIC_ALPHA;
+if (SITE !== 'www') process.env[`NEXT_PUBLIC_${SITE.toUpperCase()}`] = '1';
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const REAL = process.env.OWN_RELAY_URL;
+
+// ---- the relays, all on this machine ------------------------------------------
+const OWN = 'wss://relay.boostmebitch.com';
+const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
+/** More addresses that some list asks. They hold nothing and take nothing, like a relay that
+ *  refuses the kind. */
+const MORE = ['wss://relay.ditto.pub', 'wss://chadf.nostr1.com', 'wss://purplepag.es', 'wss://relay.onlyboosts.social'];
+const GONE = 'ws://127.0.0.1:9';
+const net = new Map(); // address → { url, relay, mode: 'ok' | 'gone' | 'silent' | 'late', got }
+for (const at of [OWN, ...FOUR, ...MORE]) {
+  const n = { mode: 'ok', no: MORE.includes(at) ? 'blocked: not this kind' : null, got: [], asked: 0 };
+  n.relay = createRelay({
+    port: 0, log: null,
+    refuse: (e) => { heardAt = realNow(); n.got.push(e); return n.no ?? undefined; },
+    reqDelay: () => { heardAt = realNow(); n.asked += 1; return n.mode === 'late' ? 2_500 : 0; },
+  });
+  n.url = at === OWN && REAL ? REAL : `ws://127.0.0.1:${await n.relay.ready}`;
+  net.set(at, n);
+}
+const wire = []; // what the real relay answered
+const Fenced = globalThis.WebSocket;
+globalThis.WebSocket = class Mapped extends Fenced {
+  constructor(url, protocols) {
+    const n = net.get(String(url).replace(/\/+$/, '').toLowerCase());
+    super(n ? (n.mode === 'gone' ? GONE : n.url) : url, protocols); // no entry: the fence ends the run
+    this.net = n;
+    if (n) n.opened = (n.opened ?? 0) + 1;
+  }
+  set onmessage(fn) {
+    super.onmessage = fn && ((ev) => {
+      if (this.net === net.get(OWN) && String(ev.data).startsWith('["OK"')) wire.push(JSON.parse(ev.data).slice(1));
+      fn.call(this, ev);
+    });
+  }
+  send(data) { if (this.net?.mode !== 'silent') super.send(data); }
+};
+const slot = (e) => `${e.kind}:${e.pubkey}:${e.tags.find((x) => x[0] === 'd')?.[1] ?? ''}`;
+const inSlot = (at, e) => [...net.get(at).relay.events.values()].find((x) => slot(x) === slot(e)) ?? null;
+const hold = (at, e) => { const { events } = net.get(at).relay; const was = inSlot(at, e); if (was) events.delete(was.id); events.set(e.id, e); };
+
+// ---- the browser this code expects, after the socket class ---------------------
+const { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } = await import('nostr-tools');
+const disk = new Map();
+const area = (m) => ({
+  getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), clear: () => m.clear(),
+  key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; },
+});
+globalThis.localStorage = area(disk);
+globalThis.sessionStorage = area(new Map());
+const events = new EventTarget();
+for (const m of ['addEventListener', 'removeEventListener', 'dispatchEvent']) globalThis[m] = events[m].bind(events);
+globalThis.window = globalThis;
+globalThis.location = { origin: 'http://localhost:3000', href: 'http://localhost:3000/', search: '', pathname: '/' };
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+const element = () => ({ style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} }, dataset: {}, setAttribute() {}, removeAttribute() {}, getAttribute: () => null, hasAttribute: () => false, append() {}, appendChild() {}, remove() {} });
+globalThis.document = Object.assign(new EventTarget(), {
+  visibilityState: 'visible', documentElement: element(), body: element(), cookie: '', querySelector: () => null, querySelectorAll: () => [], createElement: element,
+});
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true, userAgent: 'e2e' } });
+let who = null; // the account that is signed in
+/** What was signed for the list of this case. The settings of the site go out beside any other. */
+let signed = 0;
+let ours = '';
+const box = (sk) => nip44.v2.utils.getConversationKey(sk, getPublicKey(sk));
+globalThis.nostr = {
+  getPublicKey: async () => getPublicKey(who),
+  signEvent: async (e) => { if (slot({ ...e, pubkey: getPublicKey(who) }) === ours) signed += 1; said.push(`signed ${JSON.stringify(e).slice(0, 150)}`); return finalizeEvent(e, who); },
+  nip44: { encrypt: async (_, text) => nip44.v2.encrypt(text, box(who)), decrypt: async (_, text) => nip44.v2.decrypt(text, box(who)) },
+};
+const guid = (n) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+/** Podcast Index: it knows every show, and one episode in it. */
+globalThis.fetch = async (url) => {
+  const u = new URL(String(url), 'http://localhost');
+  const g = u.searchParams.get('guid');
+  const podcast = { id: 7, podcastGuid: g ?? guid(1), title: 'A Show', medium: 'podcast' };
+  const body = u.pathname === '/api/by-guid' && g ? { podcast }
+    : u.pathname === '/api/feed' ? { podcast, episodes: [{ id: 71, feedId: 7, guid: 'item-1', podcastGuid: podcast.podcastGuid, title: 'An Episode', enclosureUrl: 'http://localhost/a.mp3', enclosureType: 'audio/mpeg', duration: 3600 }] } : null;
+  return new Response(JSON.stringify(body ?? { error: 'not found' }), { status: body ? 200 : 404 });
+};
+/** The time of the page moves on by hand: a return to the app is no look for five seconds. */
+let ahead = 0;
+const realNow = Date.now;
+Date.now = () => realNow() + ahead;
+const unhandled = [];
+process.on('unhandledRejection', (e) => unhandled.push(e?.stack ?? String(e)));
+const said = [];
+for (const m of ['info', 'warn']) console[m] = (...a) => said.push(a.join(' '));
+
+const { storage } = await import('../lib/storage.ts');
+const { useApp } = await import('../lib/store.ts');
+const { withPool } = await import('../lib/nostr/pool.ts');
+const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
+const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
+const { syncFavoritesNow } = await import('../lib/nostr/favorites-sync.ts');
+const site = await import('../lib/nostr/site-settings-run.ts');
+const { changed } = await import('../lib/nostr/site-settings.ts');
+const { removeNowPlaying } = await import('../lib/nostr/now-playing.ts');
+const { startNowSync } = await import('../lib/now-sync-run.ts');
+const { removeBookmarkList } = await import('../lib/nostr/bookmark-list.ts');
+const marks = await import('../lib/bookmark-sync-run.ts');
+const { takeClipBookmarks } = await import('../lib/clip-bookmarks.ts');
+const queue = await import('../lib/queue-sync-run.ts');
+const wallets = await import('../lib/nostr/wallet-backup.ts');
+
+const t = checker();
+const until = async (is, ms = 4_000) => { const end = realNow() + ms; while (!is() && realNow() < end) await wait(20); return !!is(); };
+const nowSec = () => Math.floor(Date.now() / 1000);
+const seq = (n) => [...Array(n).keys()];
+
+// ---- the lists ------------------------------------------------------------------
+// `text(n, at)`: the content of a version that says `n`. `says()`: the `n` that this device shows.
+// `look()`: what a page load or a return to the app does. `change()`: the person changes
+// something. `holds(e)`: the event has that change. `all(e)`: and all of version 5 too.
+const back = () => { ahead += 6_000; document.dispatchEvent(new Event('visibilitychange')); };
+const mark = (n, at) => ({ id: `mark-${n}`, at: at * 1000, t: 10 * n, feedGuid: guid(1), itemGuid: `item-${n}` });
+const open = (e) => { try { return nip44.v2.decrypt(e.content, box(who)); } catch { return ''; } };
+const LISTS = {
+  favorites: {
+    kind: 10333, tags: (n) => [['alt', 'PC 2.0 Favorites'], ['visibility', 'public'], ['medium', 'podcast'], ...seq(n).map((i) => ['i', `podcast:guid:${guid(i + 1)}`]), ['k', 'podcast:guid']],
+    text: () => '', on: (npub) => storage.favPrivacy.set(npub, 'public'),
+    look: (id) => hydrateFavorites(id), says: () => Object.keys(useApp.getState().favorites).length,
+    change: (id) => {
+      const s = useApp.getState();
+      s.setFavorites({ ...s.favorites, [guid(99)]: { id: 7, podcastGuid: guid(99), title: 'New', medium: 'podcast', addedAt: nowSec() } });
+      return syncFavoritesNow(id);
+    },
+    holds: (e) => e.tags.some((x) => x[1] === `podcast:guid:${guid(99)}`), all: (e) => e.tags.filter((x) => x[0] === 'i').length === 6,
+  },
+  settings: {
+    kind: 30078, d: 'boostmebitch:settings', text: (n) => JSON.stringify({ favPrivacy: n > 3 ? 'private' : 'public' }), on: () => {},
+    look: (id) => hydrateSettings(id), says: (npub) => ({ public: 3, private: 5 })[storage.favPrivacy.get(npub)] ?? 0,
+    change: async (id) => { storage.favPrivacy.set(id.npub, 'off'); storage.settingsWaiting.add(id.npub, 'favPrivacy', 'private', false); await hydrateSettings(id, 'change'); },
+    holds: (e) => open(e).includes('"off"'),
+    // No `remove`: on alpha REMOVE FROM NOSTR empties the event of this site (`site`), and the
+    // shared one stays (`removeSettingsFromNostr`).
+  },
+  site: {
+    kind: 30078, d: 'boostmebitch:settings:alpha', text: (n, at) => JSON.stringify({ v: 1, site: 'alpha', app: 'BoostMeBitch', set: { boost: [n * 100, at * 1000] } }),
+    on: (npub) => { storage.siteSigner.set(npub, 'extension'); storage.siteSettings.set(npub, { ...storage.siteSettings.get(npub), joined: true }); },
+    look: (id) => site.syncNow(id), says: () => (storage.amountDefault.get('boost') ?? 0) / 100,
+    change: (id) => { storage.siteSettings.set(id.npub, changed(storage.siteSettings.get(id.npub), 'zap', 777, Date.now())); return site.syncNow(id); },
+    holds: (e) => open(e).includes('777'), all: (e) => JSON.parse(open(e)).set.boost[0] === 500,
+    remove: (id) => { storage.nostrSync.set('settings', id.npub, false); return removeSettingsFromNostr(id); },
+  },
+  place: {
+    kind: 30078, d: 'boostmebitch:now-playing', text: (n, at) => JSON.stringify({ v: 1, feed: guid(1), item: 'item-1', t: n * 100, d: 3600, at, app: 'BoostMeBitch' }),
+    on: (npub) => storage.nowSync.set(npub, 'extension'),
+    look: back, says: () => (storage.heard.get()?.t ?? 0) / 100,
+    change: (id) => { storage.heard.set({ feed: guid(1), item: 'item-1', t: 1234, d: 3600, at: nowSec(), by: id.npub }); back(); },
+    holds: (e) => open(e).includes('1234'),
+    remove: (id) => { storage.nowSync.set(id.npub, null); return removeNowPlaying(id); },
+  },
+  bookmarks: {
+    kind: 30078, d: 'boostmebitch:bookmarks',
+    text: (n, at) => JSON.stringify({ v: 1, app: 'BoostMeBitch', shows: [[guid(1), '']], marks: seq(n).map((i) => [`mark-${i}`, (at - i) * 1000, 0, 10 * i, 0, `item-${i}`, 0, '', '']), gone: [] }),
+    on: (npub) => storage.bookmarkSync.set(npub, 'extension'),
+    look: back, says: (npub) => storage.clipBookmarks.get(npub).marks.length,
+    change: (id) => { takeClipBookmarks(id.npub, (s) => ({ ...s, marks: [mark(99, nowSec()), ...s.marks] })); back(); },
+    holds: (e) => open(e).includes('mark-99'), all: (e) => JSON.parse(open(e)).marks.length === 6,
+    remove: (id) => { marks.switchBookmarkSyncOff(id.npub); return removeBookmarkList(id); },
+  },
+  queue: {
+    kind: 32334, d: 'boostmebitch', extra: [['alt', 'PC 2.0 Up Next queue (private)']],
+    text: (n) => JSON.stringify(seq(n).map((i) => ['i', `podcast:item:guid:item-${i}`, '', `podcast:guid:${guid(1)}`])),
+    on: (npub) => storage.queueSync.set(npub, 'extension'),
+    look: () => queue.runQueueSync(), says: () => useApp.getState().listenQueue.length,
+    change: (id) => {
+      const q = storage.queueLog.get(id.npub);
+      storage.queueLog.set(id.npub, { ...q, log: [...q.log, { id: `c-${ahead}`, op: 'add', item: { feedGuid: guid(1), itemGuid: 'item-99' }, at: nowSec() }] });
+      return queue.runQueueSync();
+    },
+    holds: (e) => open(e).includes('item-99'), all: (e) => JSON.parse(open(e)).filter((x) => x[0] === 'i').length === 6,
+    remove: (id) => { queue.switchQueueSyncOff(id.npub); return queue.removeQueueFromNostr(id); },
+  },
+};
+
+/** When a relay last got something. */
+let heardAt = 0;
+const quiet = () => until(() => realNow() - heardAt > 200, 6_000);
+/** The relays behave so from now on, with new sockets. What runs is done first. */
+const network = async (modes) => {
+  await quiet();
+  await withPool([], async (pool) => pool.close([...net.keys()]));
+  for (const [at, n] of net) n.mode = (at === OWN ? modes.own : modes.others) ?? 'ok';
+  // The wait of a second for a slow one is off for a minute after it was late (`waitBeside`).
+  ahead += 61_000;
+};
+const signIn = (id) => {
+  if (id) { storage.npub.set(id.npub); storage.signer.set('extension'); }
+  useApp.setState({ identity: id, favorites: {}, favoriteEpisodes: {}, favoritesSync: 'idle', listenQueue: [], listenQueueSaved: false, current: null, isPlaying: false, heardForeign: null });
+};
+
+/** One case of one list: a person of its own, with nothing on this device or on a relay. */
+async function world(name) {
+  const list = LISTS[name];
+  signIn(null);
+  await wait(30);
+  disk.clear();
+  await network({});
+  for (const n of net.values()) { n.relay.events.clear(); n.got.length = 0; n.no = MORE.includes([...net].find(([, x]) => x === n)[0]) ? n.no : null; }
+  who = generateSecretKey();
+  const pubkey = getPublicKey(who);
+  const id = { pubkey, npub: nip19.npubEncode(pubkey), writeRelays: [] };
+  const start = nowSec();
+  const version = (n, age) => finalizeEvent({
+    kind: list.kind, created_at: start - age, tags: list.tags?.(n) ?? [['d', list.d], ...list.extra ?? []],
+    content: n && list.text(n, start - age) ? nip44.v2.encrypt(list.text(n, start - age), box(who)) : '',
+  }, who);
+  const [v3, v5] = [version(3, 5_000), version(5, 1_000)];
+  signed = 0;
+  ours = slot(v3);
+  said.length = 0;
+  let isIn = false;
+  const w = {
+    id, v3, v5, list,
+    at: (relay) => inSlot(relay, v3),
+    others: () => FOUR.map((r) => inSlot(r, v3)),
+    everywhere: (e, on = [OWN, ...FOUR]) => until(() => on.every((r) => inSlot(r, v3)?.id === e.id)),
+    /** Does each of these relays hold a version with the person's change in it? */
+    changed: (on, ms) => until(() => on.every((r) => { const e = inSlot(r, v3); return !!e && list.holds(e); }), ms),
+    all: (relay) => !list.all || list.all(inSlot(relay, v3)),
+    says: () => list.says(id.npub),
+    shows: (n) => until(() => list.says(id.npub) === n),
+    /** A page load of this person. The first one signs in. */
+    look: async () => {
+      if (!isIn) { isIn = true; list.on(id.npub); signIn(id); await wait(30); }
+      await list.look(id);
+    },
+    change: () => list.change(id),
+    remove: () => list.remove(id),
+    network: (modes) => network(modes),
+    timed: async (job) => { const from = performance.now(); await job(); return Math.round(performance.now() - from); },
+  };
+  return w;
+}
+
+const CASES = {
+  async behind(w) {
+    for (const r of FOUR) hold(r, w.v5);
+    hold(OWN, w.v3);
+    await w.look();
+    t.ok('an older version there: the device shows the newest one', await w.shows(5));
+    t.equal('...and it gets that one, as it was signed', [await w.everywhere(w.v5), signed], [true, 0]);
+    net.get(OWN).relay.events.clear();
+    await w.network({});
+    await w.look();
+    // The tab sends one event one time, so a second look is no second send: `none` below.
+    t.ok('...once', net.get(OWN).got.filter((e) => e.id === w.v5.id).length === 1);
+  },
+  async none(w) {
+    for (const r of FOUR) hold(r, w.v5);
+    await w.look();
+    t.equal('no list there yet: it gets the newest version', [await w.everywhere(w.v5), signed], [true, 0]);
+  },
+  async ahead(w) {
+    for (const r of FOUR) hold(r, w.v3);
+    hold(OWN, w.v5);
+    await w.look();
+    t.ok('only it has the newest version: the device shows that one', await w.shows(5));
+    t.equal('...and the others get it, as it was signed', [await w.everywhere(w.v5), signed], [true, 0]);
+  },
+  async silent(w) {
+    for (const r of [OWN, ...FOUR]) hold(r, w.v5);
+    await w.look();
+    await w.shows(5);
+    await w.network({ own: 'silent' });
+    const ms = await w.timed(async () => { await w.change(); t.ok('it is silent: the change is on the others', await w.changed(FOUR)); });
+    t.ok(`...in ${ms} ms`, ms < 2_800);
+    t.ok('...with all that was in the list', w.all(FOUR[0]));
+    await w.network({});
+    await w.look();
+    t.ok('...and it gets it at a later look', await w.changed([OWN]));
+  },
+  async refuses(w) {
+    for (const r of FOUR) hold(r, w.v5);
+    net.get(OWN).no = 'blocked: not on this relay';
+    await w.look();
+    await w.shows(5);
+    await w.change();
+    t.ok('it says no: the change is on the others', await w.changed(FOUR));
+    const tries = net.get(OWN).got.length;
+    await w.look();
+    await wait(200);
+    t.ok(`...and it is not asked again for the same version (${tries})`, new Set(net.get(OWN).got.map((e) => e.id)).size === net.get(OWN).got.length);
+    if (w.list.kind === 10333) t.equal('...and no notice says that a relay failed', useApp.getState().favoritesSync, 'ok');
+  },
+  async outage(w) {
+    hold(OWN, w.v5);
+    for (const r of FOUR) hold(r, w.v3);
+    await w.network({ others: 'gone' });
+    await w.look();
+    t.ok('the others are gone: a new device gets the list from here', await w.shows(5));
+    await w.change();
+    t.ok('...and a change is saved here', await w.changed([OWN], 8_000));
+    t.ok('...with all that was in it', w.all(OWN));
+    if (w.list.kind === 10333) t.equal('...and no notice says that it failed', useApp.getState().favoritesSync, 'ok');
+    await w.network({});
+    await w.look();
+    t.ok('the others are back: they get that version', await w.changed(FOUR));
+  },
+  async nolist(w) {
+    await w.network({ others: 'gone' });
+    await w.look();
+    await wait(100);
+    await w.change();
+    await wait(1_500);
+    t.equal('the others are gone and it has no list: no new one starts here', w.at(OWN), null);
+    await w.network({});
+    ahead += 600_000; // a bookmark cycle waits for a minute after a few tries
+    await w.look();
+    await w.change();
+    t.ok('...and the change goes out when they are back, to all', await w.changed([OWN, ...FOUR], 8_000));
+  },
+  async old(w) {
+    for (const r of FOUR) hold(r, w.v5);
+    await w.network({ own: 'gone' });
+    await w.look();
+    await w.shows(5);
+    hold(OWN, w.v3);
+    await w.network({ others: 'gone' });
+    await w.look();
+    await wait(300);
+    t.equal('only an older version is left: the device keeps what it has', w.says(), 5);
+    await w.change();
+    await wait(1_500);
+    t.equal('...and no change goes over that one', w.at(OWN)?.id, w.v3.id);
+    await w.network({});
+    ahead += 600_000;
+    await w.look();
+    await w.change();
+    t.ok('...the others are back: the change is on all', await w.changed([OWN, ...FOUR], 8_000));
+    t.ok('...with all that was in the newest version', w.all(OWN));
+  },
+  async late(w) {
+    for (const r of FOUR) hold(r, w.v3);
+    hold(OWN, w.v5);
+    await w.network({ own: 'late' });
+    await w.look();
+    await w.change();
+    t.ok('it answers late: the change is on the others', await w.changed(FOUR));
+    // The place is one value with the time of the listening: the later one is the right one.
+    if (w.list.d === 'boostmebitch:now-playing') return t.ok('...and here too, since it is the later place', await w.changed([OWN]));
+    await until(() => said.some((l) => l.includes('it holds a newer version')));
+    t.ok('...and that send does not go over the newer version that it has', said.some((l) => l.includes('it holds a newer version')) && w.at(OWN).id === w.v5.id);
+  },
+  async slow(w) {
+    for (const r of FOUR) hold(r, w.v3);
+    hold(OWN, w.v5);
+    await w.network({ own: 'late' });
+    await w.look();
+    await w.shows(3);
+    net.get(OWN).mode = 'ok'; // the socket is open now, and a phone's first answer is the slow one
+    await wait(2_600);
+    await w.change();
+    t.ok('only its first answer was late: the change goes to all', await w.changed([OWN, ...FOUR]));
+    t.ok('...with all that was in the version that only it had', w.all(OWN) && w.all(FOUR[0]));
+  },
+  async removed(w) {
+    if (!w.list.remove) return;
+    for (const r of [OWN, ...FOUR]) hold(r, w.v5);
+    await w.look();
+    await w.shows(5);
+    await w.network({ own: 'gone' });
+    await w.remove();
+    t.ok('it is gone: the empty version is on the others', w.others().every((e) => e.content === ''));
+    t.equal('...and here is the list still', w.at(OWN).id, w.v5.id);
+    await w.network({});
+    await w.remove().catch(() => {});
+    t.ok('...and the next press, or look, empties it here too', await until(() => w.at(OWN).content === ''));
+  },
+  async notgone(w) {
+    if (!w.list.remove) return;
+    for (const r of [OWN, ...FOUR]) hold(r, w.v5);
+    await w.look();
+    await w.shows(5);
+    await w.network({ others: 'gone' });
+    const how = await w.remove().then(() => 'removed', () => 'not removed');
+    t.equal('the others are gone: the press says "not removed"', how, 'not removed');
+    t.ok('...and the others have the list still', w.others().every((e) => e.id === w.v5.id));
+  },
+};
+
+const stops = [startNowSync(''), site.startSiteSettings(), marks.startBookmarkSync(), queue.startQueueSync()];
+
+if (SITE !== 'alpha') {
+  for (const name of ['favorites', 'settings']) {
+    const w = await world(name);
+    for (const r of FOUR) hold(r, w.v5);
+    await w.look();
+    await w.shows(5);
+    await w.change();
+    t.ok(`${name}: the change is on the four`, await w.changed(FOUR));
+  }
+  t.equal('no socket to the own relay', net.get(OWN).opened, undefined);
+  t.equal('no version is kept', [...disk.keys()].filter((k) => k.startsWith('bmb:list_seen')), []);
+  await exit(t.fails ? 1 : 0);
+}
+
+if (REAL) {
+  console.log('\n--- The real relay takes each list ---');
+  for (const name of Object.keys(LISTS)) {
+    const w = await world(name);
+    for (const r of FOUR) hold(r, w.v3);
+    await w.look();
+    await w.shows(3);
+    await until(() => wire.some(([id]) => id === w.v3.id));
+    t.equal(`${name}: the version of the others`, wire.find(([id]) => id === w.v3.id)?.slice(1, 2), [true]);
+    wire.length = 0;
+    await w.change();
+    await w.changed(FOUR);
+    await until(() => wire.length > 0);
+    t.ok(`${name}: a change (${JSON.stringify(wire.at(-1))})`, wire.some(([id, ok]) => ok && id === w.others()[0].id));
+  }
+} else {
+  for (const [name, run] of Object.entries(CASES)) {
+    for (const list of Object.keys(LISTS)) {
+      if (ONLY.length && !ONLY.includes(name) && !ONLY.includes(list)) continue;
+      if (ONLY.some((o) => CASES[o]) && !ONLY.includes(name)) continue;
+      if (ONLY.some((o) => LISTS[o]) && !ONLY.includes(list)) continue;
+      if (!LISTS[list].remove && /removed|notgone/.test(name)) continue;
+      console.log(`\n--- ${name}: ${list} ---`);
+      const before = t.fails;
+      await run(await world(list));
+      if (t.fails > before && process.env.VERBOSE) console.log(said.slice(-12).map((l) => `      | ${l.slice(0, 220)}`).join('\n'));
+    }
+  }
+}
+
+if (!ONLY.length) {
+  console.log('\n--- No wallet backup goes there ---');
+  const w = await world('settings');
+  wire.length = 0;
+  net.get(OWN).got.length = 0;
+  await wallets.publishEncryptedMnemonic(w.id, 'abandon '.repeat(11) + 'about');
+  await wallets.publishEncryptedNwc(w.id, `nostr+walletconnect://${'a'.repeat(64)}?relay=wss%3A%2F%2Frelay.example&secret=${'b'.repeat(64)}`);
+  await wait(400);
+  t.equal('(the others have both)', FOUR.map((r) => net.get(r).relay.events.size), [2, 2, 2, 2]);
+  t.equal('nothing went to the own relay', [net.get(OWN).got.length, wire.length], [0, 0]);
+  t.ok('...and nothing in an outage', await (async () => {
+    await network({ others: 'gone' });
+    const how = await wallets.publishEncryptedMnemonic(w.id, 'abandon '.repeat(11) + 'about').then((r) => (r?.acceptedRelays ?? []).length, () => 'failed');
+    await wait(300);
+    return net.get(OWN).got.length === 0 && wire.length === 0 && (how === 'failed' || how === 0);
+  })());
+
+  console.log('\n--- The main site and beta ---');
+  for (const name of ['www', 'beta']) {
+    const run = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), `--site=${name}`], { encoding: 'utf8', env: { ...process.env, ONLY: '', OWN_RELAY_URL: '' } });
+    t.ok(`${name}: nothing goes there and nothing is read there${run.status ? `\n${run.stdout}${run.stderr}` : ''}`, run.status === 0 && /no socket to the own relay/.test(run.stdout));
+  }
+}
+
+console.log('\n--- The run itself ---');
+signIn(null);
+stops.forEach((stop) => stop?.());
+await wait(300);
+t.equal('no unhandled rejection', unhandled, []);
+t.equal('the fence refused nothing, so every address had a map entry', relayGuard.refused, []);
+console.log(`\n${t.count - t.fails}/${t.count} passed`);
+await exit(t.fails ? 1 : 0);
