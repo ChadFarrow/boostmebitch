@@ -171,8 +171,10 @@ export const nwcGetMethods = (): string[] | null => {
  * its `get_info` said so (`methodsOf` in nwc.ts). False means "not known": ask the wallet, do not wait for it.
  */
 let pushSeenFrom: string | null = null;
-export function noteNwcPush(): void {
-  pushSeenFrom = nwcConnectionId();
+export function noteNwcPush(from: string | null): void {
+  // `from` is the wallet that pushed. Its list must never be kept as another wallet's.
+  if (!from || !answerIsForConnectedWallet(from, nwcConnectionId())) return;
+  pushSeenFrom = from;
   // Kept with the methods, so a connection from before this rule is known after a reload too.
   const methods = nwcGetMethods();
   if (methods && !methods.includes('notifications')) setNwcMethods([...methods, 'notifications']);

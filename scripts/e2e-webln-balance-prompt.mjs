@@ -59,6 +59,7 @@
 //   7. Disconnect, then a reload: the extension is no wallet again, and is asked
 //      nothing. A stored pick with no extension in the browser: no wallet, no
 //      exception.
+//   8. A balance on the screen, then a refused read: the number goes, also on the next tab.
 //
 // NOT DRIVEN: the real extension (headless Chrome runs none), streaming settles
 // (they pay through `pickRail()` and the same `ensureWebln`, and read no balance
@@ -210,7 +211,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
         rec.getBalance += 1;
         await new Promise((r) => setTimeout(r, 80));
         if (box) boxCloses();
-        if (mode === 'deny') throw new Error('User rejected');
+        if (rec.mode === 'deny') throw new Error('User rejected');
         return { balance: ${WEBLN_SATS} };
       },
       keysend: async () => {
@@ -497,6 +498,21 @@ if (section(7, 'Disconnect, then a reload: no wallet; a stored pick with no exte
 
 // ------------------------------------------------------------------------------------
 console.log('\nthe wire');
+if (section(8, 'A balance on the screen, then a refusal: the number goes, and no tab brings it back')) {
+  t.ok('the episode page opens with the stand-in', await open({ 'e2e:webln': 'quiet' }));
+  t.ok('the wallet modal picks WebLN', await pickWebln(), await why());
+  t.ok('the chip shows the WebLN balance', await until(`!!document.querySelector('[title="${WEBLN_CHIP}"]')`, 15000));
+  await js(`window.__webln.mode = 'deny'; 1`);
+  t.ok('a boost pays through WebLN', await boost(), await why());
+  await settle();
+  t.equal('the read after the payment was refused', await pick(), 'quiet');
+  t.ok('the header shows no number', !(await chipShown()));
+  await js(`window.next.router.push('/music'); 1`);
+  t.ok('/music opens', await until(`location.pathname === '/music' && !!document.querySelector('header button[aria-label="Manage Lightning wallet"]')`, 20000));
+  await wait(1500);
+  t.ok('...with no number', !(await chipShown()));
+}
+
 const payRoutes = refused.filter((p) => !p.startsWith('/api/nostr/'));
 t.ok('no request reached /api/keysend, /api/lnurl or BoostBox', payRoutes.length === 0, payRoutes.join(', '));
 t.ok('no uncaught exception in the page', exceptions.length === 0, exceptions.join(' || '));

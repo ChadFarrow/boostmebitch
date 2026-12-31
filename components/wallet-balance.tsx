@@ -31,6 +31,7 @@ import type { Rail } from '@/lib/v4v/boost';
 import {
   hasSpark,
   sparkGetInfo,
+  sparkTurn,
   subscribeSparkEvents,
 } from '@/lib/v4v/spark';
 import { hasNwc, noteNwcPush, nwcConnectionId, nwcPushes } from '@/lib/v4v/nwc-state';
@@ -59,6 +60,10 @@ const FRESH_MS = 60_000;
 
 /** The header's reading outlives the header for this long: long enough for the next page to bring its own. */
 const HEADER_GONE_MS = 5_000;
+
+/** WHICH wallet of this rail is open now. The rail alone does not say it: one wallet can replace another. */
+const walletOf = (rail: Rail | null): string | null =>
+  rail === 'nwc' ? nwcConnectionId() : rail === 'spark' ? String(sparkTurn()) : null;
 
 /**
  * Stands in for a budget we know applies but haven't re-read yet — the cached
@@ -110,8 +115,6 @@ export function useWalletBalance(
   const npub = useApp((s) => s.identity?.npub) ?? null;
   const [sparkReady, setSparkReady] = useState(hasSpark());
   const [nwcReady, setNwcReady] = useState(hasNwc());
-  // WHICH NWC wallet: one that replaces another leaves the rail as it is, and must be read at once.
-  const [nwcId, setNwcId] = useState(nwcConnectionId());
   const [weblnReady, setWeblnReady] = useState(isWeblnChosen());
   // A WebLN balance, live or cached, shows only when it may be read now.
   const [weblnLive, setWeblnLive] = useState(weblnMayReadBalance());
@@ -145,7 +148,6 @@ export function useWalletBalance(
   useWalletChange(() => {
     setSparkReady(hasSpark());
     setNwcReady(hasNwc());
-    setNwcId(nwcConnectionId());
     setWeblnReady(isWeblnChosen());
     setWeblnLive(weblnMayReadBalance());
     setPrefTick((t) => t + 1);
@@ -171,7 +173,9 @@ export function useWalletBalance(
     rail = null;
   }
 
-  const wallet = rail === 'nwc' ? nwcId : null;
+  // Read in the render, as `railPref` is: each wallet change renders this hook (`setPrefTick`). A wallet that replaces
+  // another of its rail (a restored backup, another tab, Spark's two wallets at the load) is read at once.
+  const wallet = walletOf(rail);
   const live = reading !== null && reading.rail === rail && reading.wallet === wallet ? reading : null;
   const balance = live?.sats ?? null;
   const budget = live?.budget ?? null;
@@ -197,7 +201,17 @@ export function useWalletBalance(
     let cancelled = false;
     const cleanups: Array<() => void> = [];
 
-    const land = (sats: number, budget: NwcBudget | null) => setReading({ rail: from, wallet, sats, budget, at: Date.now() });
+    // The number goes on disk HERE, under the account of this moment and the rail that gave it, and never because the
+    // account changed: this hook outlives a sign-out (<HeaderBalanceProvider>), and an effect on `npub` wrote the
+    // leaving account's balance under the next one's key. An answer of a wallet that is gone is dropped. A Spark wallet
+    // belongs to one account, and it is still open for a moment after the sign-out (`sparkDisconnect` waits).
+    const account = () => useApp.getState().identity?.npub ?? null;
+    const owner = account();
+    const land = (sats: number, budget: NwcBudget | null) => {
+      if (walletOf(from) !== wallet || (from === 'spark' && account() !== owner)) return;
+      setReading({ rail: from, wallet, sats, budget, at: Date.now() });
+      storage.walletBalance.set(account(), from, sats, budget !== null);
+    };
 
     const refresh = async () => {
       if (cancelled) return;
@@ -224,7 +238,10 @@ export function useWalletBalance(
         }
       } else {
         const sats = await weblnGetBalance();
-        if (!cancelled && sats !== null) land(sats, null);
+        if (cancelled) return;
+        if (sats !== null) land(sats, null);
+        // Refused: no number shows, also not the one from before (docs/wallets.md, "A WebLN read can be a box").
+        else if (!weblnMayReadBalance()) { setReading(null); setWeblnLive(false); }
       }
     };
 
@@ -279,7 +296,7 @@ export function useWalletBalance(
       refresh();
       import('@/lib/v4v/nwc').then((m) => m.subscribeNwcNotifications((e) => {
         if (e.notification_type === 'payment_received' || e.notification_type === 'payment_sent') {
-          if (e.notification_type === 'payment_sent') noteNwcPush();
+          if (e.notification_type === 'payment_sent') noteNwcPush(wallet);
           scheduleRefresh();
         }
       })).then((fn) => {
@@ -324,15 +341,8 @@ export function useWalletBalance(
   // The Breez Spark restore alone (relay query for kind:30078 → NIP-44
   // decrypt → WASM load → SDK connect → initial sync) routinely takes 5-10 s
   // on cold load, which leaves the chip blank for far too long otherwise.
+  // `land` above writes it.
   //
-  // It writes the rail the READING names, never the current `rail`: in the
-  // commit where the rail moves, the reading is still the old rail's.
-  useEffect(() => {
-    if (reading !== null) {
-      storage.walletBalance.set(npub, reading.rail, reading.sats, reading.budget !== null);
-    }
-  }, [reading, npub]);
-
   // Fall back to the cached value while the live balance hasn't landed yet.
   // Two cases we honor the cache:
   //   1. Cold load (rail === null) — we don't yet know which rail will come

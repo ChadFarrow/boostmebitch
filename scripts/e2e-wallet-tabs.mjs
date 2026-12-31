@@ -9,9 +9,11 @@
 //   1. A wallet that is not known to push its payments is asked at each tab, as before: nothing else tells of one.
 //   2. A payment that the wallet pushes shows at once, and 5 tab changes after it ask nothing. Also after a reload.
 //   3. A return to the app asks once. A reading older than 60 s is not fresh: the next tab asks.
-//   4. A disconnect, then another wallet: its number shows, and the old number never stands again.
+//   4. A disconnect, then another wallet: its number shows, and the old number never stands again. Another tab that
+//      puts another wallet in its place, with no disconnect: that one is read at once.
 //   5. On a page with no header a payment makes no read, and the next header asks once.
-//   6. In every frame of all this the header has its wallet box.
+//   6. A sign-out leaves no balance on the disk: not under the account, and not under "signed out".
+//   7. In every frame of 1, 2 and 4 the header has its wallet box.
 //
 // NOTHING LEAVES THE MACHINE: the wallets are stand-ins on a local relay, and nothing is paid.
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
@@ -149,6 +151,13 @@ r = await tabs(two, ROUND);
 t.equal('its get_info names the pushes: 5 tab changes ask nothing', r.reads, 0);
 t.equal('the box and its number are there in every frame', r.held, ['55555']);
 
+// What another tab of this site does when it connects a wallet (lib/v4v/nwc-state.ts listens to `storage`).
+one.sats = 660_000;
+await js(`(() => { const k = 'bmb:nwc_uri', v = ${JSON.stringify(one.uri)}; localStorage.setItem(k, v); window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: v })); return 1; })()`);
+t.ok('another wallet in its place, with no disconnect: it is read at once', await shows(660_000, 10000), await js(`${BOX}?.textContent`));
+await js(`(() => { const k = 'bmb:nwc_uri', v = ${JSON.stringify(two.uri)}; localStorage.setItem(k, v); window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: v })); return 1; })()`);
+t.ok('...and back', await shows(55_555, 10000), await js(`${BOX}?.textContent`));
+
 section('5. A page with no header');
 await js(`window.next.router.push('/npub/${nip19.npubEncode(getPublicKey(generateSecretKey()))}'); 1`);
 t.ok('the page has no header with a wallet box', await until(`location.pathname.startsWith('/npub/') && !${BOX}`, 15000));
@@ -159,6 +168,22 @@ t.equal('a payment makes no read there', two.reads - reads, 0);
 await js(`document.querySelector('nav[aria-label="Main"] a[href="/music"]').click(); 1`);
 t.ok('the next header shows the new balance', await shows(44_444, 10000));
 t.equal('...with one read', two.reads - reads, 1);
+
+section('6. Sign out');
+const pk = getPublicKey(generateSecretKey()); const npub = nip19.npubEncode(pk);
+await go('/privacy');
+await js(`localStorage.setItem('bmb:npub', '${npub}'); localStorage.setItem('bmb:profile4:${pk}', JSON.stringify({ t: Date.now(), v: { name: 'Tester' } })); for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:wallet_balance')) localStorage.removeItem(k); 1`);
+await go('/');
+const kept = () => js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:wallet_balance')).sort()`);
+t.ok('signed in, the header shows the balance', await shows(44_444) && await until(`!!document.querySelector('header button[aria-label^="Account:"]')`, 10000));
+await wait(1500);
+t.equal('...and it is kept under the account', await kept(), [`bmb:wallet_balance:${npub}`]);
+await js(`document.querySelector('header button[aria-label^="Account:"]').click(); 1`);
+const OUT = `[...document.querySelectorAll('[role=menu] button')].find((b) => /sign out/i.test(b.textContent))`;
+await until(`!!${OUT}`, 5000); await js(`${OUT}.click(); 1`);
+t.ok('no account and no wallet box are left', await until(`!document.querySelector('header button[aria-label^="Account:"]') && !${BOX}`, 10000));
+await wait(1500);
+t.equal('...and no balance on the disk', await kept(), []);
 
 t.equal('no payment was asked of a wallet', one.paid + two.paid, 0);
 one.close(); two.close(); await relay.close();
