@@ -19,9 +19,9 @@
 import { FEED_QUERY_MAX_WAIT_MS, withPool } from './pool';
 import { askSignerOnce } from './bunker';
 import { BOOST_NOTE_RELAY } from './boost-relay';
-import { afterList, bringOwnUpToDate, dateOver, readList, sendOverOwn, type OwnCopy } from './own-list';
+import { afterList, bringOwnUpToDate, dateOver, readList, sendAgain, sendOverOwn, type OwnCopy } from './own-list';
 import { ownRelay, ownSend } from './own-relay';
-import { encryptForOwner, publishSignedEvent, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
+import { encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
 import { collectEventsDetailed, newestPerRelay } from './event-queries';
 import { resolvePublishRelays, sanitizeRelays } from './relays';
@@ -227,10 +227,10 @@ export async function sendQueueList(identity: NostrIdentity, publish: NonNullabl
 /** The same for the app's own relay. It is asked beside the others, so it is in no list of theirs. */
 export const repairOwnQueue = (look: QueueLook, event: Event | null) => bringOwnUpToDate(look.own, event);
 
-/** The same signed bytes again, for relays that hold an older list or none. No signer.
+/** The same signed bytes again, for relays that hold an older list or none. No signer. `alone`: `sendAgain`.
  *  `again`: those that said "not now" to it, and may be asked once more. */
-export async function resendQueueList(event: Event, relays: string[]): Promise<{ took: string[]; again: string[] }> {
+export async function resendQueueList(event: Event, relays: string[], alone = false): Promise<{ took: string[]; again: string[] }> {
   if (!relays.length) return { took: [], again: [] };
-  const note = await publishSignedEvent(event, relays);
-  return { took: note.acceptedRelays, again: noteWords(note) };
+  const note = await sendAgain(event, relays, alone);
+  return note ? { took: note.acceptedRelays, again: noteWords(note) } : { took: [], again: [] };
 }

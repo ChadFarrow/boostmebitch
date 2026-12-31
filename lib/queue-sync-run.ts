@@ -415,7 +415,7 @@ function heal(event: Event, look: QueueLook | null): void {
   const key = (r: string) => `${r} ${event.id}`;
   const to = (look ? look.behind : takingRelays(identity)).filter((r) => !healed.has(key(r)) && !healing.has(key(r)));
   to.forEach((r) => healing.add(key(r)));
-  void resendQueueList(event, to).then(({ again }) => to.filter((r) => !again.includes(r)).forEach((r) => healed.add(key(r))))
+  void resendQueueList(event, to, !!look?.own.alone).then(({ again }) => to.filter((r) => !again.includes(r)).forEach((r) => healed.add(key(r))))
     .catch(() => { /* the next read says who is behind */ }).finally(() => to.forEach((r) => healing.delete(key(r))));
 }
 
