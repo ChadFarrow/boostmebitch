@@ -691,8 +691,7 @@ if (!ONLY.length || ONLY.includes('rest')) {
     t.equal('...also those of a feed, and never one that its key did not sign', [all.get(b.id.pubkey)?.name, all.has(c.id.pubkey)], ['bob', false]);
     indexAsked.length = 0;
     t.equal('...but for a muted person the index is not asked, because it is our server', [(await fetchProfilesFor([b.id.pubkey], undefined, { index: false })).size, indexAsked], [0, []]);
-    // `resolveStreamV4V` takes a cached profile with no read, so the cache must not have the index's.
-    t.equal('...and a boost of their live stream does not take the address of the index', await resolveStreamV4V({ payees: [a, b].map((p) => ({ pubkey: p.id.pubkey, weight: 50 })) }), { value: null, trustworthy: false });
+    t.equal('...and the payee of a live show comes from the relays', await resolveStreamV4V({ payees: [a, b].map((p) => ({ pubkey: p.id.pubkey, weight: 50 })) }), { value: null, trustworthy: false });
     const quietOne = person();
     kind0.set(quietOne.id.pubkey, named(quietOne, 'dan'));
     const note = finalizeEvent({ kind: 1, created_at: nowSec() - 60, content: 'Great', tags: [['i', `podcast:item:guid:${ITEM}-names`], ['k', 'podcast:item:guid'], ['t', 'boostagram'], clientTag()] }, quietOne.sk);

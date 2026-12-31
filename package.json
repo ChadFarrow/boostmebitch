@@ -282,6 +282,7 @@
     "e2e:nwcrelay": "node scripts/e2e-nwc-relay.mjs",
     "e2e:livepage": "node scripts/e2e-live-page-read.mjs",
     "e2e:livepayees": "node scripts/e2e-live-payees.mjs",
+    "e2e:payeeread": "node --experimental-transform-types scripts/e2e-payee-read.mjs --site=www",
     "e2e:searchfailed": "node scripts/e2e-search-failed.mjs",
     "e2e:walletscreens": "node scripts/e2e-wallet-screens.mjs",
     "e2e:accountmenu": "node scripts/e2e-account-menu.mjs",

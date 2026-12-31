@@ -18,9 +18,10 @@
 // the tags and asks nobody. It must answer differently, or the vector says `alsoNaive`.
 //
 // The wiring (both pages, the /live list, which broadcast a link opens) is
-// `npm run e2e:livepayees`. Three things it would hide are scanned here: the raw `zap`
-// tags stay out of every other file, the payment read adds no payee, and a link asks
-// for the platforms' broadcasts by themselves.
+// `npm run e2e:livepayees`, and where an address comes from is `npm run e2e:payeeread`.
+// Four things they would hide are scanned here: the raw `zap` tags stay out of every
+// other file, the payment read adds no payee, it does not take the profiles that are
+// kept for names, and a link asks for the platforms' broadcasts by themselves.
 
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -157,6 +158,14 @@ const reads = (src) => {
 check(reads(live) === 'stream.payees', 'resolveStreamV4V reads an address for the payees and for nobody else', reads(live));
 const withFallback = live.replace('const read = await resolveRecipients(stream.payees);', 'const read = await resolveRecipients(stream.payees);\n  await resolveRecipients([{ pubkey: stream.pubkey, weight: 1 }]);');
 check(withFallback !== live && reads(withFallback) !== 'stream.payees', 'mutant: a second payee behind the host is caught');
+
+/** `storage.profile` is for names, and the read index fills it: it names no payee. What the relays said is in `storage.payee`. */
+const NAMES = /storage\s*\.\s*profile\s*\.\s*(?:get|all)\b/;
+check(!NAMES.test(live), 'live-streams.ts reads no profile that is kept for names');
+const fromNames = live.replace('const before = storage.payee.get(pubkey);', 'const before = storage.profile.get(pubkey);');
+check(fromNames !== live && NAMES.test(fromNames), 'mutant: a payee from those is caught');
+const keepers = sources.filter((f) => /storage\s*\.\s*payee\b/.test(readFileSync(f, 'utf8')));
+check(keepers.join() === 'lib/nostr/live-streams.ts', 'one file reads and writes what the relays said about a payee', keepers.join(', '));
 
 check(/both\(\{ kinds: \[30311\], authors: \[\.\.\.LIVE_PLATFORMS\.keys\(\)\], '#p': \[pubkey\]/.test(live),
   'a /live/<npub> link asks for the platforms\' broadcasts by themselves');
