@@ -9,6 +9,7 @@
 //   late      LIKE, with a signer that needs 3 s from the page load.
 //   comment, reply, repost, follow, zap, favorite, nostrlist, sitelist, clip
 //             each press while the signer is away goes through when it comes: one signature.
+//   hearts    two hearts in the wait are both in the list.
 //   twice     two presses on LIKE are one like, and one reply cannot be sent twice.
 //   cancel    CANCEL ends a reply that waits.
 //   signout   a press that waits ends with a sign-out, and the next account's signer gets nothing of it.
@@ -42,8 +43,8 @@ async function world(section) {
   const t = checker((l) => lines.push(l));
   const run = randomUUID().slice(0, 8);
   const SHOW = show(1, 'podcast', 'Waiting Show');
-  const EPS = [0, 1, 2].map((k) => ({ ...item(SHOW, k), guid: `wait-${run}-${k}`, title: `Waiting item ${k}`, datePublished: now() - 86_400 * (k + 1) }));
-  delete EPS[1].value; // a show with a payee offers BOOST, and no comment box
+  const EPS = Array.from({ length: 10 }, (_, k) => k).map((k) => ({ ...item(SHOW, k), guid: `wait-${run}-${k}`, title: `Waiting item ${k}`, datePublished: now() - 86_400 * (k + 1) }));
+  delete EPS[1].value; // an episode with a payee offers BOOST, and no comment box
   const refs = [['i', `podcast:guid:${SHOW.podcastGuid}`], ['i', `podcast:item:guid:${EPS[0].guid}`], ['k', 'podcast:guid'], ['k', 'podcast:item:guid']];
 
   const signers = createRelay({ port: 0, log: null });
@@ -115,6 +116,7 @@ async function world(section) {
   const alarm = () => js(`[...document.querySelectorAll('[role="alert"], .text-red-400')].map((e) => e.innerText.trim()).filter(Boolean)`);
   async function press(el, ms = 20000) {
     const ok = await until(`!!${el} && !${el}.disabled`, ms);
+    if (!ok) t.ok('the button of the next step is there', false, `${el.slice(0, 200)} ${(await text()).slice(-400)}`);
     await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await wait(100); await tap(el);
     return ok;
   }
@@ -183,11 +185,27 @@ async function world(section) {
       await press(labelled(`More for this show`)); await until(`!!${HEART}`, 5000); await press(HEART);
       await comes('a favorite', 10333, () => out(me, 10333).some((e) => e.tags.some((x) => x[1] === `podcast:guid:${SHOW.podcastGuid}`)));
     },
+    /** The list is read before the wait: the second heart must not go out over the first one. */
+    async hearts() {
+      put(me, 10333, [['i', 'podcast:guid:bada5400-0000-4000-8000-000000000009'], ['k', 'podcast:guid']]);
+      await signedIn(); await d.open(`/?podcast=${SHOW.podcastGuid}`);
+      for (const [menu, gap] of [['More for this show', 2500], [`More actions for ${EPS[0].title}`, 1500]]) { // the first save waits by then
+        await press(labelled(menu)); await until(`!!${HEART}`, 5000); await press(HEART); await wait(gap);
+      }
+      come();
+      const list = () => out(me, 10333).sort((a, b) => b.created_at - a.created_at)[0].tags.filter((x) => x[0] === 'i').map((x) => x[1]);
+      const want = ['podcast:guid:bada5400-0000-4000-8000-000000000009', `podcast:guid:${SHOW.podcastGuid}`, `podcast:item:guid:${EPS[0].guid}`];
+      t.ok('two hearts in the wait: the newest list has both, and the old one', await till(() => want.every((g) => list().includes(g)), 20000), JSON.stringify(list()));
+      await wait(2500);
+      t.ok('...and it stays so', want.every((g) => list().includes(g)), JSON.stringify(list()));
+      t.ok('...with one signature a press at most', d.s.kinds.filter((k) => k === 10333).length <= 2, JSON.stringify(d.s.kinds));
+    },
     async list(on) {
       storeOn = on;
       const draft = { draft: { title: `Waiting mix ${run}`, description: '', ownerName: 'Maker', artUrl: '', songs: EPS.map((e) => ({ feedGuid: SHOW.podcastGuid, itemGuid: e.guid })) }, editingId: null, expectedUpdatedAt: null, labels: Object.fromEntries(EPS.map((e) => [e.guid, { title: e.title }])), createdAt: Date.now() };
       await signedIn({ extra: { [`bmb:playlist_draft:${me.npub}`]: JSON.stringify(draft) } }); await d.open('/playlists/make');
-      await wait(800); await press(`document.querySelector('[data-publish]')`);
+      await wait(800); t.ok('the playlist is complete', await js(`!!document.querySelector('[data-publish]') && !document.querySelector('[data-testid="why-blocked"]')`), (await text()).slice(-600));
+      await press(`document.querySelector('[data-publish]')`);
     },
     async nostrlist() { await sections.list(false); await comes('a playlist on Nostr', 32333, () => out(me, 32333).length === 1); },
     async sitelist() {
@@ -278,7 +296,7 @@ async function world(section) {
   return t.fails;
 }
 
-const fails = await runWorlds(['never', 'late', 'comment', 'reply', 'repost', 'follow', 'zap', 'favorite', 'nostrlist', 'sitelist', 'clip', 'twice', 'cancel', 'signout', 'gap', 'refused', 'none'], world);
+const fails = await runWorlds(['never', 'late', 'comment', 'reply', 'repost', 'follow', 'zap', 'favorite', 'hearts', 'nostrlist', 'sitelist', 'clip', 'twice', 'cancel', 'signout', 'gap', 'refused', 'none'], world);
 console.log(fails ? `\n${fails} signer-wait check(s) FAILED.` : '\nAll signer-wait checks passed.');
 closeHost();
 await exit(fails ? 1 : 0);
