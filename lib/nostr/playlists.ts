@@ -21,7 +21,7 @@ import { textHoldsSecret } from './npub-input';
 import { DEFAULT_RELAYS, fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
 import { collectBesideOwn, ownSend } from './own-relay';
 import { QUERY_MAX_WAIT_MS } from './pool';
-import { assertRemoved } from './own-list';
+import { afterList, assertRemoved } from './own-list';
 import { assertPublished, publishSignedEvent, signAndPublish } from './publish';
 import type { NostrIdentity } from './auth';
 import { BRAND, clientTag } from '../brand';
@@ -106,7 +106,9 @@ export function encodePlaylistNaddr(pubkey: string, d: string, relays: string[] 
 
 export type NostrPlaylistRead =
   /** `answered`: the relays that answered the read (a write sends the new version there too). */
-  | { state: 'found'; playlist: ParsedNostrPlaylist; event: Event; answered: string[]; complete: boolean }
+  | { state: 'found'; playlist: ParsedNostrPlaylist; event: Event; answered: string[]; complete: boolean;
+      /** Only the app's own relay gave this version (`dateOver`, own-list.ts). */
+      ownAlone?: boolean }
   /** `at`: the newest `created_at` seen for the address (a version or a kind 5), for a writer's next version. */
   | { state: 'deleted'; at?: number }
   /** Every relay asked answered, and none holds it (`at`: a version it refuses, if one was seen). */
@@ -218,7 +220,8 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
   const gone = kind5s.find((k) => deletedByKind5(newest, p.address, [k]));
   // Only the app's own relay holds a version: the others were gone when it was saved, or this one
   // was when a newer one or the delete went out.
-  const onlyOwn = events.some((e) => [a, b].every((x) => x.ownOnly.has(e.id) || !x.events.some((o) => o.id === e.id)));
+  const ofOwn = (e: Event) => [a, b].every((x) => x.ownOnly.has(e.id) || !x.events.some((o) => o.id === e.id));
+  const onlyOwn = events.some(ofOwn);
   /** The newest word on this address, once per tab, to the relays that answered. The app's own
    *  gets it only when it holds a version: it takes 10 new keys a day from one address, and the
    *  playlists that a visitor opens are of strangers. */
@@ -240,7 +243,7 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
   // already holds is a no-op there. Only after a WHOLE read: a relay whose kind 5
   // answer timed out may have honoured a delete we did not see.
   if (onlyOwn || new Set(events.map((e) => e.id)).size > 1) passOn();
-  return { state: 'found', playlist, event: newest, answered, complete };
+  return { state: 'found', playlist, event: newest, answered, complete, ownAlone: ofOwn(newest) };
 }
 
 // ---- writing ------------------------------------------------------------------
@@ -298,7 +301,7 @@ function nowSec(): number { return Math.floor(Date.now() / 1000); }
 async function send(template: PlaylistTemplate | { kind: number; created_at: number; tags: string[][]; content: string },
   identity: NostrIdentity, also: string[], signal?: AbortSignal, what = 'music playlist', assert = assertPublished): Promise<Event> {
   const relays = sanitizeRelays([...resolvePublishRelays(identity), ...also]).slice(0, 20);
-  const note = assert(await signAndPublish(template, relays, { owner: identity.pubkey, signal, own: ownSend() }), what);
+  const note = assert(await signAndPublish(template, relays, { owner: identity.pubkey, signal, own: assert === assertRemoved ? afterList(ownSend()) : ownSend() }), what);
   return note.event;
 }
 
@@ -345,7 +348,8 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
   if (r.state !== 'found') throw new PlaylistGoneError();
   if (r.playlist.feed) throw new PlaylistIsCopyError(r.playlist.feed);
   if (r.event.id !== base.id) throw new PlaylistChangedError(r.playlist, base);
-  const ev = await send(template, identity, r.answered, signal);
+  // Over a version that the app's own relay alone gave: a newer one on a relay that is down wins.
+  const ev = await send(r.ownAlone ? { ...template, created_at: base.createdAt + 1 } : template, identity, r.answered, signal);
   remember(p.address, found(ev, r.answered));
   return { base: { createdAt: ev.created_at, id: ev.id } };
 }

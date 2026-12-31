@@ -1193,7 +1193,8 @@ const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : K
 interface SignedEvent { id: string; pubkey: string; created_at: number; kind: number; tags: string[][]; content: string; sig: string }
 /** Every kept removal of this account but the one of the list that `e` belongs to, and `more`. */
 function saveOwnRemovals(e: SignedEvent, more: SignedEvent[]): void {
-  const list = ({ kind, tags }: SignedEvent) => `${kind}:${tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
+  // A kind 5 is about its own few events: each one stays.
+  const list = ({ kind, tags, id }: SignedEvent) => `${kind}:${kind === 5 ? id : tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
   const left = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
   const key = `${KEYS.ownRemovalsPrefix}:${e.pubkey}`;
   if (left.length) safeSet(key, JSON.stringify(left)); else safeRemove(key);
@@ -2390,7 +2391,7 @@ export const storage = {
     set: (pubkey: string, kind: number, d: string | undefined, v: { id: string; created_at: number }): boolean =>
       safeSet(listSeenKey(pubkey, kind, d), JSON.stringify(v)),
   },
-  /** The removals of a list that the app's own relay does not have yet: signed events, one per list. */
+  /** The removals that the app's own relay does not have yet: signed events, one per list, and each kind 5. */
   ownRemovals: {
     get: (pubkey: string): SignedEvent[] => {
       try {

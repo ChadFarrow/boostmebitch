@@ -16,14 +16,16 @@
 //   outage    every other relay is gone: it is posted, and a new device shows it. When the others
 //             are back, a playlist, a clip and a record go there too, as they were signed.
 //   removal   an outage: a playlist or a clip is NOT removed, because the others still have it.
-//             This relay was gone at a removal: it gets the removal at a later look.
+//             This relay was gone at a removal: it gets the removal at the next page load.
+//   fork      an outage, and this relay holds an old version of a playlist: a save over that one
+//             does not win over the newer one of the others.
 //   stranger  a playlist of a stranger that a visitor opens is not sent there.
 // And: what is not about a podcast, and a repost, never go there; the names come from the read
 // index in an outage and at no other time; on the main site nothing goes there at all.
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import {
-  FOUR, OWN, REAL, SITE, beWho, countFor, disk, emptyRelays, hold, later, net, network, quiet, relayGuard, said, signed,
+  FOUR, OWN, REAL, SITE, beWho, countFor, disk, emptyRelays, hold, inSlot, later, net, network, quiet, relayGuard, said, signed,
   unhandled, until, who, wire,
 } from './own-relay-net.mjs';
 import { spawnSync } from 'node:child_process';
@@ -65,6 +67,7 @@ const { fetchEpisodeLikes, publishEpisodeLike, publishEpisodeUnlike } = await im
 const { tallyLikes } = await import('../lib/nostr/like-tally.ts');
 const { fetchEpisodeNotes, fetchProfilesFor } = await import('../lib/nostr/discover.ts');
 const { fetchProfile, fetchProfileDetailed } = await import('../lib/nostr/profile.ts');
+const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const pl = await import('../lib/nostr/playlists.ts');
 const cl = await import('../lib/nostr/clips.ts');
 const records = await import('../lib/nostr/quiet-record-run.ts');
@@ -223,21 +226,40 @@ const CASES = {
     await network({ others: 'gone' });
     const threw = await w.post.remove(w).then((r) => `no error: ${JSON.stringify(r)}`, () => 'an error');
     t.equal('an outage: the person hears that it is not removed', threw, 'an error');
-    device(me);
+    t.ok('...and it is still here, as on the others', w.serves(OWN));
     await network({});
-    await w.shows();
-    t.ok('...and when the others are back they get the removal', await until(() => FOUR.every((r) => !w.serves(r))));
+    await w.post.remove(w);
+    t.ok('...and a press removes it from all when they are back', await until(() => FIVE.every((r) => !w.serves(r))));
 
     await w.fresh();
     await w.send();
     await on(FIVE, w.note.id);
     await network({ own: 'gone' });
     await w.post.remove(w);
-    device(me);
     await network({});
     t.ok('this relay was gone at the removal: it still has it', w.serves(OWN));
+    await sendRemovals(me.id.pubkey);
+    t.ok('...and the next page load sends it the removal', await until(() => !w.serves(OWN)));
+    t.equal('...once', storage.ownRemovals.get(me.id.pubkey), []);
+  },
+  /** An outage, and this relay holds an old version: the newer one, from a site that does not write
+   *  here, wins over a save that a new device made from the old one. */
+  async fork(w) {
+    if (w.post.kept !== 32333 || REAL) return 'only a playlist is edited over what a relay holds';
+    await w.send();
+    await on(FIVE, w.note.id);
+    const old = net.get(OWN).relay.events.get(w.note.id);
+    const newer = finalizeEvent({ kind: old.kind, created_at: old.created_at + 60, content: old.content, tags: old.tags.map((x) => (x[0] === 'title' ? ['title', 'Newer'] : x)) }, me.sk);
+    for (const r of FOUR) hold(r, newer);
+    await network({ others: 'gone' });
+    device(me);
+    later(120_000);
+    const { event } = await pl.fetchNostrPlaylist(w.naddr, { fresh: true });
+    await pl.saveNostrPlaylist(w.naddr, draft('Edited'), { createdAt: event.created_at, id: event.id }, me.id);
+    t.ok('an outage: the save is on this relay', await until(() => inSlot(OWN, old)?.tags.some((x) => x[1] === 'Edited')));
+    await network({});
     await w.shows();
-    t.ok('...and a look sends it the removal', await until(() => !w.serves(OWN)));
+    t.ok('the others are back: the newer version is on all', await on(FIVE, newer.id));
   },
 };
 if (REAL) for (const name of ['bad', 'waits']) delete CASES[name];

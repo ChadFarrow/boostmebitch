@@ -26,6 +26,7 @@ import {
 } from './clip-event';
 import { textHoldsSecret } from './npub-input';
 import { collectBesideOwn, ownSend } from './own-relay';
+import { afterList } from './own-list';
 import { deletedByKind5, newerThan, newestPlaylistEvent, nextCreatedAt } from './playlist-event';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import { publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
@@ -182,7 +183,7 @@ export async function readClipEvents(identity: NostrIdentity): Promise<ClipEvent
 
 async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdentity, signal?: AbortSignal,
   beforePublish?: () => Promise<void>, removes = false): Promise<PublishedNote & { refused: string[] }> {
-  const note = await signAndPublish(t, sanitizeRelays(relays), { owner: identity.pubkey, signal, beforePublish, own: ownSend() });
+  const note = await signAndPublish(t, sanitizeRelays(relays), { owner: identity.pubkey, signal, beforePublish, own: removes ? afterList(ownSend()) : ownSend() });
   const refused = note.failedRelays.map((r, i) => relayRefusal(r, note.failedReasons[i] ?? ''));
   // With the app's own relay alone a removal is not one: the clip still stands on every other relay.
   if (!note.acceptedRelays.some((r) => !removes || r !== OWN_RELAY)) throw new ClipNotTakenError(refused);
