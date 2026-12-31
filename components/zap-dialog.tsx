@@ -3,7 +3,7 @@
 // The NIP-57 zap dialog: one amount, one optional comment, one Send.
 //
 // Shared by three surfaces that zap a PERSON, never a value block:
-//   - ⚡ zap on a Nostr note (`components/nostr-note-card.tsx`), which zaps the
+//   - ⚡ zap on a Nostr note (`components/note-zap.tsx`), which zaps the
 //     note's author and names the note (`eventId`);
 //   - ⚡ ZAP on a community playlist (`components/lists/maker-zap.tsx`),
 //     which zaps the playlist's maker and names the playlist (`refs`);
@@ -83,7 +83,7 @@ export function ZapDialog({
   /** Shown instead of the form when `recipient` has no lud16/lud06. */
   noAddressText?: string;
   /**
-   * The payee is still being read (the playlist ZAP opens on a hint). The
+   * The payee is still being read (each surface opens on a hint). The
    * dialog says so, in place of `noAddressText`, and offers no Send until the
    * caller passes the address the settled read found.
    */
@@ -152,9 +152,8 @@ export function ZapDialog({
   // The tap guard (lib/use-pay-arm.ts): Send is off for 0.7 s after it first
   // shows. This dialog opens payable (the saved zap default, else 100), and
   // its Send is where the opener's finger may still be. Counted from Send's
-  // first frame (`canZap`), not the dialog's: the playlist ZAP and the clip ZAP
-  // open it before the maker's address is read, and Send appears when the
-  // address does.
+  // first frame (`canZap`), not the dialog's: it opens before the payee's
+  // address is read, and Send appears when the address does.
   const sendArm = usePayArm(PAY_ARM_MS, canZap);
 
   async function onZap(press?: { timeStamp?: number }) {
@@ -250,7 +249,7 @@ export function ZapDialog({
         </header>
         {!canZap && payeePending && (
           <p className="text-sm text-muted" role="status" data-zap-payee-pending>
-            Reading the maker&apos;s Lightning address from their Nostr profile…
+            Reading the {eventId ? 'author' : 'maker'}&apos;s Lightning address from their Nostr profile…
           </p>
         )}
         {!canZap && !payeePending && (

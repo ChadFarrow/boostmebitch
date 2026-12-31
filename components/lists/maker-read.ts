@@ -1,6 +1,7 @@
-// The read of a MAKER's kind:0 that a ⚡ ZAP pays from: the playlist maker's
-// (`maker-zap.tsx`) and the clip maker's (`components/clips/clip-zap.tsx`).
-// One copy, so the two surfaces cannot disagree about what "this maker has no
+// The read of a kind:0 that a ⚡ ZAP pays from: the playlist maker's
+// (`maker-zap.tsx`), the clip maker's (`components/clips/clip-zap.tsx`) and,
+// by a rule of its own (`readAuthor`), a note author's (`components/note-zap.tsx`).
+// One copy, so the surfaces cannot disagree about what "this person has no
 // Lightning address" means. docs/money-boosts.md, "A playlist maker's ZAP" and
 // "A clip maker's ZAP".
 //
@@ -8,6 +9,7 @@
 // page grew the second ZAP.
 
 import { fetchProfileDetailed } from '@/lib/nostr';
+import { readPayee } from '@/lib/nostr/live-streams';
 import type { ProfileMetadata } from '@/lib/nostr/profile-metadata';
 
 export type MakerRead =
@@ -56,4 +58,16 @@ export async function readMaker(pubkey: string, onHint?: (h: MakerHint) => void)
   } catch {
     return { state: 'unread' };
   }
+}
+
+/**
+ * The same for the AUTHOR of a note, with the read of a Nostr live show's payee (`readPayees`): the
+ * newest kind:0 on the relays, the author's own ones too, and when none answers the address that a
+ * relay gave this device in the last 7 days. docs/money-boosts.md, "⚡ zap on a note".
+ */
+export async function readAuthor(pubkey: string): Promise<MakerRead> {
+  const { known, answered } = await readPayee(pubkey);
+  const address = known?.address;
+  if (address) return { state: 'found', ...(address.includes('@') ? { lud16: address } : { lud06: address }) };
+  return { state: answered ? 'none' : 'unread' };
 }
