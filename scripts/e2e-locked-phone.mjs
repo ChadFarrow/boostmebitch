@@ -29,7 +29,8 @@
 //   6. A full localStorage signs nobody out, and a sign-in made while it is full says
 //      in the account menu that it will not last.
 //   7. A key that did not open, on a page with another signer: that one is asked for
-//      nothing, and the app signs again when the key opens.
+//      nothing, and the app signs again when the key opens. A message sent just before
+//      that waits for the key and goes out once.
 //   8. A key that opens while the first profile load still runs: the profile loads again.
 //   9. The sentence of an old end goes with a sign-in that comes back by navigation.
 //  10. A signer that answers after the person signed out and in as somebody else.
@@ -409,14 +410,23 @@ await Promise.all([
     };
     const chat = () => [...relay.events.values()].filter((e) => e.kind === 1311 && e.tags.some((x) => x[1]?.includes(host.pk)));
     await say('hello one');
-    t.ok('a message that nothing can sign says so', await h.until(`/⚠/.test(${BOX}.closest('.border-t')?.innerText ?? '')`, 8000));
+    const says = `/⚠/.test(${BOX}.closest('.border-t')?.innerText ?? '')`;
+    // The app reads the key again for 30 s, and a press waits up to 10 s for it (`lateSigner`).
+    t.ok('a message that nothing can sign says so', await h.until(says, 14000));
     await wait(3000); // the lists of the page load are read by now
     t.equal('the other signer of the page is asked for nothing', await h.js('JSON.stringify(window.__extAsked)'), '[]');
     t.equal('...and nothing is published', chat().length, 0);
+    await h.js(`document.dispatchEvent(new Event('visibilitychange', { bubbles: true })), 1`); // seen again, still locked: the reads start again
+    await say('hello two');
+    await wait(1000);
+    t.ok('a message sent before the key opens waits', !(await h.js(says)) && chat().length === 0);
     await h.open();
     t.ok('the key opens: the app signs again', await until(async () => { try { return JSON.parse(await h.signs()).pubkey === who.pk; } catch { return false; } }, 6000));
-    await say('hello two');
-    t.ok('...and the message goes out, by this account', await until(() => chat().some((e) => e.pubkey === who.pk && e.content === 'hello two'), 8000), JSON.stringify(chat().map((e) => e.content)));
+    t.ok('...and the message that waited goes out, by this account', await until(() => chat().some((e) => e.pubkey === who.pk && e.content === 'hello two'), 8000), JSON.stringify(chat().map((e) => e.content)));
+    await h.until(`[...document.querySelectorAll('button')].some((b) => /^send$/i.test(b.innerText.trim()))`, 5000); // not '…' any more
+    await say('hello three');
+    t.ok('...and so does the next one', await until(() => chat().some((e) => e.pubkey === who.pk && e.content === 'hello three'), 8000), JSON.stringify(chat().map((e) => e.content)));
+    t.equal('...each of them once', chat().map((e) => e.content).sort(), ['hello three', 'hello two']);
   }),
 
   section('8', 'a key that opens while the first profile load still runs', async (h) => {

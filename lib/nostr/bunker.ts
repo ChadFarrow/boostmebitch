@@ -1119,6 +1119,8 @@ export function askSignerOnce<T>(ask: () => Promise<T>): Promise<T> {
   askingOnce = true;
   try { return ask(); } finally { askingOnce = false; }
 }
+/** Inside `askSignerOnce`, before its first `await`: nobody pressed for this request. */
+export const asksSignerOnce = (): boolean => askingOnce;
 
 /**
  * Re-issue a request the signer has QUEUED for the user's approval.

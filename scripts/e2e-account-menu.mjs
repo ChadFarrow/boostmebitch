@@ -166,7 +166,7 @@ for (const [w, h] of [[375, 667], [390, 844]]) {
 console.log('\n9. Streaming sats');
 {
   const WALLET = { 'bmb:webln_picked': 'balance', 'bmb:rail_pref': 'webln' };
-  const BOTH = { 'bmb:stream_mode': 'both', 'bmb:stream_rate': '50', 'bmb:stream_amount': '100' };
+  const TRACK = { 'bmb:stream_mode': 'track', 'bmb:stream_rate': '50', 'bmb:stream_amount': '10000' };
   /** A page with a wallet, and the menu open on it. The balance chip says that the wallet is there. */
   const open = async (extra = {}, path = '/listen') => {
     await P.start({ extra: { ...WALLET, ...extra }, path });
@@ -217,8 +217,9 @@ console.log('\n9. Streaming sats');
   t.ok('a number typed on the page counts in the menu', await until(`/^When on: 21 sats\\/min$/.test(${IN_MENU}?.querySelector('[data-row-value]')?.textContent ?? '')`, 3000), await js(`${IN_MENU}?.textContent`));
 
   for (const [why, extra, says] of [
-    ['both amounts, on', { ...BOTH, 'bmb:stream_on': '1' }, 'Pays 50 sats/min · 100 sats/track'],
-    ['both amounts, off', BOTH, 'When on: 50 sats/min · 100 sats/track'],
+    ['per track, on', { ...TRACK, 'bmb:stream_on': '1' }, 'Pays 10,000 sats/track'],
+    ['per track, off', TRACK, 'When on: 10,000 sats/track'],
+    ['a device that had both amounts on (alpha, 2026-12-29): per minute', { ...TRACK, 'bmb:stream_mode': 'both', 'bmb:stream_on': '1' }, 'Pays 50 sats/min'],
     ['on, with both amounts off', { 'bmb:stream_on': '1', 'bmb:stream_mode': 'none' }, 'Both amounts are off: pays nothing'],
     ['off, but one show streams', { 'bmb:stream_on:a': '1' }, 'When on: 10 sats/min. Already on for 1 show'],
     ['both amounts off, but one show has its own', { 'bmb:stream_on': '1', 'bmb:stream_mode': 'none', 'bmb:stream_on:a': '1', 'bmb:stream_mode:a': 'rate' }, 'Both amounts are off, but 1 show still streams'],
@@ -242,10 +243,10 @@ console.log('\n9. Streaming sats');
   // Then the longest words that the row has.
   for (const [w, h, long] of [[414, 896], [375, 667], [320, 568], [1280, 900], [414, 896, true], [375, 667, true], [320, 568, true]]) {
     await P.size(w, h, w < 1000);
-    await open({ ...PLAYING, ...BOTH, ...(long ? { 'bmb:stream_on:a': '1' } : { 'bmb:stream_on': '1' }) }); await wait(500);
+    await open({ ...PLAYING, ...TRACK, ...(long ? { 'bmb:stream_on:a': '1' } : { 'bmb:stream_on': '1' }) }); await wait(500);
     const m = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(), de = document.documentElement; return { need: m.scrollHeight, room: m.clientHeight, over: de.scrollWidth - de.clientWidth + m.scrollWidth - m.clientWidth,
       above: b.bottom <= document.querySelector('[data-mini-player]').getBoundingClientRect().top, low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
-    t.ok(`${w} x ${h}, something playing, both amounts${long ? ', off, one show on' : ''}: ${h > 600 ? 'the whole menu with no scroll' : 'no sideways scroll'}, targets of 44 px`, m.over === 0 && m.above && m.low >= 44 && (h < 600 || m.need <= m.room), JSON.stringify(m));
+    t.ok(`${w} x ${h}, something playing, an amount per track${long ? ', off, one show on' : ''}: ${h > 600 ? 'the whole menu with no scroll' : 'no sideways scroll'}, targets of 44 px`, m.over === 0 && m.above && m.low >= 44 && (h < 600 || m.need <= m.room), JSON.stringify(m));
     if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/menu-streaming-${w}${long ? '-long' : ''}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
   }
 }

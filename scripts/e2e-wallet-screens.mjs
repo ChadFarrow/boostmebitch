@@ -312,7 +312,8 @@ const PARKED = RECEIPTS ? [] : ['switch Public record of my streaming payments',
 // (all three switches said "Streaming payments" until then). Same controls,
 // right names: the second and third entries of each run were those two.
 // 2026-12-29: the unit menu went, on Chad's word ("Yes both and not the selector"): the
-// amount per track has its own field, and each of the two amounts its own switch.
+// amount per track has its own field, and each of the two amounts its own switch (one at a time
+// since 2026-12-30).
 // 2026-12-29: "Boost all, per track" went from the settings, on Chad's word ("Also remove this
 // setting - Boost all, per track"): its number is in the BOOST ALL window (e2e:boostdefault).
 const EXPECTED = {

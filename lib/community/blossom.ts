@@ -17,9 +17,8 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { readCappedJson } from '@/lib/capped-body';
 import { fetchLatestEventDetailed } from '@/lib/nostr/event-queries';
 import { resolvePublishRelays } from '@/lib/nostr/relays';
-import { activeNostr } from '@/lib/nostr/signer';
 import type { NostrIdentity } from '@/lib/nostr/auth';
-import { NoSignerError, withSignTimeout, type CommunitySigner } from './client';
+import { requestSigner, withSignTimeout, type CommunitySigner } from './client';
 import {
   BLOSSOM_SERVER_LIST_KIND, artUploadServers, artUploadSize, blossomServersFromTags, uploadedArtUrl,
 } from './rules';
@@ -176,8 +175,7 @@ export async function uploadPlaylistArt(
   userServers: readonly string[] = [],
   signer?: CommunitySigner,
 ): Promise<ArtUploadResult> {
-  const nostr = signer ?? activeNostr();
-  if (!nostr) throw new NoSignerError();
+  const nostr = await requestSigner(signer);
 
   const blob = await reencodeArt(file);
   const bytes = new Uint8Array(await blob.arrayBuffer());
