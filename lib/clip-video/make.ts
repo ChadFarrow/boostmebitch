@@ -164,7 +164,7 @@ function mediaUrl(raw: string): string {
 export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   // Drawn into the picture, where no later check can read it. The screen says it before; this is
   // for one that forgets.
-  if (textHoldsSecret([o.words.title, o.words.show, ...(o.spoken ?? []).map((l) => l.text)].join(' '))) throw new MakeError('secret');
+  if (textHoldsSecret([o.words.title, o.words.show, o.words.episode, ...(o.spoken ?? []).map((l) => l.text)].join(' '))) throw new MakeError('secret');
   const url = mediaUrl(o.url);
   if (typeof VideoEncoder === 'undefined' || typeof AudioDecoder === 'undefined') throw new MakeError('no-codecs');
   const look = LOOKS.find((l) => l.id === o.look)!;
@@ -325,7 +325,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
         trim: { start: startSec, end: endSec },
         showWarnings: false,
         // The host's own tags (title, artwork) stay out of a file the listener posts.
-        tags: { title: o.words.title },
+        tags: { title: o.words.title || o.words.episode || o.words.show },
         video: {
           codec: 'avc',
           quality: pictureQuality(width, height, PICTURE_BITS),

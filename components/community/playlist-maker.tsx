@@ -446,7 +446,7 @@ export function PlaylistMaker() {
         if (!live) return;
         if (r.state === 'deleted') { setDeleted('nostr-gone'); setFormOwner(owner); return; }
         if (r.state !== 'found') {
-          setLoadError(r.state === 'unreadable' ? 'The relays did not answer. Reload the page to try again.' : 'We could not find that playlist on the relays.');
+          setLoadError(m.cannotTell(r) ? 'The relays did not answer. Reload the page to try again.' : 'We could not find that playlist on the relays.');
           setFormOwner(owner);
           return;
         }

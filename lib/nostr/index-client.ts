@@ -222,7 +222,7 @@ import { nip19 } from 'nostr-tools';
 import { assembleFromBundle, type DiscoveredNote, type ReceivedZap } from './discover';
 import { shapeLiveStreams, type NostrLiveStream } from './live-streams';
 import { DEFAULT_RELAYS } from './relays';
-import { parseProfileContent } from './auth';
+import { parseProfileContent, type ProfileMetadata } from './auth';
 import { parseZapReceipts } from './zap-receipt';
 import { isTestBoostNote } from './test-boost-notes';
 import { storage } from '../storage';
@@ -303,6 +303,35 @@ export async function indexedZapsReceivedBy(pubkey: string): Promise<ReceivedZap
     zapperNpub: nip19.npubEncode(r.zapper),
     zapperProfile: profiles.get(r.zapper) ?? null,
   }));
+}
+
+/** Hex keys in one request: the proxy forwards 8,192 characters. */
+const PROFILES_PER_ASK = 100;
+
+/**
+ * The profiles of these people, for an outage of the relays: the index keeps one for everybody who
+ * boosted or is named in a boost, and the app's own relay has none (docs/nostr.md). Who is not in
+ * the answer is unknown and no miss: the index does not know everybody.
+ *
+ * NEVER WRITE THEM TO `storage.profile`. The index can hold an old profile, and a boost of a live
+ * stream takes the Lightning address of a cached one with no read (`resolveStreamV4V`).
+ */
+export async function indexProfiles(pubkeys: readonly string[]): Promise<Map<string, ProfileMetadata>> {
+  const out = new Map<string, ProfileMetadata>();
+  // Sorted: the same people make the same address, which the CDN keeps.
+  const all = [...new Set(pubkeys)].sort().slice(0, PROFILES_PER_ASK * 4);
+  const asks = Array.from({ length: Math.ceil(all.length / PROFILES_PER_ASK) }, (_, i) =>
+    ask<{ profiles?: unknown }>('/profiles', { pubkeys: all.slice(i * PROFILES_PER_ASK, (i + 1) * PROFILES_PER_ASK).join(',') }));
+  const asked = new Set(all);
+  for (const body of await Promise.all(asks)) {
+    if (!Array.isArray(body?.profiles)) continue;
+    for (const e of await verifyAll(body.profiles as Event[])) {
+      const meta = e.kind === 0 && asked.has(e.pubkey) ? parseProfileContent(e.content) : null;
+      if (!meta) continue;
+      out.set(e.pubkey, meta);
+    }
+  }
+  return out;
 }
 
 // --- profile name search (the @-mention picker) -----------------------------

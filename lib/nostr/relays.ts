@@ -2,7 +2,6 @@ import { withPool, QUERY_MAX_WAIT_MS } from './pool';
 import { storage } from '../storage';
 import type { NostrIdentity } from './auth';
 import { OWN_RELAY } from '../beta';
-import { bare } from './boost-relay';
 
 // Every read query in the app fans out to these, and `SimplePool.querySync` /
 // `collectEventsByAuthors` resolve on AGGREGATE eose — so a relay that connects
@@ -137,6 +136,11 @@ export async function fetchRelayList(
   });
 }
 
+/** A list with no `OWN_RELAY` in it: a link or a person's own list can name it, and then its "none"
+ *  or its old copy would count as the answer of a relay of the list. */
+export const besideOwn = (relays: string[]): string[] => (OWN_RELAY ? relays.filter((r) => hostOf(r) !== hostOf(OWN_RELAY!)) : relays);
+const hostOf = (url: string): string => { try { return new URL(url).host.replace(/\.(?=:|$)/, ''); } catch { return url; } };
+
 /**
  * Effective relay set for publishing the user's events.
  * - explicit localStorage override → used as-is (advanced users opt out of the
@@ -192,7 +196,7 @@ export function resolvePublishRelays(identity: NostrIdentity | null): string[] {
   // a malformed entry. If sanitizing empties the list, fall back to defaults.
   const chosen = override
     ? sanitizeRelays(override)
-    : sanitizeRelays([...write, ...DEFAULT_RELAYS]).filter((r) => !OWN_RELAY || bare(r) !== OWN_RELAY);
+    : besideOwn(sanitizeRelays([...write, ...DEFAULT_RELAYS]));
   return (chosen.length ? chosen : DEFAULT_RELAYS).slice(0, 20);
 }
 

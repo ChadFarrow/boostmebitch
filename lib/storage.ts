@@ -189,6 +189,7 @@ const KEYS = {
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
   ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
+  askedGone: 'bmb:asked_gone', // string[] — the addresses (`<kind>:<pubkey>:<d>`) of clips and playlists that somebody asked to remove here and that no relay removed yet. After an outage the app does not hand these to the other relays (lib/nostr/clips.ts, playlists.ts). Only on a site that uses the app's own relay. Not evictable.
   listSeenPrefix: 'bmb:list_seen', // + ':<pubkey>:<kind>[:<d>]' — { id, created_at }: the newest version of a list on Nostr that this device saw, for the lists that also live on the app's own relay (lib/nostr/own-list.ts). An older copy there is then no answer. No content, so it stays after a sign-out. Not evictable: without it an old copy can come back while the other relays are down.
   siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
@@ -268,7 +269,7 @@ const KEYS = {
   // switching streaming off doesn't destroy the number the user typed. Also the
   // prefixes for the per-show overrides `…:<podcastGuid|feedId>`.
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
-  streamMode: 'bmb:stream_mode',      // which of the two amounts are on: 'rate' (per minute), 'track', 'both', 'none'; absent = 'rate'. Show-scope entry overrides the global one, same precedence as the rate.
+  streamMode: 'bmb:stream_mode',      // which amount is on: 'rate' (per minute), 'track' or 'none'; absent = 'rate', and so is a 'both' of 2026-12-29 to 31 (`readStreamMode`). Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   streamName: 'bmb:stream_name',      // 'name' | 'anonymous' | 'none': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -1193,10 +1194,20 @@ const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : K
 interface SignedEvent { id: string; pubkey: string; created_at: number; kind: number; tags: string[][]; content: string; sig: string }
 /** Every kept removal of this account but the one of the list that `e` belongs to, and `more`. */
 function saveOwnRemovals(e: SignedEvent, more: SignedEvent[]): void {
-  const list = ({ kind, tags }: SignedEvent) => `${kind}:${tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
-  const left = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
+  // A kind 5 is about its own few events: each one stays.
+  const list = ({ kind, tags, id }: SignedEvent) => `${kind}:${kind === 5 ? id : tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
+  const all = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
+  // Counted apart: many likes that were taken back must not push out the removal of a list.
+  const left = [...all.filter((x) => x.kind !== 5).slice(-50), ...all.filter((x) => x.kind === 5).slice(-50)];
   const key = `${KEYS.ownRemovalsPrefix}:${e.pubkey}`;
   if (left.length) safeSet(key, JSON.stringify(left)); else safeRemove(key);
+}
+
+function askedGone(): string[] {
+  try {
+    const v: unknown = JSON.parse(safeGet(KEYS.askedGone) ?? '[]');
+    return Array.isArray(v) ? v.filter((a): a is string => typeof a === 'string') : [];
+  } catch { return []; }
 }
 
 const listSeenKey = (pubkey: string, kind: number, d?: string) => [KEYS.listSeenPrefix, pubkey, kind, ...(d === undefined ? [] : [d])].join(':');
@@ -2390,7 +2401,7 @@ export const storage = {
     set: (pubkey: string, kind: number, d: string | undefined, v: { id: string; created_at: number }): boolean =>
       safeSet(listSeenKey(pubkey, kind, d), JSON.stringify(v)),
   },
-  /** The removals of a list that the app's own relay does not have yet: signed events, one per list. */
+  /** The removals that the app's own relay does not have yet: signed events, one per list, and each kind 5. */
   ownRemovals: {
     get: (pubkey: string): SignedEvent[] => {
       try {
@@ -2400,6 +2411,16 @@ export const storage = {
     },
     put: (e: SignedEvent): void => saveOwnRemovals(e, [e]),
     drop: (e: SignedEvent): void => saveOwnRemovals(e, []),
+  },
+  /** What somebody asked to remove and that still stands somewhere, by address. */
+  askedGone: {
+    has: (address: string): boolean => askedGone().includes(address),
+    set: (address: string, on: boolean): void => {
+      const was = askedGone();
+      if (was.includes(address) === on) return;
+      const left = [...was.filter((a) => a !== address), ...(on ? [address] : [])].slice(-200);
+      if (left.length) safeSet(KEYS.askedGone, JSON.stringify(left)); else safeRemove(KEYS.askedGone);
+    },
   },
   /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
   siteSettings: {
@@ -2913,8 +2934,8 @@ export const storage = {
     //
     // The rate path pays `rate × time`, so a six-minute song earns three times
     // what a two-minute one does. Per-track pays both the same, which is how a
-    // listener thinks about what a song is worth. The mode says which of the
-    // two are ON: either, both or neither (`streamTick` has the rule for both).
+    // listener thinks about what a song is worth. The mode says which one is
+    // ON, or neither. Never both (Chad, 2026-12-30; docs/streaming.md).
     //
     // Mode and amount are their own keys, and the amount is deliberately NOT
     // stored in `streamRate`: the two numbers mean different things and each
