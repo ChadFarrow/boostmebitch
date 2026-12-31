@@ -21,6 +21,7 @@
 //             does not win over the newer one of the others.
 //   hidden    a clip saved in an outage, then hidden, deleted or changed on the site: the others never
 //             hear of it, and its removal goes to this relay alone.
+//   asked     ...or that its maker asked to remove in the outage: it stays where it is.
 //   unseen    ...and a DELETE as the first press after the outage sends nothing to them first.
 //   twice     two outages in one tab.   named: a link that names this relay as a source.
 //   stranger  a playlist of a stranger that a visitor opens is not sent there.
@@ -72,8 +73,10 @@ const { tallyLikes } = await import('../lib/nostr/like-tally.ts');
 const { fetchEpisodeNotes, fetchProfilesFor } = await import('../lib/nostr/discover.ts');
 const { fetchProfile, fetchProfileDetailed } = await import('../lib/nostr/profile.ts');
 const { sendRemovals } = await import('../lib/nostr/own-list.ts');
+const { besideOwn } = await import('../lib/nostr/relays.ts');
 const pl = await import('../lib/nostr/playlists.ts');
 const cl = await import('../lib/nostr/clips.ts');
+const { buildClipTombstone } = await import('../lib/nostr/clip-event.ts');
 const records = await import('../lib/nostr/quiet-record-run.ts');
 
 const t = checker();
@@ -285,6 +288,66 @@ const CASES = {
       t.equal('...and nothing follows it', theirs(), 0);
     }
   },
+  /** Asked to go while every other relay was gone: "Still on Nostr". The app does not hand it on after that. */
+  async asked(w) {
+    if (![32333, 35333].includes(w.post.kept) || REAL) return 'only a playlist or a clip goes to the others later';
+    const theirs = () => FOUR.flatMap((r) => net.get(r).got.filter((e) => e.pubkey === me.id.pubkey)).length;
+    await network({ others: 'gone' });
+    await w.send();
+    await on([OWN], w.note.id);
+    t.equal('an outage: the person hears that it is not removed', await w.post.remove(w).then(() => null, () => 'an error'), 'an error');
+    await network({});
+    await w.shows();
+    await quiet();
+    t.equal('the others are back: a look sends it to nobody', theirs(), 0);
+    if (w.words) await cl.sendClip(w.clip, me.id, ['clip', 'note']);
+    else {
+      const { event } = await pl.fetchNostrPlaylist(w.naddr, { fresh: true });
+      await pl.saveNostrPlaylist(w.naddr, draft('Kept after all'), { createdAt: event.created_at, id: event.id }, me.id);
+    }
+    t.ok('...until the person sends it again', await until(() => FOUR.every((r) => w.serves(r))));
+  },
+  /** Four things that a removal or a look must not get wrong about a clip. */
+  async clipwise(w) {
+    if (w.post.kept !== 35333 || REAL) return 'only a clip';
+    const theirs = (kind) => FOUR.flatMap((r) => net.get(r).got.filter((e) => e.pubkey === me.id.pubkey && e.kind === kind)).length;
+    await network({ others: 'gone' });
+    await w.send();
+    await on([OWN], w.words.id);
+    await network({ own: 'silent' });
+    t.equal('this relay does not answer: nobody says that the clip is not on Nostr', (await w.post.remove(w)).state, 'unknown');
+
+    await w.fresh();
+    await network({ others: 'gone' });
+    await w.send();
+    await on([OWN], w.words.id);
+    await network({ others: 'gone', but: FOUR[0] });
+    await w.post.remove(w);
+    await quiet();
+    t.ok('one relay is back and has none, three are gone: the removal goes out to all that are there', net.get(FOUR[0]).got.some((e) => e.kind === 5));
+
+    await w.fresh();
+    await w.send();
+    await on(FIVE, w.words.id);
+    const v1 = net.get(OWN).relay.events.get(w.note.id);
+    const v2 = finalizeEvent({ kind: v1.kind, created_at: v1.created_at + 60, content: v1.content, tags: v1.tags.map((x) => (x[0] === 'title' ? ['title', 'Second'] : x)) }, me.sk);
+    for (const r of FOUR) hold(r, v2);
+    const before = theirs(35333);
+    await w.shows();
+    t.equal('this relay has an older one: it gets the newest, and nobody else does', [await on([OWN], v2.id), theirs(35333) - before], [true, 0]);
+
+    await w.fresh();
+    await network({ others: 'gone' });
+    await w.send();
+    await on([OWN], w.words.id);
+    const tomb = finalizeEvent(buildClipTombstone(w.clip, nowSec() + 1, clientTag()), me.sk);
+    for (const r of FIVE) hold(r, tomb);
+    net.get(OWN).relay.events.delete(w.note.id); // a real relay keeps the newest only
+    await network({});
+    t.equal('the clip is removed', (await cl.readClipEvents(me.id)).own.get(w.clip).event, null);
+    await quiet();
+    t.equal('...and its note stayed: it goes to nobody', theirs(1), 0);
+  },
   /** Two outages in one tab: what was saved in the second one goes to the others too. */
   async twice(w) {
     if (w.post.kept !== 32333 || REAL) return 'only a playlist';
@@ -305,6 +368,7 @@ const CASES = {
     if (w.post.kept !== 32333 || REAL) return 'only a playlist has a link with relays in it';
     const link = pl.encodePlaylistNaddr(me.id.pubkey, uuid(), [`${OWN}/`]);
     t.equal('a link that names this relay: there is none', (await pl.fetchNostrPlaylist(link, { fresh: true })).state, 'missing');
+    for (const u of [`${OWN}/?x=1`, OWN]) t.equal(`...${u} is no relay of the list`, besideOwn([u, FOUR[0]]), [FOUR[0]]);
     await network({ others: 'gone' });
     t.equal('...and in an outage nobody knows', (await pl.fetchNostrPlaylist(link, { fresh: true })).state, 'unreadable');
   },
@@ -486,6 +550,9 @@ if (!ONLY.length || ONLY.includes('rest')) {
     t.equal('each kind 5, and the last one of a list', storage.ownRemovals.get(p.id.pubkey).map((e) => all.findIndex((x) => x.id === e.id)).sort(), [0, 1, 3]);
     for (const e of all) storage.ownRemovals.drop(e);
     t.equal('...each goes when it is there', storage.ownRemovals.get(p.id.pubkey), []);
+    storage.ownRemovals.put(all.find((e) => e.kind !== 5));
+    for (let i = 0; i < 60; i++) storage.ownRemovals.put({ ...all.find((e) => e.kind === 5), id: `like-${i}` });
+    t.ok('60 likes that were taken back do not push out the removal of a list', storage.ownRemovals.get(p.id.pubkey).some((e) => e.kind !== 5));
   }
 
   console.log('\n--- Names ---');

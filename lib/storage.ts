@@ -189,6 +189,7 @@ const KEYS = {
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
   ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
+  askedGone: 'bmb:asked_gone', // string[] — the addresses (`<kind>:<pubkey>:<d>`) of clips and playlists that somebody asked to remove here and that no relay removed yet. After an outage the app does not hand these to the other relays (lib/nostr/clips.ts, playlists.ts). Only on a site that uses the app's own relay. Not evictable.
   listSeenPrefix: 'bmb:list_seen', // + ':<pubkey>:<kind>[:<d>]' — { id, created_at }: the newest version of a list on Nostr that this device saw, for the lists that also live on the app's own relay (lib/nostr/own-list.ts). An older copy there is then no answer. No content, so it stays after a sign-out. Not evictable: without it an old copy can come back while the other relays are down.
   siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
@@ -1195,9 +1196,18 @@ interface SignedEvent { id: string; pubkey: string; created_at: number; kind: nu
 function saveOwnRemovals(e: SignedEvent, more: SignedEvent[]): void {
   // A kind 5 is about its own few events: each one stays.
   const list = ({ kind, tags, id }: SignedEvent) => `${kind}:${kind === 5 ? id : tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
-  const left = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more].slice(-50);
+  const all = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
+  // Counted apart: many likes that were taken back must not push out the removal of a list.
+  const left = [...all.filter((x) => x.kind !== 5).slice(-50), ...all.filter((x) => x.kind === 5).slice(-50)];
   const key = `${KEYS.ownRemovalsPrefix}:${e.pubkey}`;
   if (left.length) safeSet(key, JSON.stringify(left)); else safeRemove(key);
+}
+
+function askedGone(): string[] {
+  try {
+    const v: unknown = JSON.parse(safeGet(KEYS.askedGone) ?? '[]');
+    return Array.isArray(v) ? v.filter((a): a is string => typeof a === 'string') : [];
+  } catch { return []; }
 }
 
 const listSeenKey = (pubkey: string, kind: number, d?: string) => [KEYS.listSeenPrefix, pubkey, kind, ...(d === undefined ? [] : [d])].join(':');
@@ -2401,6 +2411,16 @@ export const storage = {
     },
     put: (e: SignedEvent): void => saveOwnRemovals(e, [e]),
     drop: (e: SignedEvent): void => saveOwnRemovals(e, []),
+  },
+  /** What somebody asked to remove and that still stands somewhere, by address. */
+  askedGone: {
+    has: (address: string): boolean => askedGone().includes(address),
+    set: (address: string, on: boolean): void => {
+      const was = askedGone();
+      if (was.includes(address) === on) return;
+      const left = [...was.filter((a) => a !== address), ...(on ? [address] : [])].slice(-200);
+      if (left.length) safeSet(KEYS.askedGone, JSON.stringify(left)); else safeRemove(KEYS.askedGone);
+    },
   },
   /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
   siteSettings: {

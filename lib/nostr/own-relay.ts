@@ -130,7 +130,8 @@ export function anyConnected(pool: SimplePool, relays: readonly string[]): boole
  *
  * `reached`, `answered` and `complete` speak of `relays` alone: this one holds the posts of this app
  * since it opened and no more, so "there is none" is never its word. `ownOnly`: the ids that no
- * other relay gave. `before`: a write follows this read, so the relay always gets its second.
+ * other relay gave. `ownSilent`: this one did not answer, so it can hold more. `before`: a write
+ * follows this read, so the relay always gets its second.
  */
 export async function collectBesideOwn(
   relays: string[],
@@ -138,14 +139,15 @@ export async function collectBesideOwn(
   maxWait?: number,
   expect?: ReadExpectation,
   before = false,
-): Promise<DetailedCollect & { ownOnly: Set<string> }> {
+): Promise<DetailedCollect & { ownOnly: Set<string>; ownSilent: boolean }> {
   const url = ownRelay();
   const until = Date.now() + OWN_READ_WAIT_MS;
   let own: Event[] = [];
-  const ask = url ? collectEventsDetailed([url], filter, maxWait, expect).then((r) => { own = r.events; }, () => {}) : null;
+  let ownSilent = !!url;
+  const ask = url ? collectEventsDetailed([url], filter, maxWait, expect).then((r) => { own = r.events; ownSilent = !r.complete; }, () => {}) : null;
   const main = await collectEventsDetailed(url ? besideOwn(relays) : relays, filter, maxWait, expect);
   if (ask) await (main.reached ? waitBeside(ask, until, before) : ask);
   const theirs = new Set(main.events.map((e) => e.id));
   const more = own.filter((e) => !theirs.has(e.id));
-  return { ...main, events: [...main.events, ...more], ownOnly: new Set(more.map((e) => e.id)) };
+  return { ...main, events: [...main.events, ...more], ownOnly: new Set(more.map((e) => e.id)), ownSilent };
 }

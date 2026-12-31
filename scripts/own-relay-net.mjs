@@ -120,7 +120,7 @@ const { withPool } = await import('../lib/nostr/pool.ts');
 export const network = async (modes) => {
   await quiet();
   await withPool([], async (pool) => pool.close([...net.keys()]));
-  for (const [at, n] of net) n.mode = (at === OWN ? modes.own : modes.others) ?? 'ok';
+  for (const [at, n] of net) n.mode = (at === OWN ? modes.own : at !== modes.but && modes.others) || 'ok';
   // The wait of a second for a slow one is off for a minute after it was late (`waitBeside`).
   later(61_000);
 };

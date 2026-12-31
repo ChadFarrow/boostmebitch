@@ -11,6 +11,8 @@
 // relays for the player.
 
 import { nip19, type Event } from 'nostr-tools';
+import { OWN_RELAY } from '../beta';
+import { storage } from '../storage';
 import type { Episode, Podcast } from '../types';
 import type { PlaylistResponse } from '../podcast-meta';
 import { fnvHash, httpUrl, playlistRowId } from '../util';
@@ -230,6 +232,8 @@ async function readPlaylist(p: NostrPlaylistPointer, mayPassOn = true): Promise<
    *  playlists that a visitor opens are of strangers. */
   const passOn = () => {
     if (!mayPassOn || !complete || rebroadcast.has(word.id)) return;
+    // Somebody asked to remove it, and no relay did. It stays where it is until the next press.
+    if (!gone && !newest.tags.some((t) => t[0] === 'deleted') && storage.askedGone.has(p.address)) return;
     rebroadcast.add(word.id);
     void publishSignedEvent(asSigned(word), answered, 'all', undefined, onlyOwn ? ownSend() : null).catch(() => {});
   };
@@ -310,6 +314,7 @@ async function send(template: PlaylistTemplate | { kind: number; created_at: num
 
 /** The read cache now holds what this tab just wrote. */
 function remember(address: string, r: NostrPlaylistRead): void {
+  storage.askedGone.set(address, false);
   reads.set(address, { at: Date.now(), p: Promise.resolve(r) });
 }
 
@@ -402,6 +407,7 @@ export async function playlistEntry(pubkey: string, d: string, now?: PointerDraf
 export async function deleteNostrAddress(d: string, identity: NostrIdentity, signal?: AbortSignal,
   opts: { onlyIfPresent?: boolean; unread?: 'delete' | 'skip' } = {}): Promise<'sent' | 'none' | 'unknown'> {
   const address = playlistAddress(identity.pubkey, d);
+  if (OWN_RELAY) storage.askedGone.set(address, true);
   const r = await readOwn(identity.pubkey, d, false);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes, unless told not to.

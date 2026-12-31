@@ -5,7 +5,7 @@
 // `./clip-event.ts`; this module only moves events. docs/feeds.md, "Clips on Nostr".
 //
 // NOTHING HERE RUNS BY ITSELF except a removal that follows the maker's own DELETE or
-// "Hide name". A send is always one press for one clip (Chad, 2026-12-20: "we should not be
+// "Hide name", and what a relay missed in an outage (`passOn`). A send is always one press for one clip (Chad, 2026-12-20: "we should not be
 // just sending stuff to Nostr for the user"). Only the signed-in account signs: no function
 // takes a signer, so the guest key and the site key can never sign a clip.
 
@@ -15,6 +15,7 @@ import { clientTag } from '../brand';
 import { clipEventUrl } from '../clip-links';
 import { CLIP_EVENTS_ON } from '../clips-flag';
 import { fetchClip } from '../community/clip-client';
+import { storage } from '../storage';
 import { clipDisplayTitle, clipRangeLabel, clipTimeLabel, type StoredClip } from '../community/clip-rules';
 import type { NostrIdentity } from './auth';
 import { siteLandingUrl } from './boost-notes';
@@ -30,7 +31,7 @@ import { afterList, asSigned } from './own-list';
 import { deletedByKind5, newerThan, newestPlaylistEvent, nextCreatedAt } from './playlist-event';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import { publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
-import { fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
+import { DEFAULT_RELAYS, fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
 
 /** What the maker's relays hold of their own clips, by clip id. */
 export interface ClipEventsRead {
@@ -41,6 +42,8 @@ export interface ClipEventsRead {
   complete: boolean;
   /** The clips that stand on the app's own relay alone, with their notes. */
   ownOnly?: Set<string>;
+  /** That relay did not answer. `complete` speaks of the others alone. */
+  ownSilent?: boolean;
 }
 
 /** An event that went out: how many relays took it, and one line per relay that did not. */
@@ -148,23 +151,25 @@ async function passOn(mine: Beside, posts: Beside, kind5s: Event[], read: ClipEv
   const out = (e: Event, to: string[]) => void publishSignedEvent(asSigned(e), to, 'all', undefined, ownSend()).catch(() => {});
   for (const id of new Set([...read.own.keys(), ...read.notes.keys()])) {
     const versions = mine.events.filter((e) => e.tags.find((t) => t[0] === 'd')?.[1] === id);
-    const missed = versions.some((e) => mine.ownOnly.has(e.id));
-    const clip = read.own.get(id)?.event;
-    if (missed && !clip) {
+    const at = read.own.get(id);
+    const clip = at?.event;
+    const held = clip && mine.ownOnly.has(clip.id) ? clip : null;
+    if (!held && versions.some((e) => mine.ownOnly.has(e.id))) {
       const newest = newestPlaylistEvent(versions)!;
       const word = kind5s.find((k) => deletedByKind5(newest, clipAddress(pubkey, id), [k])) ?? newest;
-      if (passedOn.has(word.id)) continue;
+      if (!passedOn.has(word.id)) out(word, !clip && versions.some((e) => !mine.ownOnly.has(e.id)) ? mine.answeredRelays : []);
       passedOn.add(word.id);
-      out(word, versions.some((e) => !mine.ownOnly.has(e.id)) ? mine.answeredRelays : []);
-      continue;
     }
+    // The clip is removed, or its maker asked for that and no relay did it.
+    const asked = () => storage.askedGone.has(clipAddress(pubkey, id));
+    if ((at && !clip) || asked()) continue;
     const notes = (read.notes.get(id) ?? []).filter((e) => posts.ownOnly.has(e.id) && e.created_at > nowSec() - NOTE_AGAIN_SEC);
-    const live = [...(missed && clip ? [clip] : []), ...notes].filter((e) => !passedOn.has(e.id));
+    const live = [...(held ? [held] : []), ...notes].filter((e) => !passedOn.has(e.id));
     if (!live.length) continue;
     for (const e of live) passedOn.add(e.id);
     // A changed clip does not go out either: SEND AGAIN makes the version that the site has.
     const same = await siteClip(id, pubkey).then((c) => !clip || clipNostrState({ event: clip, at: 0 }, true, clipEventDraft(c)) === 'saved', () => false);
-    for (const e of live) if (same) out(e, mine.answeredRelays); else passedOn.delete(e.id);
+    for (const e of live) if (same && !asked()) out(e, mine.answeredRelays); else passedOn.delete(e.id);
   }
 }
 
@@ -185,10 +190,13 @@ async function readOn(relays: string[], pubkey: string, mayPassOn = true): Promi
     own: ownClipEvents(mine.events, dels.events, pubkey, { newerThan, deletedByKind5 }),
     notes: ownClipNotes(posts.events, kind5s, pubkey),
     complete: [mine, posts, dels, ...more].every((r) => r.complete),
+    ownSilent: [mine, posts].some((r) => r.ownSilent),
   };
   if (read.complete) {
     const elsewhere = new Set(mine.events.filter((e) => !mine.ownOnly.has(e.id)).map((e) => e.tags.find((t) => t[0] === 'd')?.[1]));
-    read.ownOnly = new Set([...read.own.keys(), ...read.notes.keys()].filter((id) => !elsewhere.has(id)
+    // A relay that is down counts for nothing in `complete`. One of the app's own can hold the clip.
+    const all = [mine, posts].every((r) => relays.every((u) => !DEFAULT_RELAYS.includes(u) || r.answeredRelays.includes(u)));
+    read.ownOnly = new Set([...read.own.keys(), ...read.notes.keys()].filter((id) => all && !elsewhere.has(id)
       && (read.notes.get(id) ?? []).every((n) => posts.ownOnly.has(n.id))));
     if (mayPassOn) void passOn(mine, posts, dels.events, read, pubkey);
   }
@@ -301,6 +309,7 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
     const { notes, complete } = await readShared(relays, pubkey, draft.url);
     return { own: new Map(), notes: new Map([[id, notes]]), complete };
   };
+  if (owner) storage.askedGone.set(clipAddress(owner, id), false);
   let read = fresh && !shared ? none : await look();
   let at = clipStateIn(read, stored);
   // Asked again after each signature: a signer can wait minutes, and "Hide name" or DELETE in
@@ -373,16 +382,20 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
  * one for a clip that was never sent would publish exactly what "Hide name" hides. `absent`:
  * every relay answered and none has it. `unknown`: nothing found, but not every relay answered.
  * For the same reason a clip that stands on the app's own relay alone is removed there alone.
+ *
+ * Until it is removed, the press stands: no look hands the clip to a relay that lacks it (`passOn`).
  */
 export async function removeClipEvent(id: string, identity: NostrIdentity, wait?: () => AbortSignal):
   Promise<{ state: 'absent' | 'unknown' } | ({ state: 'removed'; at: number; sure: boolean } & ClipSent)> {
   if (!CLIP_EVENTS_ON) return { state: 'absent' };
+  const address = clipAddress(identity.pubkey, id);
+  if (OWN_RELAY) storage.askedGone.set(address, true);
   const all = await clipRelays(identity);
   const read = await readOn(all, identity.pubkey, false);
   const relays = read.ownOnly?.has(id) ? [] : all;
   const own = read.own.get(id);
   const notes = (read.notes.get(id) ?? []).map((e) => e.id);
-  if (!own?.event && !notes.length) return { state: read.complete ? 'absent' : 'unknown' };
+  if (!own?.event && !notes.length) return { state: read.complete && !read.ownSilent ? 'absent' : 'unknown' };
   let at = nowSec();
   let tomb: ClipSent | null = null;
   let tombRefused: string[] = [];
@@ -404,6 +417,7 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
   // With no note, the tombstone's answer is the one that counts: a relay that took it no longer
   // serves the clip, whatever it does with a kind 5. A note has only the kind 5.
   const said: ClipSent = tomb && !notes.length ? tomb : { accepted: del.acceptedRelays.length, refused: [...new Set([...del.refused, ...(tomb?.refused ?? tombRefused)])] };
+  storage.askedGone.set(address, false);
   // A relay that did not answer can hold a note this read never saw.
   return { state: 'removed', at, sure: read.complete, ...said };
 }
