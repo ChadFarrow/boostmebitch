@@ -329,6 +329,12 @@ export interface Episode {
    * is a comparison with the previous row.
    */
   playlistPlays?: number;
+  /**
+   * NEW EPISODES only: the guid of the favorited podcast playlist that brought
+   * this row. Its show is then often not a favorite, so this is what keeps the
+   * row on the list (`pruneNewRows`) and what the row's line names.
+   */
+  viaPlaylist?: string;
   /** Podcast 2.0 <podcast:liveItem> status. Set on items returned by PI's
    *  /episodes/live endpoint. We filter out 'ended' upstream, so only
    *  'live' and 'pending' should ever reach the client. */
@@ -631,6 +637,8 @@ export interface FavoritePodcast {
 export type EarlierRow = Pick<
   Episode,
   'id' | 'guid' | 'feedId' | 'title' | 'datePublished' | 'duration' | 'image' | 'enclosureUrl' | 'enclosureType'
+  // The last two only beside `viaPlaylist`: its show is often not a favorite.
+  | 'viaPlaylist' | 'podcastGuid' | 'feedTitle'
 > & {
   /** It stood in NEW EPISODES on this device, so the per-show limit never drops it. */
   own?: true;
@@ -712,6 +720,29 @@ export interface NewEpisodeMarks {
    * so a re-favorited show is asked again. Absent reads as `{}`.
    */
   seeded?: Record<string, number>;
+  /** podcastGuid -> what this device knows of a favorite read as a PLAYLIST. */
+  playlists?: Record<string, PlaylistMark>;
+  /** Playlists that the last pass had no place for. Absent reads as 0. */
+  listsLeft?: number;
+}
+
+/**
+ * The mark of a podcast playlist. Its feed is a list of references with no
+ * date, so "new" is "not in `seen`", never "after a date".
+ */
+export interface PlaylistMark {
+  /** Unix seconds of the last ask, answered or not. The stalest is asked first. */
+  at: number;
+  /** The references already dealt with: `playlistRefKey`s joined with a dot.
+   *  Absent: this feed has never been read as a podcast playlist. */
+  seen?: string;
+  /** Reference -> when Podcast Index first did not hold it, unix seconds. */
+  wait?: Record<string, number>;
+  /** Do not ask the feed's host before this, unix seconds: the feed is no
+   *  podcast playlist, or a feed never read as one does not answer. */
+  next?: number;
+  /** Reads that failed since the last answer, for a feed never read as one. */
+  fails?: number;
 }
 
 /**

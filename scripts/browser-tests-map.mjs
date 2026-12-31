@@ -207,6 +207,7 @@ export const TESTS = {
   boostdraft: { needs: ['pi'] },
   feedbuttons: { needs: ['pi'] },
   earlier: { needs: ['pi'] },
+  newplaylist: { needs: ['pi'] },
   weblnrail: { needs: ['pi'] },
   weblnprompt: { needs: ['pi'] },
   splitsrow: { needs: ['pi'] },

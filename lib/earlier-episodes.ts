@@ -1,7 +1,7 @@
 import { useApp } from './store';
 import { storage } from './storage';
 import { splitNewEpisodeRows } from './tabs';
-import { EARLIER_MAX_FEEDS, mapLimit, mergeEarlierRows, packEarlierRow } from './util';
+import { EARLIER_MAX_FEEDS, mapLimit, mergeEarlierRows, packEarlierRow, rowIsFollowed } from './util';
 import { readCappedJson } from './capped-body';
 import { createObservable } from './pubsub';
 import type { EarlierRecord, EarlierRow, Episode, FavoritePodcast } from './types';
@@ -65,6 +65,12 @@ export function noteFetchedEpisodes(npub: string | null, episodes: readonly Epis
   if (found.length) write(npub, { ...record, rows: mergeEarlierRows(record.rows, found, Date.now()) });
 }
 
+/** The show of a row that a playlist brought, for a show that is no favorite. */
+export function showOfRow(e: Episode | EarlierRow): FavoritePodcast | undefined {
+  if (!e.viaPlaylist) return undefined;
+  return { id: e.feedId, podcastGuid: e.podcastGuid ?? '', title: e.feedTitle, image: e.image, addedAt: 0 };
+}
+
 /** The followed shows EARLIER lists: Podcast Index id -> the favorite. */
 export function followedShows(favorites: Readonly<Record<string, FavoritePodcast>>): Map<number, FavoritePodcast> {
   const all = Object.values(favorites).filter((f) => f.id > 0).map((f) => ({ feedId: f.id, fav: f }));
@@ -87,7 +93,8 @@ export async function fillEarlier(npub: string | null, force = false): Promise<v
   // Not over a library that could not be read in full.
   if (app.favoritesSync !== 'degraded' && Object.keys(before.filled).some((id) => !followed.has(Number(id)))) {
     const mine = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).filter(([id]) => followed.has(Number(id))));
-    before = { rows: before.rows.filter((r) => followed.has(r.feedId)), filled: mine(before.filled), missed: mine(before.missed) };
+    const guids = new Set([...followed.values()].map((f) => f.podcastGuid));
+    before = { rows: before.rows.filter((r) => rowIsFollowed(r, followed, guids)), filled: mine(before.filled), missed: mine(before.missed) };
     write(npub, before);
   }
   const now = nowSec();

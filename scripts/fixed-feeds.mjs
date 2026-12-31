@@ -22,6 +22,7 @@ const MEDIA = `http://media.${DOMAIN}`;
 export const SMALL_COVER = `https://media.${DOMAIN}/small.png`;
 const NEWEST = Math.floor(Date.UTC(2026, 0, 31) / 1000);
 const DAY = 86_400;
+const DAY_MS = DAY * 1000;
 
 const shows = [];
 /** One show: `items` newest first for a podcast, in track order for an album. */
@@ -161,6 +162,16 @@ export const SAVE_SHOW = show('save-show', {
   ],
 });
 
+/** A show whose newest episode is always two days old, for what counts as new. */
+export const FRESH_SHOW = show('fresh-show', {
+  title: 'Two Days Ago', items: talk('Fresh Hour', 3).map((it, i) => ({ ...it, at: Math.floor(Date.now() / DAY_MS) * DAY - (i * 7 + 2) * DAY })),
+});
+/** A podcastL list, oldest first, that Podcast Index holds as a `podcast` with no episode (as it does most of them). */
+export const FILED_LIST = show('filed-list', {
+  title: 'Kept By Hand', author: 'A Curator', medium: 'podcastL', piMedium: 'podcast',
+  list: [TALK_A.items[3], TALK_C.items[2], FRESH_SHOW.items[1], FRESH_SHOW.items[0]].map(remote),
+});
+
 // ---- the feeds' documents ---------------------------------------------------------------------------
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const hostUrl = (S, path) => `${new URL(S.url).origin}/${path}`;
@@ -199,7 +210,7 @@ function documentAt(u) {
 // ---- what Podcast Index says about them ---------------------------------------------------------------
 const piValue = (S) => ({ model: { type: 'lightning', method: 'keysend', suggested: '0.00000005000' }, destinations: [{ name: S.author, address: S.node, type: 'node', split: 100 }] });
 const piFeed = (S) => ({
-  id: S.id, podcastGuid: S.guid, title: S.blank ? '' : S.title, author: S.author, medium: S.medium.toLowerCase(), url: S.url, originalUrl: S.url, image: S.image, artwork: S.image, description: 'Invented for a test.',
+  id: S.id, podcastGuid: S.guid, title: S.blank ? '' : S.title, author: S.author, medium: S.piMedium ?? S.medium.toLowerCase(), url: S.url, originalUrl: S.url, image: S.image, artwork: S.image, description: 'Invented for a test.',
   dead: 0, lastHttpStatus: 200, episodeCount: S.items.length, newestItemPubdate: S.items[0]?.at ?? NEWEST, value: piValue(S),
 });
 const piEpisode = (it, S = it.show) => ({
