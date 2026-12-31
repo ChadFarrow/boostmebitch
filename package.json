@@ -209,6 +209,7 @@
     "e2e:qrretry": "node scripts/e2e-qr-pairing-retry.mjs",
     "e2e:twosigners": "node scripts/e2e-two-signers.mjs",
     "e2e:mentions": "node --experimental-strip-types scripts/e2e-mentions.mjs",
+    "e2e:ownrelay": "node --experimental-strip-types scripts/e2e-own-relay.mjs",
     "e2e:boostrelay": "node --experimental-strip-types scripts/e2e-boost-relay.mjs",
     "e2e:boostreads": "node --experimental-strip-types scripts/e2e-boost-reads.mjs",
     "e2e:readtrust": "node --experimental-strip-types scripts/e2e-read-trust.mjs",
