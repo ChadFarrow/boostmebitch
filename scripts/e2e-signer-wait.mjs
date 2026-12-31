@@ -193,9 +193,9 @@ async function world(section) {
         await press(labelled(menu)); await until(`!!${HEART}`, 5000); await press(HEART); await wait(gap);
       }
       come();
-      const list = () => out(me, 10333).sort((a, b) => b.created_at - a.created_at)[0].tags.filter((x) => x[0] === 'i').map((x) => x[1]);
-      const want = ['podcast:guid:bada5400-0000-4000-8000-000000000009', `podcast:guid:${SHOW.podcastGuid}`, `podcast:item:guid:${EPS[0].guid}`];
-      t.ok('two hearts in the wait: the newest list has both, and the old one', await till(() => want.every((g) => list().includes(g)), 20000), JSON.stringify(list()));
+      const list = () => out(me, 10333).sort((a, b) => b.created_at - a.created_at)[0].tags.filter((x) => x[0] === 'i').map((x) => x.slice(1).join(' '));
+      const want = ['podcast:guid:bada5400-0000-4000-8000-000000000009', `podcast:guid:${SHOW.podcastGuid}`, `podcast:guid:${SHOW.podcastGuid} podcast:item:guid:${EPS[0].guid}`]; // an episode names its show first
+      t.ok('two hearts in the wait: the newest list has both, and the old one', await till(() => list().length === 3 && want.every((g) => list().includes(g)), 20000), JSON.stringify(list()));
       await wait(2500);
       t.ok('...and it stays so', want.every((g) => list().includes(g)), JSON.stringify(list()));
       t.ok('...with one signature a press at most', d.s.kinds.filter((k) => k === 10333).length <= 2, JSON.stringify(d.s.kinds));
