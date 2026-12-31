@@ -12,6 +12,7 @@ import {
   viewerLikeRelays,
 } from './like-tally';
 import { assertPublished, signAndPublish, type PublishedNote } from './publish';
+import { collectBesideOwn, ownSend } from './own-relay';
 import { DEFAULT_RELAYS } from './relays';
 
 /**
@@ -28,7 +29,7 @@ import { DEFAULT_RELAYS } from './relays';
  * `assertPublished` asks for; the rest finish in the background.
  */
 function likePublishOpts(signal: AbortSignal | undefined, onSigned: (() => void) | undefined) {
-  return { signal, onSigned, settle: 'first' as const };
+  return { signal, onSigned, settle: 'first' as const, own: ownSend() };
 }
 
 export interface EpisodeLikesRead {
@@ -70,6 +71,9 @@ export interface EpisodeLikesRead {
  * unlike may sit only where the count never looks (`viewerLikeRelays`). It used
  * to run only after a capped count, in series: two full windows on the
  * episodes that most need it, and no answer at all for an override.
+ *
+ * The app's own relay stands beside the count: in an outage of the others it holds the likes
+ * of this app. `complete` never speaks of it, so such a count reads as a lower bound.
  */
 export async function fetchEpisodeLikes(
   itemGuid: string,
@@ -80,7 +84,7 @@ export async function fetchEpisodeLikes(
   const kinds = [EXTERNAL_REACTION_KIND, DELETION_KIND];
   const target = itemLikeTarget(itemGuid);
   const [all, mine] = await Promise.all([
-    collectEventsDetailed(relays, { kinds, '#i': [target], limit: LIKE_READ_LIMIT }),
+    collectBesideOwn(relays, { kinds, '#i': [target], limit: LIKE_READ_LIMIT }),
     // A failure here must not take the COUNT down with it: without the viewer's
     // own events the tile can still show the number, as it did before.
     viewer

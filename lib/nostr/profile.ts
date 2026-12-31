@@ -1,3 +1,4 @@
+import { OWN_RELAY } from '../beta';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, resolvePublishRelays, sanitizeRelays } from './relays';
 import { storage } from '../storage';
 import {
@@ -83,7 +84,12 @@ export async function fetchProfile(
   pubkey: string,
   relays?: string[],
 ): Promise<ProfileMetadata | null> {
-  return (await fetchProfileDetailed(pubkey, relays)).profile;
+  const { profile, trustworthy } = await fetchProfileDetailed(pubkey, relays);
+  if (profile || trustworthy || relays || !OWN_RELAY) return profile;
+  // The relays did not answer: the read index knows the people who boosted. A dynamic import, as
+  // in discover.ts, which that file imports.
+  const { indexProfiles } = await import('./index-client');
+  return (await indexProfiles([pubkey])).get(pubkey) ?? null;
 }
 
 /** The newest kind:0's content exactly as its author wrote it, plus whether the

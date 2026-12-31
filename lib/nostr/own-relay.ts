@@ -15,8 +15,9 @@ import type { Event, Filter, SimplePool } from 'nostr-tools';
 import { OWN_RELAY } from '../beta';
 import { storage } from '../storage';
 import { bare } from './boost-relay';
-import { collectEventsByAuthors } from './event-queries';
+import { collectEventsByAuthors, collectEventsDetailed, type DetailedCollect } from './event-queries';
 import { FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
+import type { ReadExpectation } from './read-trust';
 
 /** `OWN_RELAY` for this send or read, or null. `exact`: the caller named its relays. */
 export function ownRelay(exact = false): string | null {
@@ -66,6 +67,11 @@ export function ownSend(exact = false, after?: Event): OwnSend | null {
   return async (pool, signed) => (!after || await sendOnce(pool, url, after)) && sendOnce(pool, url, signed);
 }
 
+/** `ownSend` for a comment, a reply or a quote: nothing for one that is not about a podcast. */
+export function ownSendPost(tags: readonly string[][]): OwnSend | null {
+  return tags.some((t) => t[0] === 'i' && t[1]?.startsWith('podcast:')) ? ownSend() : null;
+}
+
 /** The most that a read waits for this relay while another one is connected. */
 export const OWN_READ_WAIT_MS = 1000;
 /** After an answer later than that, no read waits for it for this long: a page has six reads in a row. */
@@ -109,7 +115,33 @@ export async function withOwnRelay(
   return [...events, ...held];
 }
 
-function anyConnected(pool: SimplePool, relays: readonly string[]): boolean {
+/** One of `relays` is connected now. */
+export function anyConnected(pool: SimplePool, relays: readonly string[]): boolean {
   const up = new Set([...pool.listConnectionStatus()].filter(([, open]) => open).map(([url]) => bare(url)));
   return relays.some((url) => up.has(bare(url)));
+}
+
+/**
+ * `collectEventsDetailed` of `relays`, with the events that `OWN_RELAY` holds for the same filter.
+ *
+ * `reached`, `answered` and `complete` speak of `relays` alone: this one holds the posts of this app
+ * since it opened and no more, so "there is none" is never its word. `ownOnly`: the ids that no
+ * other relay gave. `before`: a write follows this read, so the relay always gets its second.
+ */
+export async function collectBesideOwn(
+  relays: string[],
+  filter: Filter,
+  maxWait?: number,
+  expect?: ReadExpectation,
+  before = false,
+): Promise<DetailedCollect & { ownOnly: Set<string> }> {
+  const url = ownRelay();
+  const until = Date.now() + OWN_READ_WAIT_MS;
+  let own: Event[] = [];
+  const ask = url ? collectEventsDetailed([url], filter, maxWait, expect).then((r) => { own = r.events; }, () => {}) : null;
+  const main = await collectEventsDetailed(relays, filter, maxWait, expect);
+  if (ask) await (main.reached ? waitBeside(ask, until, before) : ask);
+  const theirs = new Set(main.events.map((e) => e.id));
+  const more = own.filter((e) => !theirs.has(e.id));
+  return { ...main, events: [...main.events, ...more], ownOnly: new Set(more.map((e) => e.id)) };
 }

@@ -23,11 +23,11 @@ import {
   clipNoteWords, clipNoteState, noteFiles, ownClipEvents, ownClipNotes, relayRefusal, sharedClipNotes,
   type ClipEventDraft, type ClipEventTemplate, type ClipFile, type ClipNoteDraft, type ClipNoteState, type ClipNostrState, type OwnClipEvent,
 } from './clip-event';
-import { collectEventsDetailed } from './event-queries';
 import { textHoldsSecret } from './npub-input';
 import { deletedByKind5, newerThan, nextCreatedAt } from './playlist-event';
+import { collectBesideOwn, ownSend } from './own-relay';
 import { QUERY_MAX_WAIT_MS } from './pool';
-import { signAndPublish, type PublishedNote } from './publish';
+import { publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
 import { fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
 
 /** What the maker's relays hold of their own clips, by clip id. */
@@ -125,10 +125,13 @@ export async function clipRelays(identity: NostrIdentity): Promise<string[]> {
 /** `#e` values in one query: a relay limits how many it takes. */
 const IDS_PER_QUERY = 100;
 
+/** The clips that this tab sent to the relays that had none. */
+const passedOn = new Set<string>();
+
 async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead> {
   const k = [String(CLIP_EVENT_KIND)];
   const ask = (filter: Filter & { kinds: number[] }) =>
-    collectEventsDetailed(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds });
+    collectBesideOwn(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds }, true);
   const [mine, posts, dels] = await Promise.all([
     ask({ kinds: [CLIP_EVENT_KIND] }), ask({ kinds: [1], '#k': k }), ask({ kinds: [5], '#k': k }),
   ]);
@@ -136,8 +139,16 @@ async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead>
   const ids = posts.events.map((e) => e.id);
   const more = await Promise.all(Array.from({ length: Math.ceil(ids.length / IDS_PER_QUERY) }, (_, i) =>
     ask({ kinds: [5], '#e': ids.slice(i * IDS_PER_QUERY, (i + 1) * IDS_PER_QUERY) })));
+  const own = ownClipEvents(mine.events, dels.events, pubkey, { newerThan, deletedByKind5 });
+  // A clip that only the app's own relay took, in an outage of the others: they get it now.
+  if (mine.complete && dels.complete) for (const { event } of own.values()) {
+    if (event && mine.ownOnly.has(event.id) && !passedOn.has(event.id)) {
+      passedOn.add(event.id);
+      void publishSignedEvent(event, mine.answeredRelays).catch(() => {});
+    }
+  }
   return {
-    own: ownClipEvents(mine.events, dels.events, pubkey, { newerThan, deletedByKind5 }),
+    own,
     notes: ownClipNotes(posts.events, [dels, ...more].flatMap((d) => d.events), pubkey),
     complete: [mine, posts, dels, ...more].every((r) => r.complete),
   };
@@ -146,7 +157,7 @@ async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead>
 /** The person's own notes about a clip that somebody else made. */
 async function readShared(relays: string[], pubkey: string, url: string): Promise<{ notes: Event[]; complete: boolean }> {
   const ask = (filter: Filter & { kinds: number[] }) =>
-    collectEventsDetailed(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds });
+    collectBesideOwn(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds }, true);
   const posts = await ask({ kinds: [1], '#r': [url] });
   const ids = posts.events.map((e) => e.id).slice(0, IDS_PER_QUERY);
   const dels = ids.length ? await ask({ kinds: [5], '#e': ids }) : { events: [], complete: true };
@@ -161,7 +172,7 @@ export async function readClipEvents(identity: NostrIdentity): Promise<ClipEvent
 
 async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdentity, signal?: AbortSignal,
   beforePublish?: () => Promise<void>): Promise<PublishedNote & { refused: string[] }> {
-  const note = await signAndPublish(t, sanitizeRelays(relays), { owner: identity.pubkey, signal, beforePublish });
+  const note = await signAndPublish(t, sanitizeRelays(relays), { owner: identity.pubkey, signal, beforePublish, own: ownSend() });
   const refused = note.failedRelays.map((r, i) => relayRefusal(r, note.failedReasons[i] ?? ''));
   if (!note.acceptedRelays.length) throw new ClipNotTakenError(refused);
   return { ...note, refused };
