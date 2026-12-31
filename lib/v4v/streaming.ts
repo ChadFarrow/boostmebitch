@@ -1288,6 +1288,10 @@ function actionFor(c: StreamContext, bucket: string): 'stream' | 'auto' {
   });
 }
 
+/** What this context heard belongs to an account that is not signed in any more. A listen that
+ *  started signed out has no account, and goes on after a sign-in. */
+const otherAccount = (c: StreamContext): boolean => !!c.npub && c.npub !== storage.npub.get();
+
 /** One payment in line. */
 interface SettleRun {
   bucket: string;
@@ -1317,7 +1321,7 @@ interface SettleRun {
  * still be in flight when the listener pauses, moves on or closes the page.
  *
  * What does NOT change: a refund never lands in a DIFFERENT item's accrual, and never goes
- * to another item's receivers. **And no debt builds up against a wallet that cannot pay**: a
+ * to another item's receivers, or to another account's balance. **And no debt builds up against a wallet that cannot pay**: a
  * payment that was `tried` when its item was not in the player goes back to that item only, as
  * it always did. So an item that is left behind gets one try, at the next press, and a wallet
  * that is topped up in the evening does not pay a day of listening at once.
@@ -1326,7 +1330,7 @@ function refund(from: StreamContext, run: SettleRun, tried = true) {
   const c = newest(from);
   const { sats, anonMsat, noneMsat } = run;
   const bucket = bucketNow(c, run);
-  if (ctx?.key === c.key && owned && ledger) {
+  if (ctx?.key === c.key && owned && ledger && !otherAccount(c)) {
     const l = stillOurs(ledger); // first: it clears `savedMsat` with the sats
     if (run.saved) ctx.savedMsat = { ...ctx.savedMsat, [bucket]: (ctx.savedMsat?.[bucket] ?? 0) + sats * 1000 };
     const split = splitOf(c, bucket);
@@ -1343,7 +1347,7 @@ function refund(from: StreamContext, run: SettleRun, tried = true) {
   }
   const back = { ...createLedger(c.key, run.heardMs), lastPositionSec: run.atPositionSec, lastSettleMs: run.windowStartMs, buckets: { [bucket]: sats * 1000 }, anonMsat: { [bucket]: anonMsat }, noneMsat: { [bucket]: noneMsat }, heard: withSpan(undefined, bucket, run.heard) };
   leave(c, back, tried);
-  if (ctx?.key === c.key) ledger = viewOf(ctx, Date.now());
+  if (ctx?.key === c.key && !owned) ledger = viewOf(ctx, Date.now());
 }
 
 /** The item in the player. */
@@ -1463,6 +1467,11 @@ function noteRecord(c: StreamContext, run: SettleRun, results: BoostResult[], se
 
 async function runSettle(c: StreamContext, run: SettleRun) {
   const { bucket, sats } = run;
+  // Its account left while it stood in line: it waits for that account.
+  if (otherAccount(c)) {
+    refund(c, run, false);
+    return;
+  }
   // The listener paused while it stood in line. A payment that is on its way is not stopped;
   // this one is not on its way yet, so it waits for the next press. The last item stops by
   // itself at its end: nobody paused there. When something played since, the next item or this
@@ -1518,7 +1527,7 @@ async function runSettle(c: StreamContext, run: SettleRun) {
     if (lastErrorKey === c.key) clearLastError();
     sessionSentSats += sats;
     batchSentSats += sats;
-    storage.streamed.add(useApp.getState().identity?.npub, {
+    storage.streamed.add(c.npub ?? useApp.getState().identity?.npub, {
       ts: Date.now(),
       sats,
       podcastTitle: c.podcast.title,
@@ -1888,6 +1897,9 @@ function tick() {
     }
   }
 
+  // The account changed: what it heard waits on the disk for it (`balanceWaits`), and the item opens
+  // again for whoever is here now.
+  if (ctx && otherAccount(ctx)) releaseContext(false);
   // Item changed, or streaming was turned off — settle the old item under its
   // OWN metadata before anything else happens.
   if (ctx && (!next || next.key !== ctx.key)) {

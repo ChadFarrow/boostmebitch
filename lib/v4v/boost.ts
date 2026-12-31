@@ -5,9 +5,9 @@
 // import from there and delete the bodies of the helpers below.
 
 import type { Boostagram, ValueBlock, ValueRecipient, BoostResult, NwcLegCheck } from '@/lib/types';
-import { hasNwc, nwcGetMethods } from './nwc-state';
+import { hasNwc, nwcConnectionId, nwcGetMethods } from './nwc-state';
 import { isWeblnChosen, weblnKeysend, weblnPayInvoice, WeblnNotAttemptedError } from './webln';
-import { hasSpark, sparkPayInvoice } from './spark';
+import { hasSpark, sparkOwner, sparkPayInvoice } from './spark';
 import { fetchLnInvoice } from './lnaddr';
 import {
   lookupKeysendTarget,
@@ -101,12 +101,16 @@ function nwcEngine(): NwcEngine {
  * own note, so whatever answers that route, the wallet is never asked for more. Spark's fee cap is the stamp's, not a
  * boost leg's 100. Never retried — a rejection is the caller's cue to post from
  * a one-time key, and a wallet that never answered may still have paid.
+ *
+ * `payer`: the wallet that paid the boost (`payerOf` at the press). The stamp stays with it.
  */
-export async function payStampInvoice(rail: Rail, bolt11: string, sats: number): Promise<void> {
+export async function payStampInvoice(rail: Rail, bolt11: string, sats: number, payer: string | null): Promise<void> {
   if (!Number.isSafeInteger(sats) || sats < 1 || bolt11AmountMsat(bolt11) !== sats * 1000) {
     throw new Error(`the stamp invoice is not for exactly ${sats} sats`);
   }
-  if (rail === 'nwc') await (await loadNwcEngine()).nwcPayInvoice(bolt11);
+  const engine = rail === 'nwc' ? await loadNwcEngine() : null;
+  assertPayer(rail, payer);
+  if (engine) await engine.nwcPayInvoice(bolt11);
   else if (rail === 'spark') await sparkPayInvoice(bolt11, STAMP_MAX_FEE_SATS);
   else await weblnPayInvoice(bolt11);
 }
@@ -116,6 +120,22 @@ export function pickRail(): Rail | null {
   return railWhenUnnamed(storage.railPref.get(), {
     nwc: hasNwc(), spark: hasSpark(), weblnChosen: isWeblnChosen(),
   });
+}
+
+/**
+ * The wallet that `rail` pays from at this moment. **A boost stays with the wallet that it started on**:
+ * the press keeps this value, and it is compared again right before each wallet call, with no `await`
+ * between the two. That holds for each leg, for BOOST ALL, for a show's share and for a note stamp. WebLN
+ * is the browser's own wallet and no account's, so its answer never changes.
+ */
+export function payerOf(rail: Rail): string | null {
+  return rail === 'nwc' ? nwcConnectionId() : rail === 'spark' ? sparkOwner() : 'webln';
+}
+
+/** The words are those of a boost with no wallet: nothing was sent, and the leg may be sent again
+ *  (`explainPaymentError`). */
+function assertPayer(rail: Rail, payer: string | null): void {
+  if (payerOf(rail) !== payer) throw new Error('No payment provider available (the wallet changed before this was paid)');
 }
 
 // splitSats now lives in lib/util.ts (with recipientOrder, for the same
@@ -177,6 +197,7 @@ async function payLnurl(
   recipient: ValueRecipient,
   sats: number,
   rail: Rail,
+  payer: string | null,
   boostagram: Boostagram,
   feedGuid: string | undefined,
 ): Promise<BoostResult> {
@@ -200,6 +221,8 @@ async function payLnurl(
     desc: stored?.desc,
     message: boostagram.message,
   });
+  // Here, after the waits above, and not earlier.
+  assertPayer(rail, payer);
   let preimage: string;
   if (rail === 'nwc') {
     try {
@@ -371,6 +394,7 @@ async function payOne(
   recipient: ValueRecipient,
   sats: number,
   rail: Rail,
+  payer: string | null,
   boostagram: Boostagram,
   canKeysend: KeysendCapability,
   feedGuid: string | undefined,
@@ -395,6 +419,7 @@ async function payOne(
         `[keysend] ${recipient.address.slice(0, 12)}… → keysend ${sats} sat ` +
           `(node recipient, boostagram in TLV 7629169)`,
       );
+      assertPayer(rail, payer);
       return await payKeysend(recipient, sats, rail, boostagram);
     }
     // NEVER a zap. A value-block leg is a Podcasting 2.0 payment and carries
@@ -425,12 +450,14 @@ async function payOne(
                 : 'no .well-known/keysend endpoint'
         })`,
       );
-      return await payLnurl(recipient, sats, rail, boostagram, feedGuid);
+      return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid);
     }
     console.info(
       `[keysend] ${recipient.address} → keysend ${upgraded.address.slice(0, 12)}…` +
         (canKeysend === 'unknown' ? ' (capability unknown — attempting)' : ''),
     );
+    // Outside the `try`: a wallet that changed is no evidence about the recipient.
+    assertPayer(rail, payer);
     try {
       const res = await payKeysend(upgraded, sats, rail, boostagram);
       // Report the recipient the feed listed, not the resolved node pubkey, so
@@ -515,7 +542,7 @@ async function payOne(
         })`,
       );
       try {
-        return await payLnurl(recipient, sats, rail, boostagram, feedGuid);
+        return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid);
       } catch (retryErr) {
         // Name BOTH attempts. The user watched this leg try a keysend, so
         // surfacing only the LNURL error reports a cause they never saw and
@@ -584,6 +611,11 @@ export async function sendBoost(args: {
    */
   feedGuid: string | undefined;
   rail?: Rail;
+  /**
+   * The wallet that pays: `payerOf(rail)` at the press. A caller that sends more than one boost for one
+   * press names it in each (BOOST ALL, the show's share, "Retry N failed"). Left out: the wallet of now.
+   */
+  payer?: string | null;
   // `index` is the recipient's position in `value.recipients` — NOT the order
   // the legs settle in (see the traversal below). Callers tracking progress
   // must write `results[index]`, never push, or every ✓/✗ lands on the wrong
@@ -618,13 +650,15 @@ export async function sendBoost(args: {
   // playback events out of the 150-line ring within the hour.
   const t0 = Date.now();
   const act = args.boostagram.action;
+  // Before the first wait: the wallet of the press.
+  const rail = args.rail ?? pickRail();
+  const payer = args.payer === undefined && rail ? payerOf(rail) : args.payer ?? null;
   try {
     await loadNwcEngine();
   } catch (e) {
     logPlayback('pay.run', { act, err: 'engine' });
     throw new Error(`payment engine failed to load — nothing was sent (${e instanceof Error ? e.message : String(e)})`);
   }
-  const rail = args.rail ?? pickRail();
   if (!rail) {
     logPlayback('pay.run', { act, err: 'no_wallet' });
     throw new Error('No payment provider available (connect NWC, Spark, or WebLN)');
@@ -652,9 +686,11 @@ export async function sendBoost(args: {
     }
     return results;
   };
+  // CANCEL, or another wallet in the place of this one: no further leg starts.
+  const shouldStop = () => !!args.shouldStop?.() || payerOf(rail) !== payer;
   // Cancelled before the first leg: skip the capability probe too, which is a
   // round trip to the very wallet that is not answering.
-  if (args.shouldStop?.()) {
+  if (shouldStop()) {
     markStopped();
     logRun(results);
     return results;
@@ -703,7 +739,7 @@ export async function sendBoost(args: {
     async (i) => {
       const n = ++started;
       const legStart = Date.now();
-      const r = await payOne(recipients[i], splits[i], rail, args.boostagram, canKeysend, args.feedGuid);
+      const r = await payOne(recipients[i], splits[i], rail, payer, args.boostagram, canKeysend, args.feedGuid);
       results[i] = r;
       // `n` is the leg's place in the PAY order, so the line names no one.
       if (!r.ok) {
@@ -719,7 +755,7 @@ export async function sendBoost(args: {
     {
       moveOnAfterMs: rail === 'nwc' ? args.moveOnAfterMs : undefined,
       onAllStarted: args.onAllStarted,
-      shouldStop: args.shouldStop,
+      shouldStop,
     },
   );
   markStopped();

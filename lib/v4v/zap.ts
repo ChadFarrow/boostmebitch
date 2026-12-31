@@ -15,7 +15,7 @@ import type { EventTemplate } from 'nostr-tools';
 import { buildLnurlComment, getErrorMessage, lnurlCallbackRefused, lnurlCommentRetry, lnurlErrorReason } from '../util';
 import { sparkPayInvoice } from './spark';
 import { weblnPayInvoice } from './webln';
-import { pickRail, type Rail } from './boost';
+import { payerOf, pickRail, type Rail } from './boost';
 import { bolt11AmountMsat } from './bolt11';
 import { lnurlFetch } from './lnurl-fetch';
 import { zapRequestTags, type Nip73Refs } from '@/lib/nostr/zap-request';
@@ -76,6 +76,8 @@ export interface SendZapResult {
 interface PreparedZap {
   invoice: string;
   rail: Rail;
+  /** The wallet of the press (`payerOf`). */
+  payer: string | null;
 }
 
 // Both directions have NO length limit: see `encodeLnurl` (a Lightning address
@@ -166,6 +168,8 @@ export async function sendZap(args: {
 
   // The last moment the zap can be stopped: nothing has reached a wallet yet.
   if (args.signal?.aborted) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
+  // The signer can take minutes. A zap stays with the wallet of its press.
+  if (payerOf(prepared.rail) !== prepared.payer) throw new ZapNotAttemptedError('the wallet changed before the zap was paid');
   args.onPaying?.();
 
   let preimage: string;
@@ -215,6 +219,9 @@ async function prepareZap(args: Parameters<typeof sendZap>[0]): Promise<Prepared
   if (!rail) {
     throw new Error('No payment provider available (connect NWC, Spark, or WebLN)');
   }
+  const payer = payerOf(rail);
+  // Loaded here, so that `sendZap` waits for nothing between its last look at the wallet and the payment.
+  if (rail === 'nwc') await import('./nwc');
 
   const lnurlSourceUrl = args.recipientLud16
     ? lnAddressToUrl(args.recipientLud16)
@@ -339,5 +346,5 @@ async function prepareZap(args: Parameters<typeof sendZap>[0]): Promise<Prepared
     );
   }
 
-  return { invoice, rail };
+  return { invoice, rail, payer };
 }

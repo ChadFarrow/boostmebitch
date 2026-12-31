@@ -5,6 +5,7 @@ import { BRAND } from '../brand';
 import { isNativeIos } from '../native/platform';
 import { sparkAccountNumber } from './spark-derive';
 import { logPlayback } from '../playback-log';
+import { useApp } from '../store';
 import { getErrorMessage, SPARK_MAX_FEE_SATS, sparkErrorCode, type SparkErrorCode } from '../util';
 
 // Spark rail — Spark Labs SDK adapter (@buildonspark/spark-sdk). Self-custodial
@@ -181,18 +182,47 @@ export const sparkTurn = (): number => walletTurn;
 // minutes on a degraded connection — without a cap, the wallet modal's
 // "Restoring…" spinner never resolves and never errors. The underlying init
 // keeps running past the timeout; if it eventually succeeds it still sets
-// `sdk` + notify(), so the UI flips to connected late rather than never.
+// `sdk` + notify(), so the UI flips to connected late rather than never —
+// unless `sparkDisconnect` came in between (`closes`).
 const SPARK_INIT_TIMEOUT_MS = 30_000;
+
+/** How long the next wallet waits for the last one to be cleaned up, and one cleanup may take. */
+const SPARK_CLOSE_WAIT_MS = 5_000;
+/** How long a cleanup waits for the payments that the wallet is still making. */
+const SPARK_PAYING_WAIT_MS = 60_000;
+
+/** Goes up with each `sparkDisconnect`. A wallet that was asked for before it is not wanted any more. */
+let closes = 0;
+/** The cleanup of the wallets that closed. Always ends, within SPARK_CLOSE_WAIT_MS of the last close. */
+let closing: Promise<unknown> = Promise.resolve();
+/** The payments that a wallet is making now. */
+const paying = new Set<Promise<unknown>>();
+const CLOSED_WHILE_OPENING = 'The Spark wallet was closed while it was opening';
+
+/** Resolves when `p` settles, either way, and after `ms` at the latest. */
+function settledWithin(p: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const done = () => { clearTimeout(timer); resolve(); };
+    p.then(done, done);
+  });
+}
+
+/** Clean up a wallet that nobody can reach any more, after the payments it is making. */
+async function cleanUp(old: SparkSdk): Promise<void> {
+  await settledWithin(Promise.allSettled([...paying]), SPARK_PAYING_WAIT_MS);
+  await settledWithin((async () => old.cleanup())(), SPARK_CLOSE_WAIT_MS);
+}
 
 // Single-flight guard: the login-time auto-restore (nostr-auth doLoadProfile)
 // and the manual "Restore from Nostr" button can both call init with the same
 // seed. Two CONCURRENT SparkWallet.initialize() runs for one identity key
 // fight over Spark's per-identity auth challenges ("Authentication failed
 // after retrying expired challenges") and retry-loop — the visible symptom is
-// a restore stuck on "Restoring…". Same-seed callers share one initialize;
-// a different-seed caller (paste racing the auto-restore) waits for the
+// a restore stuck on "Restoring…". Same-seed callers of one account share one
+// initialize; another caller (paste racing the auto-restore) waits for the
 // in-flight one to settle, then runs its own init, which replaces the SDK.
-let initInFlight: { key: string; promise: Promise<void> } | null = null;
+let initInFlight: { key: string; owner: string; promise: Promise<void> } | null = null;
 // Normalized seed of the ACTIVE wallet, kept only to make init idempotent
 // (re-initing the same seed is a no-op; a different seed re-inits). The seed
 // already lives in the SDK instance, so this widens no security boundary.
@@ -205,7 +235,8 @@ const normalizeSeed = (m: string) => m.trim().replace(/\s+/g, ' ');
  * wallet-backup.ts hands you the decrypted seed, after a fresh mnemonic is
  * generated for first-time users, or when the user pastes an existing seed.
  * Idempotent for an already-loaded seed; concurrent same-seed calls share one
- * SDK initialize; the wait is capped at SPARK_INIT_TIMEOUT_MS.
+ * SDK initialize; the wait is capped at SPARK_INIT_TIMEOUT_MS. Rejects, and opens
+ * nothing, when `sparkDisconnect` came before the wallet was open.
  */
 export async function sparkInitFromMnemonic(args: {
   mnemonic: string;
@@ -213,29 +244,39 @@ export async function sparkInitFromMnemonic(args: {
   // Spark supports `mainnet` and `regtest` only — there's no public testnet
   // for Spark. Use `regtest` against a local node for development.
   network?: 'mainnet' | 'regtest';
+  /** A sign-up: its wallet starts before the new account is in the store. */
+  signUp?: boolean;
 }): Promise<void> {
   // THE ONE GATE. The picker row, the page-load restore of the seed backup,
   // a local key's derived wallet and the Google new-account branch all start
   // a wallet here, so a check at any one caller leaves the other three open.
   // Before the SDK import: inside the app the Spark SDK is never fetched.
   if (!sparkAvailable()) throw new Error('Spark is not available in the iOS app — connect a wallet with NWC');
-  const key = normalizeSeed(args.mnemonic);
+  // A restore can wait minutes for a signer, and the account can be gone by then.
+  if (!args.signUp && useApp.getState().identity?.pubkey !== args.ownerPubkey) throw new Error(CLOSED_WHILE_OPENING);
+  const seed = normalizeSeed(args.mnemonic);
   // Already connected with this exact seed — the auto-restore beat a manual
   // restore (or vice versa). Nothing to do.
-  if (sdk && activePubkey === args.ownerPubkey && activeMnemonic === key) return;
+  if (sdk && activePubkey === args.ownerPubkey && activeMnemonic === seed) return;
+  const key = `${args.ownerPubkey} ${seed}`;
+  const asked = closes;
 
   while (initInFlight && initInFlight.key !== key) {
     // A different seed is mid-handshake. Let it settle (success or failure)
     // before starting ours — serializing avoids the challenge fight.
     await initInFlight.promise.catch(() => { /* its caller reports the error */ });
   }
+  if (asked !== closes) throw new Error(CLOSED_WHILE_OPENING);
   if (!initInFlight) {
-    const promise = doInitFromMnemonic(args).finally(() => { initInFlight = null; });
+    const promise = doInitFromMnemonic(args).finally(() => {
+      // Not one that started after a disconnect let go of this one.
+      if (initInFlight?.promise === promise) initInFlight = null;
+    });
     // Branch handler so a rejection after every racer timed out doesn't
     // surface as an unhandled-rejection; racers awaiting `promise` itself
     // still see the real error.
     promise.catch(() => {});
-    initInFlight = { key, promise };
+    initInFlight = { key, owner: args.ownerPubkey, promise };
   }
   const pending = initInFlight.promise;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -249,8 +290,8 @@ export async function sparkInitFromMnemonic(args: {
     await Promise.race([pending, timeout]);
   } catch (e) {
     // `doInitFromMnemonic` records its own failure once for every racer; this
-    // records the cap, which only the wrapper sees.
-    if (!sparkFailureIs(e)) recordSparkFailure('connect', e);
+    // records the cap, which only the wrapper sees. A wallet that was closed did not fail.
+    if (asked === closes && !sparkFailureIs(e)) recordSparkFailure('connect', e);
     throw e;
   } finally {
     clearTimeout(timer);
@@ -262,6 +303,10 @@ async function doInitFromMnemonic(args: {
   ownerPubkey: string;
   network?: 'mainnet' | 'regtest';
 }): Promise<void> {
+  const asked = closes;
+  // One wallet at a time: the last one is cleaned up first.
+  await closing;
+  if (asked !== closes) throw new Error(CLOSED_WHILE_OPENING);
   let wallet: unknown;
   try {
     // Dynamic import keeps the heavy SDK out of the initial bundle.
@@ -280,8 +325,12 @@ async function doInitFromMnemonic(args: {
     }));
   } catch (e) {
     // Once per init, whoever is waiting: the racers share this promise.
-    recordSparkFailure('connect', e);
+    if (asked === closes) recordSparkFailure('connect', e);
     throw e;
+  }
+  if (asked !== closes) {
+    await cleanUp(wallet as SparkSdk);
+    throw new Error(CLOSED_WHILE_OPENING);
   }
 
   sdk = wallet as unknown as SparkSdk;
@@ -299,10 +348,21 @@ async function doInitFromMnemonic(args: {
  * is optional and unread by the UI. `maxFeeSats`: a boost and a zap allow
  * SPARK_MAX_FEE_SATS, a streaming leg less (`sparkFeeCap`), a note stamp its own
  * cap (STAMP_MAX_FEE_SATS).
+ *
+ * **Every Spark payment goes through here, so the wallet's owner is compared with the account in the
+ * store here.** The refusal comes before the SDK is asked, and its words say so (`explainPaymentError`
+ * reads "not initialized" as "nothing was sent"). A payment that the SDK has goes on to its own end,
+ * also after a `sparkDisconnect`.
  */
 export async function sparkPayInvoice(invoice: string, maxFeeSats = SPARK_MAX_FEE_SATS): Promise<string> {
-  if (!sdk) throw new Error('Spark wallet not initialized');
-  await sdk.payLightningInvoice({ invoice, maxFeeSats });
+  if (!sdk || activePubkey !== useApp.getState().identity?.pubkey) throw new Error('Spark wallet not initialized');
+  const payment = sdk.payLightningInvoice({ invoice, maxFeeSats });
+  paying.add(payment);
+  try {
+    await payment;
+  } finally {
+    paying.delete(payment);
+  }
   return '';
 }
 
@@ -325,24 +385,40 @@ export async function sparkGenerateMnemonic(): Promise<string> {
 // it from `@/lib/v4v/spark`.
 export { sparkMnemonicFromKey } from './spark-derive';
 
-/** Tear down the SDK on sign-out. */
+/**
+ * Close the wallet: at a sign-out, a change of account, Disconnect, a retired backup.
+ *
+ * **It is out of reach before this function waits for anything**, so the next line of the caller
+ * already sees no wallet. The SDK is cleaned up behind it, and nobody waits for that: a cleanup can
+ * be slow, fail or never end. A wallet that is still opening does not open any more.
+ */
 export async function sparkDisconnect(): Promise<void> {
-  if (sdk) {
-    try { await sdk.cleanup(); } catch { /* best effort */ }
-  }
+  const old = sdk;
+  const opening = initInFlight?.promise.catch(() => {});
   sdk = null;
   activePubkey = null;
   activeMnemonic = null;
+  initInFlight = null;
+  closes += 1;
   walletTurn += 1;
+  if (old || opening) closing = settledWithin(Promise.all([closing, opening, old && cleanUp(old)]), SPARK_CLOSE_WAIT_MS);
   clearSparkFailure();
   notify();
 }
 
+/** An account signs in: close a wallet, open or still opening, that is another account's. Its own
+ *  stays (a new account starts its wallet before it is in the store). */
+export function sparkKeepOnly(pubkey: string): void {
+  if ((sdk && activePubkey !== pubkey) || (initInFlight && initInFlight.owner !== pubkey)) void sparkDisconnect();
+}
+
 /** Fetch the wallet's current balance in sats. */
 export async function sparkGetInfo(): Promise<{ balanceSats: number; identityPubkey?: string } | null> {
-  if (!sdk) return null;
+  const active = sdk;
+  if (!active) return null;
   try {
-    const b = await sdk.getBalance();
+    const b = await active.getBalance();
+    if (sdk !== active) return null;
     // satsBalance.available is the immediately-spendable balance; `balance` is
     // the deprecated alias for the same number. Both are bigint.
     const sats = b?.satsBalance?.available ?? b?.balance ?? 0n;
@@ -350,8 +426,8 @@ export async function sparkGetInfo(): Promise<{ balanceSats: number; identityPub
     return { balanceSats: Number(sats) };
   } catch (e) {
     // Still `null` to the callers (they read it as "no reading"), but no longer
-    // silent: see `SparkFailure`.
-    recordSparkFailure('balance', e);
+    // silent: see `SparkFailure`. A wallet that closed meanwhile has nothing to say.
+    if (sdk === active) recordSparkFailure('balance', e);
     return null;
   }
 }
