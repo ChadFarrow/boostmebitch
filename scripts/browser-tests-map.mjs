@@ -138,8 +138,11 @@ export const TESTS = {
   sitestamp: {
     server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3418', SITE_SIGN_REQUIRE_STAMP: 'on' },
     env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1' }, minutes: 12,
-    // The app's own relay is on alpha only.
-    also: [{ profile: 'alpha', env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1', ALPHA: '1', ONLY: '2,3,8,9,11,12,16,17' } }],
+    // The app's own relay is on alpha only. An address of its own: both runs can be at work at once.
+    also: [{
+      profile: 'alpha', server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3419', SITE_SIGN_REQUIRE_STAMP: 'on' },
+      env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1', E2E_STAMP_ADDRESS: 'stamp@127.0.0.1:3419', ALPHA: '1', ONLY: '2,3,8,9,11,12,16,17' },
+    }],
   },
   unconfirmed: { server: { SITE_NOSTR_SK: '$SITE_KEY' }, minutes: 14, needs: ['pi'] },
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
