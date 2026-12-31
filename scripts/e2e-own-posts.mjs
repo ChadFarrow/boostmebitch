@@ -656,8 +656,13 @@ if (!ONLY.length || ONLY.includes('rest')) {
     await fetchProfile(a.id.pubkey);
     await fetchProfilesFor([person().id.pubkey]);
     t.equal('the relays are there: the index is asked for no name', indexAsked, []);
+    const moved = person(); // a new Lightning address, and the index has the old one
+    kind0.set(moved.id.pubkey, named(moved, 'old'));
+    for (const r of FOUR) hold(r, finalizeEvent({ kind: 0, created_at: nowSec(), tags: [], content: '{"name":"new","lud16":"new@example.com"}' }, moved.sk));
+    await fetchProfile(moved.id.pubkey);
     await network({ others: 'gone' });
     t.equal('an outage: the name comes from the index', (await fetchProfile(a.id.pubkey))?.name, 'ann');
+    t.equal('...and never over a newer one that this device knows: it is the reply address of a boost', (await fetchProfile(moved.id.pubkey))?.lud16, 'new@example.com');
     t.equal('...but the read that a payment is made on does not take it', (await fetchProfileDetailed(b.id.pubkey)).profile, null);
     const all = await fetchProfilesFor([b.id.pubkey, c.id.pubkey]);
     t.equal('...also those of a feed, and never one that its key did not sign', [all.get(b.id.pubkey)?.name, all.has(c.id.pubkey)], ['bob', false]);

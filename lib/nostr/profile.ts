@@ -86,8 +86,12 @@ export async function fetchProfile(
 ): Promise<ProfileMetadata | null> {
   const { profile, trustworthy } = await fetchProfileDetailed(pubkey, relays);
   if (profile || trustworthy || relays || !OWN_RELAY) return profile;
-  // The relays did not answer: the read index knows the people who boosted. A dynamic import, as
-  // in discover.ts, which that file imports.
+  // The relays did not answer. What this device knows goes first: the index can hold an older
+  // profile, and the Lightning address of the signed-in person's own is the reply address of a boost.
+  const known = storage.profile.get(pubkey);
+  if (known) return known;
+  // The read index knows the people who boosted. A dynamic import, as in discover.ts, which that
+  // file imports.
   const { indexProfiles } = await import('./index-client');
   return (await indexProfiles([pubkey])).get(pubkey) ?? null;
 }
