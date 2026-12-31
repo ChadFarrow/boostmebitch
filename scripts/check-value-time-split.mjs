@@ -56,7 +56,7 @@
  */
 import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
-  redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, isProvenSong, boostNoteTrack,
+  redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, isProvenSong, noMusicIn, playsMusic, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
   trackSharePct, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
 } from '../lib/util.ts';
@@ -601,9 +601,9 @@ check('a window that DOES declare music is auto',
 check('an album leg stays auto under a chapter block',
   streamAction(ALBUM, { blockType: 'chapter' }), 'auto');
 
-// ── isProvenSong — which of the two streaming amounts counts ────────────────
-// With both on, a song pays the fixed amount per track and all else pays per minute, so a
-// wrong yes here charges 100 sats for a promo, and a wrong no charges minutes for a song.
+// ── isProvenSong — what pays per track however short it is ───────────────────
+// What is no proven song must have played for 30 seconds, so a wrong yes here charges 100 sats
+// for a photo of ten seconds, and a wrong no charges nothing for a short song.
 // The windows are real ones: Lightning Thrashes 111 (medium on the remote feed only, as on
 // every marker measured) and Bowl After Bowl's 7,220 s of the Podcasting 2.0 show.
 console.log('\nisProvenSong — only what the code can prove is music');
@@ -631,6 +631,52 @@ console.log('\nisProvenSong — only what the code can prove is music');
     ['the show\'s default block is not a song', [TALK, true, window({ blockType: 'podcast' })], false],
     ['a live block of no kind proves nothing', [TALK, true, window({})], false],
   ]) check(why, isProvenSong(...args), want);
+
+  // ── playsMusic, noMusicIn — which items the amount per track is for ────────
+  // Chad, 2026-12-30: "This per track setting should only apply to Podcast that play music. And then
+  // anything that doesn't... play music should just be a per minute if the user wants." A wrong yes
+  // pays 100 sats at the end of a talk show, and a wrong no pays the artists of a music show nothing.
+  console.log('\nplaysMusic — an item with music in it');
+  const FEED = { feedGuid: 'f', itemGuid: 'i' };
+  for (const [why, args, want] of [
+    ['a podcast with no windows', [TALK, false, []], false],
+    ['an album', [ALBUM, false, []], true],
+    ['a playlist', [PLAYLIST, false, []], true],
+    ['a list of podcast episodes', [{ medium: 'podcastL' }, false, []], false],
+    ['a podcast with one song in it', [TALK, false, [window({ feedMedium: 'podcast' }), window({ feedMedium: 'music' })]], true],
+    ['...also when that song leads to the publisher\'s feed', [TALK, false, [window({ feedMedium: 'publisher' })]], true],
+    ['...also when the host alone calls it music', [TALK, false, [window({ item: { medium: 'music' }, feedMedium: 'podcast' })]], true],
+    ['windows that say no medium, as on 3,461 of 3,461 measured', [TALK, false, [window({})]], true],
+    ['a share of an interview for another podcast', [TALK, false, [window({ feedMedium: 'podcast' })]], false],
+    ['...as the host says it, with no answer of the lookup', [TALK, false, [window({ item: { medium: 'podcast' } })]], false],
+    ['a share for a guest, in a window that names no track', [TALK, false, [{ split: {} }]], false],
+    ['a live show before its first block', [TALK, true, []], false],
+    ['a live show with a promo and a photo', [TALK, true, [window({ blockType: 'chapter' }), window({ blockType: 'podcast' })]], false],
+    ['...also when the promo names a feed with no medium', [TALK, true, [window({ blockType: 'chapter', item: FEED })]], false],
+    ['...and then a song', [TALK, true, [window({ blockType: 'chapter' }), window({ blockType: 'music' })]], true],
+    ['a song that the feed of a live show names, with no channel', [TALK, true, [window({})]], true],
+    ['a live block that rewrites the payee and names no track', [TALK, true, [{ split: {} }]], false],
+    ['a live show on a music feed', [ALBUM, true, []], true],
+  ]) check(why, playsMusic(...args), want);
+  console.log('\nnoMusicIn — what the window of a show says beside "Per track"');
+  const read = (o) => ({ guid: 'e', value: null, ...o });
+  const songs = [{ startTime: 0, duration: 60, remotePercentage: 100, remoteItem: FEED }];
+  for (const [why, args, want] of [
+    ['an episode with no songs', [TALK, [read()]], true],
+    ['...one with songs', [TALK, [read({ valueTimeSplits: songs })]], false],
+    ['a show of which one episode has songs', [TALK, [read(), read({ valueTimeSplits: songs }), read()]], false],
+    ['an album', [ALBUM, [read()]], false],
+    ['an episode whose feed was not read says nothing', [TALK, [read({ value: undefined })]], false],
+    ['a live show can still play a song', [TALK, [read(), read({ liveStatus: 'live' })]], false],
+    ['no show, and a show with no episodes yet', [null, [read()]], false],
+    ['...the second', [TALK, []], false],
+    // The feed's own list names no medium. Only the answer about it does (`/api/value-splits`), and the engine reads that.
+    ['a talk show that points at another podcast, before the answer', [TALK, [read({ valueTimeSplits: songs })], null], false],
+    ['...and with it: no songs', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast' }]], true],
+    ['...also when that podcast takes no payments, and beside a share that names no track', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast', value: undefined }, { startTime: 90, duration: 9, remotePercentage: 50 }]], true],
+    ['...but one song in it is music', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast' }, { ...songs[0], feedMedium: 'music' }]], false],
+    ['a feed that nobody could read the medium of may be music', [TALK, [read({ valueTimeSplits: songs })], songs], false],
+  ]) check(why, noMusicIn(...args), want);
 }
 
 // ── boostedFeedGuid ─────────────────────────────────────────────────────────

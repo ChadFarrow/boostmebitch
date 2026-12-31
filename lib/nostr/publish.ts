@@ -208,7 +208,8 @@ export type PublishSend = (pool: SimplePool, signed: Event) => Promise<unknown>[
 // `own` IS THE APP'S OWN RELAY, and nobody waits for it while a relay of the list
 // took the event: the result then names that list alone, or the number on the screen
 // would depend on which one was faster. When none did, its answer is enough, so it is
-// waited for, `OWN_ONLY_WAIT_MS` at most. A refusal counts nowhere.
+// waited for, `OWN_ONLY_WAIT_MS` at most. A refusal counts nowhere. The one exception is
+// `settle: 'first'` (a like): its yes can end the wait before a relay of the list spoke.
 export async function publishSignedEvent(
   signed: Event,
   relays: string[],
