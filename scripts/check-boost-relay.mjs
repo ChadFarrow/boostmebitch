@@ -45,6 +45,7 @@ for (const [url, one] of [['wss://NOS.LOL:443/', 'wss://nos.lol'], ['wss://a.exa
 const long = `wss://a.example/${'/'.repeat(60_000)}x`;
 const from = performance.now();
 ok('a row of 60,000 slashes stays as it is, in less than 50 ms', bare(long) === long && performance.now() - from < 50); // `/\/+$/` takes 1,300 ms
+ok('...and goes when it ends the address, in the same time', bare(long.slice(0, -1)) === 'wss://a.example' && performance.now() - from < 100);
 
 // ── The rule ─────────────────────────────────────────────────────────────────
 const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
