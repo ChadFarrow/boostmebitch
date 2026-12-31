@@ -129,6 +129,10 @@ const EPISODES = [item(SHOW, 0, 'Both item 0', { valueTimeSplits: listed(WINDOWS
 /** A podcast with no songs in it. */
 const TALKS = { id: 900965, podcastGuid: 'bada5500-0000-4000-8000-000000000005', title: 'E2E Talk Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/b5.xml', value: pays('Host', 91) };
 const TALK_ITEMS = [item(TALKS, 17, 'Both talk 17'), item(TALKS, 18, 'Both talk 18')];
+/** One that sends two shares to other podcasts, and the second takes no payments. A window says no medium: only the answer about it does. */
+const SHARER = { id: 900966, podcastGuid: 'bada5500-0000-4000-8000-000000000006', title: 'E2E Share Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/b6.xml', value: pays('Sharer', 92) };
+const SHARES = [window_(6, 'Guest', 60, 40, 50, 'podcast'), { ...window_(7, 'Quiet', 200, 40, 50, 'podcast'), value: undefined }];
+const SHARE_ITEMS = [item(SHARER, 19, 'Both share 19', { valueTimeSplits: listed(SHARES) })];
 /** An album of six files of three seconds. */
 const BITS = { id: 900964, podcastGuid: 'bada5500-0000-4000-8000-000000000004', title: 'E2E Bit Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/b4.xml', value: pays('Bits', 60) };
 const BIT_SONGS = [10, 11, 12, 13, 14, 15].map((k) => ({ ...item(BITS, k, `Both bit ${k}`), duration: 3, enclosureUrl: `${HOST}/bit.wav?k=${k}` }));
@@ -160,16 +164,17 @@ page.on(async (m) => {
   const json = (o, code = 200) => send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(o)).toString('base64') });
   try {
     const asked = [...u.searchParams.values()];
-    const ep = [...EPISODES, ...SONGS, ...BIT_SONGS, ...TRACKS, ...TALK_ITEMS].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+    const ep = [...EPISODES, ...SONGS, ...BIT_SONGS, ...TRACKS, ...TALK_ITEMS, ...SHARE_ITEMS].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
     const album = SONGS.includes(ep) || [ALBUM.podcastGuid, String(ALBUM.id)].some((id) => asked.includes(id));
     const bits = BIT_SONGS.includes(ep) || [BITS.podcastGuid, String(BITS.id)].some((id) => asked.includes(id));
     const talks = TALK_ITEMS.includes(ep) || [TALKS.podcastGuid, String(TALKS.id)].some((id) => asked.includes(id));
+    const shares = SHARE_ITEMS.includes(ep) || [SHARER.podcastGuid, String(SHARER.id)].some((id) => asked.includes(id));
     const list = asked.some((a) => [LIST.podcastGuid, String(LIST.id), LIST.url].includes(a));
-    const feed = album ? { podcast: ALBUM, episodes: SONGS } : bits ? { podcast: BITS, episodes: BIT_SONGS } : talks ? { podcast: TALKS, episodes: TALK_ITEMS } : list ? { podcast: LIST, episodes: [] } : { podcast: SHOW, episodes: EPISODES };
+    const feed = album ? { podcast: ALBUM, episodes: SONGS } : bits ? { podcast: BITS, episodes: BIT_SONGS } : talks ? { podcast: TALKS, episodes: TALK_ITEMS } : shares ? { podcast: SHARER, episodes: SHARE_ITEMS } : list ? { podcast: LIST, episodes: [] } : { podcast: SHOW, episodes: EPISODES };
     if (u.pathname === '/api/value-splits' && splitsLate) await page.hold(splitsLate);
     const answers = {
       '/api/by-guid': { podcast: feed.podcast }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
-      '/api/value-splits': { splits: ep === EPISODES[0] ? WINDOWS : ep === EPISODES[2] ? LAST : ep === EPISODES[3] ? GAP : [] },
+      '/api/value-splits': { splits: ep === EPISODES[0] ? WINDOWS : ep === EPISODES[2] ? LAST : ep === EPISODES[3] ? GAP : ep === SHARE_ITEMS[0] ? SHARES : [] },
       '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: EPISODES.slice(4).map((e) => ({ guid: e.guid, status: 'live' })) },
       '/api/live-value': { split: liveSong, signal: liveSong ? 'remote-item' : 'none', value: SHOW.value, liveStatus: liveOver ? 'ended' : 'live' },
@@ -288,7 +293,7 @@ async function fresh(seed, feed = SHOW) {
 }
 async function openFeed(feed) {
   await send('Page.navigate', { url: `${APP}/?podcast=${feed.podcastGuid}` });
-  await until(`location.pathname === '/' && document.body.textContent.includes('${feed === ALBUM ? 'Both song 5' : feed === BITS ? 'Both bit 10' : feed === LIST ? 'Both track 7' : feed === TALKS ? 'Both talk 17' : 'Both item 0'}')`, 20000);
+  await until(`location.pathname === '/' && document.body.textContent.includes('${feed === ALBUM ? 'Both song 5' : feed === BITS ? 'Both bit 10' : feed === LIST ? 'Both track 7' : feed === TALKS ? 'Both talk 17' : feed === SHARER ? 'Both share 19' : 'Both item 0'}')`, 20000);
   await wait(600);
 }
 /** The app opens again where the item stood, and the listener presses play. */
@@ -325,6 +330,9 @@ const flip = async (unit) => { await tap(SWITCH(unit)); await wait(150); };
 /** The window of the show that is on the screen; what plays goes on. */
 async function openDialog() {
   await tap(`document.querySelector('button[aria-label="More for this show"]')`);
+  await openStream();
+}
+async function openStream() {
   const TILE = `[...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((b) => /STREAM/.test(b.textContent))`;
   await until(`!!${TILE}`, 8000);
   await tap(TILE);
@@ -407,7 +415,8 @@ const SECTIONS = {
     await hearTo(100);
     t.equal('the mini-player has no streaming mark, as while streaming is off', await says(), null);
     const line = await meter('meter-nosongs');
-    t.equal('the player says that nothing streams, and why', line, '≋ not streaming · per track is only for music, and this has no songs');
+    const WHY = '≋ not streaming · per track is only for music, and this has no songs. To stream it per minute: ⋯, then ≋ STREAM';
+    t.equal('the player says that nothing streams, why, and what to do', line, WHY);
     await hearTo(SECONDS - 4);
     await skip(5000);
     t.ok('it is heard to its end', await until(`${AU}?.paused === true`, 8000, 50));
@@ -420,7 +429,7 @@ const SECTIONS = {
     const row = (await looks()).track;
     t.equal('its window: the row that is picked does not say ON, and says why', [row.box, row.idle, row.heard, row.edge], ['Picked', NONE, NONE, 'dashed']);
     t.ok('...and the line says that nothing streams', /Follows your default\. Per track is only for music, and the app found no songs here, so nothing streams\./.test(await words()), await words());
-    const PRESS = `[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Stream this show per minute')`;
+    const PRESS = `[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Stream this show at ${RATE} sats/min')`;
     t.ok('the way out is 44 px high, and there is no sideways scroll', await js(`${PRESS}.getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth === document.documentElement.clientWidth`), await js(`${PRESS}.getBoundingClientRect().height`));
     t.equal('the two number boxes stand under each other', await js(BOXES), 0);
     await shots('dialog-nosongs');
@@ -442,6 +451,26 @@ const SECTIONS = {
     await press();
     await settled(0);
     t.ok('...and 100 seconds cost 100 sats', about(paid().Host, 100, 3), JSON.stringify(paid()));
+
+    // The review of #1142: the window read the feed's own list, which names no medium, and it said
+    // "Per track ON" beside a player that said "not streaming".
+    await fresh(PER_TRACK(), SHARER);
+    await tapRow('Both share 19');
+    await plays();
+    await hearTo(300);
+    t.equal('an episode that only sends shares to other podcasts has no songs either', [await meter('meter-shares'), paid(), await waiting()], [WHY, {}, 0]);
+    await tap(button('/^Open fullscreen player/'));
+    await tap(`document.querySelector('button[aria-label="More actions for this episode"]')`);
+    await openStream();
+    const sameWords = async () => [(await looks()).track.box, (await looks()).track.idle, await js(`!!${PRESS}`)];
+    t.equal('...the window that the player opens says the same, with the way out', await sameWords(), ['Picked', NONE, true]);
+    await shots('dialog-shares');
+    await send('Page.navigate', { url: `${APP}/?podcast=${SHARER.podcastGuid}&episode=${SHARE_ITEMS[0].guid}` });
+    await until(`!!document.querySelector('button[aria-label="More actions"]')`, 20000);
+    await wait(600);
+    await tap(`document.querySelector('button[aria-label="More actions"]')`);
+    await openStream();
+    t.equal('...and so does the one of the episode page', await sameWords(), ['Picked', NONE, true]);
   },
   /** The last part of a show ends with the show. */
   async lastpart(t) {
@@ -540,6 +569,7 @@ const SECTIONS = {
     const lines = [await says() ?? '', await meter('meter-channel')];
     t.ok('per track the player says that it waits for that channel, and names no time of a payment', lines.every((x) => / · waiting for the show's live channel, nothing is counted yet$/.test(x)), JSON.stringify(lines));
     t.equal('...and nothing is paid, and nothing waits', [paid(), await waiting()], [{}, 0]);
+    t.equal('the mini-player shows its mark and no "0", which reads as free', await js(`[...document.querySelectorAll('${MINI_BAR} [title^="Streaming "]')].map((e) => e.textContent.trim())[0]`), '≋');
     await fresh(PER_TRACK());
     await tapRow('Both item 16');
     t.ok('a live show with no such channel plays', await plays());

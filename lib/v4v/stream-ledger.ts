@@ -28,7 +28,7 @@ export const HOST_BUCKET = '';
 export type StreamMode = 'rate' | 'track' | 'none';
 
 /** What is on the disk. Absent = no opinion (null). Any other text is per minute, the way it
- *  was before the key existed; so is `'both'`, which alpha and beta stored for a day. */
+ *  was before the key existed; so is `'both'`, a choice for some days from 2026-12-29. */
 export function readStreamMode(raw: string | null): StreamMode | null {
   if (raw === null) return null;
   return raw === 'track' || raw === 'none' ? raw : 'rate';
@@ -919,14 +919,23 @@ export function streamTick(
     else before = playing && !leap && was.target !== ITEM_SONG ? endSong(ledger, nowMs) : leaveSong(ledger);
   }
   const time = { nowMs, positionSec, playing, allocation, anonymous, none, mode };
-  if (!playing) {
-    const next = accrue(before, { ...time, ratePerMin: 0 });
-    return { ledger: next.run && missed ? { ...next, run: { ...next.run, jumped: true, sinceJumpMs: 0 } } : next, save: before !== ledger };
-  }
-  const ratePerMin = mode === 'rate' ? args.ratePerMin : 0;
-  if (target === null) {
+  /** What a block costs is what the settings say NOW, and one second without the name hides all of it.
+   *  Also for one that only waits here, in a pause or while a live show is silent. */
+  const asSet = (r: TrackRun, heardMs: number): TrackRun => ({
+    ...r,
+    dueMsat: mode === 'track' ? args.amountPerTrack * 1000 : 0,
+    ...(heardMs > 0 && (anonymous || none) ? { anonymous: true } : {}),
+    ...(heardMs > 0 && none ? { none } : {}),
+  });
+  // The mark that hides a song is worth a write: without it, an app that is killed now sends
+  // the song with the name.
+  const marked = (now: TrackRun, then: TrackRun) => now.anonymous !== then.anonymous || now.none !== then.none;
+  const ratePerMin = playing && mode === 'rate' ? args.ratePerMin : 0;
+  if (!playing || target === null) {
     const next = accrue(before, { ...time, ratePerMin });
-    return { ledger: { ...next, playBankMs: banked(before, next.billedMs - before.billedMs) }, save: before !== ledger };
+    const heardMs = next.billedMs - before.billedMs;
+    const run = before.run && { ...asSet(before.run, heardMs), ...(!playing && missed ? { jumped: true, sinceJumpMs: 0 } : {}) };
+    return { ledger: { ...next, run, playBankMs: banked(before, heardMs) }, save: before !== ledger || (!!run && marked(run, before.run!)) };
   }
 
   let run = before.run;
@@ -950,18 +959,12 @@ export function streamTick(
   // On a live show the time of the tick that saw the change can be the last block's.
   const played = before.run || !live ? elapsedMs : 0;
   const after: TrackRun = {
-    ...run, song, payee, shares: allocation,
+    ...asSet(run, elapsedMs), song, payee, shares: allocation,
     playedMs: run.playedMs + played,
     sinceJumpMs: missed ? 0 : run.sinceJumpMs + played,
-    dueMsat: mode === 'track' ? args.amountPerTrack * 1000 : 0,
     ...(missed && before.run ? { jumped: true } : {}),
-    ...(elapsedMs > 0 && (anonymous || none) ? { anonymous: true } : {}),
-    ...(elapsedMs > 0 && none ? { none } : {}),
   };
-  // The mark that hides a song is worth a write: without it, an app that is killed now sends
-  // the song with the name.
-  const marked = after.anonymous !== run.anonymous || after.none !== run.none;
-  return { ledger: { ...next, run: after, playBankMs: banked(before, elapsedMs) }, save: before !== ledger || marked };
+  return { ledger: { ...next, run: after, playBankMs: banked(before, elapsedMs) }, save: before !== ledger || marked(after, run) };
 }
 
 /**
@@ -1534,7 +1537,7 @@ function readSats(v: Record<string, unknown>): Sats {
  * it stays. Until 2026-12-29 a song earned its amount after 30 seconds and the record said so
  * with `creditedRun`: its end must not earn a second one.
  *
- * `minutes` = what alpha and beta held back in it for a day ("both amounts", 2026-12-29 to 30).
+ * `minutes` = what the builds with "both amounts" held back in it (some days from 2026-12-29).
  * They were heard, so `parseStreamBalance` puts them with the rest, as a part of this song.
  */
 function readRun(v: Record<string, unknown>): { run?: TrackRun; minutes?: Sats } {

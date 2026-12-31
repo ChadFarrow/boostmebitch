@@ -670,6 +670,12 @@ console.log('\nisProvenSong — only what the code can prove is music');
     ['a live show can still play a song', [TALK, [read(), read({ liveStatus: 'live' })]], false],
     ['no show, and a show with no episodes yet', [null, [read()]], false],
     ['...the second', [TALK, []], false],
+    // The feed's own list names no medium. Only the answer about it does (`/api/value-splits`), and the engine reads that.
+    ['a talk show that points at another podcast, before the answer', [TALK, [read({ valueTimeSplits: songs })], null], false],
+    ['...and with it: no songs', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast' }]], true],
+    ['...also when that podcast takes no payments, and beside a share that names no track', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast', value: undefined }, { startTime: 90, duration: 9, remotePercentage: 50 }]], true],
+    ['...but one song in it is music', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast' }, { ...songs[0], feedMedium: 'music' }]], false],
+    ['a feed that nobody could read the medium of may be music', [TALK, [read({ valueTimeSplits: songs })], songs], false],
   ]) check(why, noMusicIn(...args), want);
 }
 

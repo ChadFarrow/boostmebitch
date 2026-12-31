@@ -269,7 +269,7 @@ const KEYS = {
   // switching streaming off doesn't destroy the number the user typed. Also the
   // prefixes for the per-show overrides `…:<podcastGuid|feedId>`.
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
-  streamMode: 'bmb:stream_mode',      // which amount is on: 'rate' (per minute), 'track' or 'none'; absent = 'rate', and so is the 'both' of alpha and beta on 2026-12-29 (`readStreamMode`). Show-scope entry overrides the global one, same precedence as the rate.
+  streamMode: 'bmb:stream_mode',      // which amount is on: 'rate' (per minute), 'track' or 'none'; absent = 'rate', and so is a 'both' of 2026-12-29 to 31 (`readStreamMode`). Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   streamName: 'bmb:stream_name',      // 'name' | 'anonymous' | 'none': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.

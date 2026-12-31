@@ -1726,6 +1726,22 @@ console.log('\nstreamTick — each value block pays once, when it was heard to i
   // rule. Silence is no end, so it is one play and one amount; the engine before paid it twice.
   vector('…and for 90 seconds in the middle of a song: it is one song, and pays once', [live(song(100, 't:a')), silent(90), live(song(100, 't:a')), live(talk(1))], 't:a=200', 'songsOnly');
   vector('…so a song that is left in the silence was not heard to its end', [live(song(100, 't:a')), silent(90, { skip: true })], '', 'songsOnly');
+  // The song waits in the silence, and the listener can change the settings in it. What was set last counts:
+  // the review of #1142 found that the amount of a unit that was off went out beside the minutes.
+  const PER_MIN = { mode: 'rate' };
+  check('…per minute from the silence on: the minutes, and no amount', sats(play([live(song(100, 't:a')), silent(60, PER_MIN), live(song(100, 't:b', PER_MIN))])), 'show=60 t:b=100');
+  check('…also when the broadcast ends in it', sats(play([live(song(100, 't:a')), silent(60, { ...PER_MIN, end: true })])), 'show=60');
+  check('…and in a pause, before the next block', [
+    sats(play([live(song(100, 't:a')), silent(5, { ...PER_MIN, playing: false }), live(song(100, 't:b', PER_MIN))])),
+    sats(play([song(100, 't:a'), song(5, 't:a', { ...PER_MIN, playing: false }), talk(50, PER_MIN)])),
+  ].join(' | '), 't:b=100 | show=50');
+  check('…a lower amount is the one that is paid', sats(play([live(song(100, 't:a')), silent(60, { amountPerTrack: 50 }), live(song(100, 't:b', { amountPerTrack: 50 })), live(talk(1))])), 't:a=50 t:b=50');
+  check('…and so is the amount per track that was off for a moment', sats(play([live(song(100, 't:a')), silent(10, PER_MIN), silent(10), live(song(100, 't:b')), live(talk(1))])), 'show=10 t:a=200 t:b=200');
+  // One second without the name hides all of the block, also a second in the silence.
+  const hidden = (part) => { const l = play([live(song(100, 't:a')), silent(5, part), live(song(100, 't:a')), live(talk(1))]); return [l.buckets, l.anonMsat, l.noneMsat].map((x) => (x['t:a'] ?? 0) / 1000).join(); };
+  check('…a second as Anonymous in it hides the whole song', hidden({ anonymous: true }), '200,200,0');
+  check('…a second under None too', hidden({ none: true }), '200,200,200');
+  check('…but not one in which nothing played', hidden({ anonymous: true, playing: false }), '200,0,0');
   // A block that names nobody to pay is an answer: what played before it is over.
   const nobody = (seconds, o) => live(talk(seconds, { own: false, ...o }));
   vector('a block that names nobody to pay ends the song before it, and earns nothing', [live(song(200, 't:a')), nobody(90, { skip: true })], 't:a=200', 'songsOnly', 'at30');
@@ -1921,7 +1937,7 @@ console.log('\nstreamTick — each value block pays once, when it was heard to i
   check('a song that a version of before 2026-12-29 paid: its end pays nothing', sats(play(rest, TRACK, streamTick, paid)), '');
   check('…and its next play does', sats(play([...rest, song(180, 't:a', { jump: -181 }), talk(1)], TRACK, streamTick, paid)), 't:a=200');
   check('a song that was counted 20 seconds of: 200 in all', sats(play(rest, TRACK, streamTick, older({ buckets: { 't:a': 20_000 }, timed: { 't:a': 20_000 } }))), 't:a=200');
-  // "Both amounts" (2026-12-29 to 30, alpha and beta) held the minutes of a song back in its run. They
+  // "Both amounts" (some days from 2026-12-29) held the minutes of a song back in its run. They
   // were heard, so they are owed, once, and they are a part of the song's amount.
   const both = older({ buckets: { [HOST_BUCKET]: 5_000 }, run: { target: 't:a', playedMs: 100_000, sinceJumpMs: 100_000, dueMsat: 200_000, song: true, minutes: { buckets: { 't:a': 90_000, [HOST_BUCKET]: 10_000 }, anonMsat: { 't:a': 4_000 }, noneMsat: {} } } });
   check('a record of "both amounts": the minutes that waited are owed, and marked as before', [sats(both), JSON.stringify(both.anonMsat), JSON.stringify(both.timed), 'minutes' in both.run].join(), 'show=15 t:a=90,{"t:a":4000},{"t:a":100000},false');

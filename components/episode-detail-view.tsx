@@ -131,11 +131,17 @@ export function EpisodeDetailView() {
   const [boostFor, setBoostFor] = useState<Episode | null>(null);
   const [boostAllFor, setBoostAllFor] = useState<Episode | null>(null);
   const [valueOpen, setValueOpen] = useState(false);
+  // The episode's tracks, for the tab strip and for STREAM. Fetched here rather than passed in:
+  // this view is showing a *chosen* episode, which is usually not the one
+  // playing, so <Player>'s copy is for a different episode entirely. The
+  // endpoint is CDN-cached and shared with both boost modals, and the hook
+  // issues nothing at all for an episode with no windows.
+  const splits = useResolvedSplits(episode ?? undefined);
   // Above the early return below, so hook order stays stable.
   const { button: streamButton, dialog: streamDialog } = useStreamPanel(
     podcast,
     hasValueRecipients(payableValue(episode, podcast)),
-    noMusicIn(podcast, episode ? [episode] : []),
+    noMusicIn(podcast, episode ? [episode] : [], splits),
   );
   const [infoTab, setInfoTab] = useState<InfoTab>('notes');
   // Set by COMMENT, cleared by the comment box once it has scrolled into view
@@ -155,13 +161,6 @@ export function EpisodeDetailView() {
     episode?.transcriptUrl ?? '',
     episode?.transcriptType,
   );
-  // The episode's tracks. Same reason as the two above — the tab strip has to
-  // know whether the section has content. Fetched here rather than passed in:
-  // this view is showing a *chosen* episode, which is usually not the one
-  // playing, so <Player>'s copy is for a different episode entirely. The
-  // endpoint is CDN-cached and shared with both boost modals, and the hook
-  // issues nothing at all for an episode with no windows.
-  const splits = useResolvedSplits(episode ?? undefined);
   // Callback ref for the show-notes container: injects Follow buttons after each
   // npub when signed in. No-op signed out.
   const notesFollowRef = useNotesFollows(episode?.id);

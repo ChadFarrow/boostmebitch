@@ -166,7 +166,7 @@ eq('...and not about the same one', meet({ ...dfl, streamRate: 10 }, { streamRat
   eq('...and does not take the place of what the other devices say, with either answer', [true, false].map((keep) => begin(off, track, keep, NOW, find).doc.streamUnit), [track.streamUnit, track.streamUnit]);
   eq('...and asks no question that no answer could settle', [meet(off, track, find, f), unsettled(track, off, [], f, find)], [{ ask: false, differs: [] }, []]);
   eq('a device that streams per minute is asked before another one makes it pay per track', unsettled(track, dfl, [], f, find), [{ name: 'streamUnit', label: 'Streaming pays', there: 'per track', here: 'per minute' }]);
-  // "Both at once" was a choice on alpha and beta, 29 and 30 December 2026. A note or a disk can
+  // "Both at once" was a choice for some days from 29 December 2026. A note or a disk can
   // still say it, and an older build can say it again. It is per minute, with its own time, so it
   // is no change here, asks nothing of a device that streams per minute, and is not sent again.
   const both = { streamUnit: ['both', NOW - 50] }; const minute = { streamUnit: ['rate', NOW - 50] };

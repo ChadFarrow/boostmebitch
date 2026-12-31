@@ -2470,13 +2470,19 @@ export function playsMusic(
  * For the window of one show, before anything of it plays: is there no music in any of these items?
  * False while nobody can say it: a live show tells it with its first song, and a feed that was not
  * read has no windows yet.
+ *
+ * `answered` = the answer of `/api/value-splits` about the ONE item that the surface shows, null
+ * without it. The feed's own list names no medium, so without the answer a share for another
+ * podcast may be a song. The engine reads the same answer (`playsMusicNow`), so the window and the
+ * player say one thing. The page of a show asks nothing for its hundred episodes.
  */
 export function noMusicIn(
   podcast: Pick<Podcast, 'medium'> | null | undefined,
   episodes: ReadonlyArray<Pick<Episode, 'valueTimeSplits' | 'liveStatus' | 'value' | 'guid' | 'unresolved'>>,
+  answered: readonly ValueTimeSplit[] | null = null,
 ): boolean {
   return !!podcast && episodes.length > 0 && episodes.every((e) => (
-    !e.liveStatus && !valueNotRead(e) && !playsMusic(podcast, false, (e.valueTimeSplits ?? []).map((split) => ({ split })))));
+    !e.liveStatus && !valueNotRead(e) && !playsMusic(podcast, false, (answered ?? e.valueTimeSplits ?? []).map((split) => ({ split })))));
 }
 
 /**

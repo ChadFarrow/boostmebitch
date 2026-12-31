@@ -791,7 +791,7 @@ export function StreamRate({
       </p>
       {songless && (
         <button type="button" onClick={streamPerMinute} className="btn-ghost mt-2 !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px]">
-          Stream this show per minute
+          Stream this show at {minute.shown.toLocaleString()} sats/min
         </button>
       )}
       <div ref={rows} className="mt-2 border-t border-bone/15">{amounts}</div>
@@ -847,7 +847,8 @@ export function StreamRate({
  * different show is on screen, and the switch inside changes spending for
  * whatever this names.
  *
- * `noSongs` = `noMusicIn` of what the surface shows: the item, or all items of the show.
+ * `noSongs` = `noMusicIn` of what the surface shows: the item, with the answer about its windows,
+ * or all items of the show.
  */
 export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boolean, noSongs: boolean) {
   const [open, setOpen] = useState(false);
@@ -935,7 +936,7 @@ const IDLE: Record<StreamIdle, string> = {
   payee: 'nobody to pay for this part yet',
   paid: 'this part is paid already',
   nothing: 'nothing to pay for this part',
-  music: 'per track is only for music, and this has no songs',
+  music: 'per track is only for music, and this has no songs. To stream it per minute: ⋯, then ≋ STREAM',
   nosong: 'per track is only for music, so this part pays only if a song comes next',
 };
 
@@ -1113,8 +1114,9 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
         + (s.settling ? ' · sending…' : '')
       }
     >
-      {/* Per track, nothing is owed before the end: a bare 0 for a whole song says that it is free. */}
-      ≋ {s.mode === 'track' && s.endSats && !s.accruedSats ? `${s.endSats.toLocaleString()}/track` : s.accruedSats}
+      {/* Per track, nothing is owed before the end: a bare 0 for a whole song says that it is free. With
+          no amount to come either (a gap, a part that is paid, a silent channel) the mark stands alone. */}
+      {s.mode === 'track' && !s.accruedSats ? (s.endSats ? `≋ ${s.endSats.toLocaleString()}/track` : '≋') : `≋ ${s.accruedSats}`}
     </span>
   );
 }

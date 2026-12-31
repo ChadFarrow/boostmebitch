@@ -171,6 +171,9 @@ interface StreamContext {
   liveBucket?: string | null;
   /** The feed's song windows after a correction, also those that name nobody to pay (`windowsOf`). */
   feedWindows?: readonly ValueTimeSplit[];
+  /** The last answer about the windows, also those that name nobody to pay: only an answer has the
+   *  medium of the feed that a window points at (`playsMusicNow`). */
+  answered?: readonly ValueTimeSplit[];
   /**
    * Split Kit correlation ids, PER BUCKET, captured when that bucket was
    * adopted.
@@ -270,7 +273,7 @@ type LiveEventIds = NonNullable<LiveTarget['event']>;
  * nothing usable" — ages the same way, so a show without splits re-asks at most
  * once an hour of continuous play.
  */
-const splitCache = createBoundedCache<Map<string, ValueTimeSplit> | null>({
+const splitCache = createBoundedCache<readonly ValueTimeSplit[] | null>({
   maxAgeMs: 60 * 60 * 1000,
   maxEntries: 100,
 });
@@ -293,17 +296,17 @@ function splitCacheKey(episode: Episode): string {
  * `corrected` is the answer when the feed has OTHER windows now than the page. It is
  * not cached: the address and the cache key name the page's own.
  */
-async function loadSplits(episode: Episode): Promise<{ map: Map<string, ValueTimeSplit>; state: SplitLoadState; corrected?: ValueTimeSplit[] }> {
+async function loadSplits(episode: Episode): Promise<{ windows?: readonly ValueTimeSplit[]; state: SplitLoadState; corrected?: ValueTimeSplit[] }> {
   const cacheKey = splitCacheKey(episode);
   // `undefined` (absent or aged out) and a stored `null` ("asked, nothing
   // usable") stay distinguishable — that distinction is what stops a show
   // without splits re-asking on every start, and `BoundedCache.get` preserves it
   // by wrapping the value rather than returning it bare.
   const cached = splitCache.get(cacheKey, Date.now());
-  if (cached !== undefined) return cached.value ? { map: cached.value, state: 'ok' } : { map: new Map(), state: 'none' };
+  if (cached !== undefined) return cached.value ? { windows: cached.value, state: 'ok' } : { state: 'none' };
   if (!episode.valueTimeSplits?.length) {
     splitCache.set(cacheKey, null, Date.now());
-    return { map: new Map(), state: 'none' };
+    return { state: 'none' };
   }
   try {
     // A DEADLINE, because the context retries only when no load is in flight
@@ -321,24 +324,23 @@ async function loadSplits(episode: Episode): Promise<{ map: Map<string, ValueTim
     if (!res.ok && res.status !== 404) throw new Error(`value-splits ${res.status}`);
     if (res.status === 404) {
       splitCache.set(cacheKey, null, Date.now());
-      return { map: new Map(), state: 'none' };
+      return { state: 'none' };
     }
     const data = await res.json();
-    const splits = splitsOfAnswer(data, episode.valueTimeSplits) ?? [];
-    const map = songsIn(splits);
+    const windows = splitsOfAnswer(data, episode.valueTimeSplits) ?? [];
     // A window whose album feed did not answer has no payee YET. Not cached, or
     // that artist's windows stream to the show for the hour after the host is back.
-    const complete = splits.every((s) => !s.remoteItem?.itemGuid || hasValueRecipients(s.value));
+    const complete = windows.every((s) => !s.remoteItem?.itemGuid || hasValueRecipients(s.value));
     // `unproven`: the show's host did not answer. The payees are used, and asked for again.
-    if (data.unproven) return { map, state: 'incomplete' };
-    if (windowsKey(splits) !== asked) return { map, state: complete ? 'ok' : 'incomplete', corrected: splits };
-    if (complete) splitCache.set(cacheKey, map.size ? map : null, Date.now());
-    return { map, state: complete ? 'ok' : 'incomplete' };
+    if (data.unproven) return { windows, state: 'incomplete' };
+    if (windowsKey(windows) !== asked) return { windows, state: complete ? 'ok' : 'incomplete', corrected: windows };
+    if (complete) splitCache.set(cacheKey, windows, Date.now());
+    return { windows, state: complete ? 'ok' : 'incomplete' };
   } catch {
     // Not cached as a miss: a network blip must not pin the whole episode to
     // the host block for the rest of the session. The context retries it
     // (`startSplitLoad`).
-    return { map: new Map(), state: 'failed' };
+    return { state: 'failed' };
   }
 }
 
@@ -367,11 +369,12 @@ const SPLITS_FETCH_TIMEOUT_MS = 15_000;
  */
 function startSplitLoad(asking: StreamContext, retriesMade: number) {
   asking.splitsLoading = true;
-  void loadSplits(asking.episode).then(({ map, state, corrected }) => {
+  void loadSplits(asking.episode).then(({ windows, state, corrected }) => {
     asking.splitsLoading = false;
     if (ctx !== asking) return;
     const c = corrected ? correct(asking, corrected) : asking;
-    for (const [bucket, split] of map) {
+    if (windows) c.answered = windows;
+    for (const [bucket, split] of songsIn(windows ?? [])) {
       if (!c.splits.has(bucket)) c.splits.set(bucket, split);
     }
     const delay = splitRetryDelayMs(state, retriesMade);
@@ -418,6 +421,7 @@ function correct(c: StreamContext, windows: readonly ValueTimeSplit[], of: Parti
     ...c, ...of,
     feedWindows: all,
     splits: songsIn(windows.map((w, i) => (hasValueRecipients(w.value) ? w : known[i]))),
+    answered: undefined,
     corrected: true,
     splitRetry: null,
     splitsLoading: false,
@@ -492,8 +496,8 @@ function playsMusicNow(c: StreamContext): boolean {
   const live = c.episode.liveStatus === 'live';
   return playsMusic(c.podcast, live, live
     ? [...c.splits].map(([bucket, split]) => ({ blockType: c.liveBlockTypes?.get(bucket), split }))
-    // A resolved window says the medium of its feed, and the raw one does not.
-    : (windowsOf(c) ?? []).map((w) => ({ split: c.splits.get(trackBucket(w)) ?? w })));
+    // The window of the show (`noMusicIn`) reads the same answer, so the two never disagree.
+    : (c.answered ?? (windowsOf(c) ?? []).map((w) => c.splits.get(trackBucket(w)) ?? w)).map((split) => ({ split })));
 }
 
 /**
@@ -1975,7 +1979,7 @@ function tick() {
         // Populated asynchronously below. Until it lands, ticks accrue to the
         // host — correct rather than merely convenient: with no resolved
         // redirect, the show's own value block IS the target.
-        splits: splitCache.get(splitCacheKey(cur.episode), Date.now())?.value ?? new Map(),
+        splits: songsIn(splitCache.get(splitCacheKey(cur.episode), Date.now())?.value ?? []),
       };
     }
   }

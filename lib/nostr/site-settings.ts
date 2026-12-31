@@ -116,7 +116,7 @@ export function readDoc(v: unknown): Doc {
     if (!NAME.test(name) || !Array.isArray(e) || e.length !== 2) continue;
     const at: unknown = e[1];
     if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || text(e[0]).length > VALUE_CAP) continue;
-    // "Both at once" was a choice on alpha and beta, 29 and 30 December 2026. It is per minute here,
+    // "Both at once" was a choice for some days from 29 December 2026. It is per minute here,
     // as `readStreamMode` has it for this device's own: the same time, so it is not sent again.
     out[name] = [name === 'streamUnit' && e[0] === 'both' ? 'rate' : e[0] as unknown, Math.floor(at)];
   }
