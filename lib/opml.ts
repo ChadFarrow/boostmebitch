@@ -420,11 +420,6 @@ export function madeOnGroupTitle(app: string): string {
   return `Made on ${app}`;
 }
 
-/** The group of an app or site whose playlists the search found: `From <site>`, as `/playlists` heads it. */
-export function foundGroupTitle(from: string): string {
-  return `From ${from}`;
-}
-
 /** One group of list B: a source, and its playlists in order. */
 export interface DirectoryGroup {
   title: string;

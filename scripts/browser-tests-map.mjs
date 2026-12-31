@@ -85,12 +85,6 @@ export const TESTS = {
   clips: { profile: 'switches', ...db, needs: ['pi'] },
   clipspublic: { profile: 'switches', ...db, needs: ['pi'] },
   clipsshow: { profile: 'switches', ...db, needs: ['pi'] },
-  collect: { profile: 'copies', ...db, needs: ['pi'], feed: true, reads: true, minutes: 12,
-    server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)', COMMUNITY_COLLECT_PODPING: 'on', PODPING_VIEWER_URL: 'http://127.0.0.1:3152' },
-    also: [
-      { args: '--sites', server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)', COMMUNITY_COLLECT_LISTS: 'on' } },
-      { args: '--off', server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)' } },
-    ] },
   clipsadmin: { profile: 'switches', ...db, needs: ['pi'] },
   clipzap: { profile: 'switches', ...db, needs: ['pi'] },
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
@@ -188,6 +182,7 @@ export const TESTS = {
   vpsummary: { profile: 'source', none: true },
   boostreads: { profile: 'source', none: true },
   boostrelay: { profile: 'source', none: true },
+  ownlists: { profile: 'source', none: true },
   ownrelay: { profile: 'source', none: true },
   paidnotes: { profile: 'source', none: true },
 
@@ -239,7 +234,7 @@ export const TESTS = {
  */
 export const SETS = {
   money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'streamboth', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
-  signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'favprivate', 'mutesafe'],
+  signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'sparkclose', 'favprivate', 'mutesafe'],
 };
 
 /** Scripts that measure or look, and fail on nothing. They are not in the full set. */

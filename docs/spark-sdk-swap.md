@@ -180,7 +180,7 @@ export async function subscribeSparkEvents(
 This keeps the `SparkSdkEvent` type union and all component event-handler logic
 identical — `spark-wallet.tsx` and `wallet-balance.tsx` don't need to change.
 
-**Disconnect:**
+**Disconnect** (as planned; since 2026-12-31 it lets go of the wallet first and cleans up behind it, [`wallets.md`](wallets.md)):
 ```ts
 export async function sparkDisconnect(): Promise<void> {
   if (sdk) {

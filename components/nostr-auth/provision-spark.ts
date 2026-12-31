@@ -144,7 +144,7 @@ async function provision(skHex: string, identity: NostrIdentity): Promise<boolea
   // — the publish below overwrites their real kind:30078 backup, which is
   // replaceable and therefore unrecoverable.
   if (hasSpark()) return false;
-  await sparkInitFromMnemonic({ mnemonic, ownerPubkey: identity.pubkey });
+  await sparkInitFromMnemonic({ mnemonic, ownerPubkey: identity.pubkey, signUp: true });
 
   // Back the seed up the same way every other Spark connect path does, so the
   // wallet restores on the user's other devices. A brand-new npub has no prior

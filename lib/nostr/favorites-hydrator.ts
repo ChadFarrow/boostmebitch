@@ -50,6 +50,8 @@ import {
   showId,
   type ListHalf,
   fetchFavoritesList,
+  overOwn,
+  ownWordOnly,
   resendList,
   groupLocalFavorites,
   looksLikeFeedGuid,
@@ -87,6 +89,7 @@ import {
   storeFavoritesBaseline,
   syncPrivateRestore,
   onFavoritesSignerAbsent,
+  agreedBefore,
   trustedBaseline,
   recordFavoritesBaseline,
   listDecryptOnLoadOk,
@@ -94,6 +97,7 @@ import {
 } from './favorites-sync';
 import { getErrorMessage, mapLimit } from '@/lib/util';
 import { closedService, itemOnClosedHost, mergeResolvedRow } from '@/lib/moved-feeds';
+import { bringOwnUpToDate } from './own-list';
 import { resolvePublishRelays } from './relays';
 import { isBunkerActive, subscribeSigner, type DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
@@ -413,6 +417,11 @@ async function runHydrate(
     console.warn('[favorites] relay read was degraded — keeping local favorites as-is');
     return;
   }
+  if (read.exists) agreedBefore(identity.npub, read.own.alone, read, false);
+  // Before each refusal below, and with no measure of what is gone: that relay is a copy of the
+  // others, and its own job makes it so each hour. A list that was removed or made shorter where
+  // nothing writes to it (the main site, another app) must not stay readable there.
+  bringOwnUpToDate(read.own, read.event);
 
   // Does this account carry an encrypted half at all — the free half of the
   // question, answered here because this is the one trustworthy read of the
@@ -1118,6 +1127,7 @@ async function runHydrate(
  */
 export async function keepFavoritesOnRelays(identity: NostrIdentity): Promise<void> {
   storeFavoritesBaseline(identity.npub, EMPTY_BASELINE);
+  storage.favBefore.set(identity.npub, null);
   await hydrateFavorites(identity, 'user-initiated');
 }
 
@@ -1245,7 +1255,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
     (window as any).bmbCleanFavorites = async () => serializeFavoritesCycle(async () => {
       const relays = resolvePublishRelays(identity);
       const read = await fetchFavoritesList(identity.pubkey, relays);
-      if (!read.trustworthy) return 'could not read the current list — try again';
+      if (!read.trustworthy || ownWordOnly(read, relays.length)) return 'could not read the current list — try again';
       const doomed = new Set(malformed);
       const kept = {
         ...read.list,
@@ -1258,7 +1268,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
       try {
         // `read.content` verbatim: this hook edits the PUBLIC half only, and
         // rewriting a private half it never decrypted would delete it.
-        await publishFavoritesTags(tagsFromList(kept), read.content, relays, read.updatedAt, identity.pubkey);
+        await publishFavoritesTags(tagsFromList(kept), read.content, relays, read.updatedAt, identity.pubkey, overOwn(read));
       } catch (e) {
         // Reporting "removed N" for an event no relay took would be a lie the
         // user acts on — they'd stop running it. The baseline below stays

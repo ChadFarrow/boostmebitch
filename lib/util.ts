@@ -3735,26 +3735,6 @@ export function feedUrlKey(url: string | undefined): string {
 }
 
 /**
- * The found playlists that nothing in `listed` names already, grouped by the app or site
- * they come from, groups in name order. A playlist is the same one by its feed address or
- * by its GUID. ONE rule for `/playlists` and `/feeds/directory.opml`, so the page and the
- * file for other apps list the same found playlists (Chad, 2026-12-18).
- */
-export function groupFound<T>(
-  rows: readonly { item: T; from: string; url: string | undefined; guid: string | undefined }[],
-  listed: readonly { url: string | undefined; guid: string | undefined }[],
-): { from: string; items: T[] }[] {
-  const urls = new Set(listed.map((p) => feedUrlKey(p.url)).filter(Boolean));
-  const guids = new Set(listed.map((p) => p.guid?.toLowerCase()).filter(Boolean));
-  const groups = new Map<string, T[]>();
-  for (const { item, from, url, guid } of rows) {
-    if (urls.has(feedUrlKey(url)) || (guid && guids.has(guid.toLowerCase()))) continue;
-    groups.set(from, [...(groups.get(from) ?? []), item]);
-  }
-  return [...groups].map(([from, items]) => ({ from, items })).sort((a, b) => a.from.localeCompare(b.from));
-}
-
-/**
  * The credit line of a curated Community playlist: where it was made, and the
  * link to that page. Null for a row with no recorded source.
  *
@@ -4448,7 +4428,7 @@ export function lnurlErrorReason(body: string): string | undefined {
  * because it provably sent nothing), so it is the half explained.
  */
 export type PaymentErrorCode =
-  | 'engine' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
+  | 'engine' | 'wallet_changed' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
   | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
   | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'fee_cap' | 'other';
 
@@ -4502,6 +4482,10 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       whose: 'unknown',
       nothingSent: true,
     };
+  }
+  // No advice to boost again: a new boost pays everyone, also those that this one paid.
+  if (has(/the wallet changed before this was paid/i)) {
+    return { code: 'wallet_changed', cause: 'The wallet changed before this was paid.', whose: 'yours', nothingSent: true };
   }
   if (has(/no payment provider available|no nwc uri configured|webln provider not found|spark wallet not initialized/i)) {
     return {
@@ -4759,6 +4743,9 @@ export const LEG_STOPPED_MSG = 'Cancelled before it was sent — nothing was sen
 export function stoppedLeg(recipient: ValueRecipient, sats: number): BoostResult {
   return { recipient, sats, ok: false, stopped: true, error: LEG_STOPPED_MSG };
 }
+
+/** The error of a leg whose wallet was not the one of the press any more. `explainPaymentError` reads it. */
+export const WALLET_CHANGED_MSG = 'The wallet changed before this was paid — nothing was sent.';
 
 export function retryableLegs(results: readonly (BoostResult | undefined)[]): number[] {
   const out: number[] = [];

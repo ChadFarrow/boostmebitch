@@ -1,3 +1,3 @@
 # Written by scripts/beta.mjs. One branch per line, merged in this order.
-ui-batch
+# Left out of this build: playlist-pointer-collect
 playlist-pointer-collect

@@ -23,11 +23,16 @@ export function ownRelay(exact = false): string | null {
   return OWN_RELAY && !exact && !storage.relays.get() ? OWN_RELAY : null;
 }
 
-/** One send to `OWN_RELAY`. It never rejects: true is "it has the event". */
-export type OwnSend = (pool: SimplePool, signed: Event) => Promise<boolean>;
+/** One send to `OWN_RELAY`. It never rejects: true is "it has the event". `listTook`: did a relay of
+ *  the list take this event? Known at the first yes, or when each one said no. */
+export type OwnSend = (pool: SimplePool, signed: Event, listTook?: Promise<boolean>) => Promise<boolean>;
 
 /** The sends of this tab by event id, the last `MAX_SENT` of them. */
 const sent = new Map<string, Promise<boolean>>();
+/** The ids that it said "blocked" or "invalid" to, or that it has a newer version or a deletion of.
+ *  For a LIST that is its last word (own-list.ts).
+ *  Not for a post: a boost note is blocked until its receipt is there. */
+export const refused = new Set<string>();
 const MAX_SENT = 200;
 
 /**
@@ -35,11 +40,13 @@ const MAX_SENT = 200;
  * ONE waiting publish per event id and relay, so two at a time leave the first with no answer.
  * It goes out again only when the first did not get there.
  */
-function sendOnce(pool: SimplePool, url: string, e: Event): Promise<boolean> {
+export function sendOnce(pool: SimplePool, url: string, e: Event): Promise<boolean> {
   const run = (sent.get(e.id) ?? Promise.resolve(false)).then((took) => took || pool.publish([url], e)[0].then(
     () => true,
     (why: unknown) => {
-      console.info(`[own-relay] did not take kind ${e.kind}:`, why instanceof Error ? why.message : why);
+      const said = why instanceof Error ? why.message : String(why);
+      if (/^\s*(blocked|invalid|replaced|deleted):/i.test(said)) refused.add(e.id);
+      console.info(`[own-relay] did not take kind ${e.kind}:`, said);
       return false;
     },
   ));
@@ -68,6 +75,18 @@ export const OWN_READ_WAIT_MS = 1000;
 const SLOW_PAUSE_MS = 60_000;
 let slowUntil = 0;
 
+/** Wait for `ask`, which never rejects, beside relays that are there: until `until` at most.
+ *  `always`: also in the pause after a late answer, for a read before a save (own-list.ts). */
+export async function waitBeside(ask: Promise<unknown>, until: number, always = false): Promise<void> {
+  const paused = !always && Date.now() < slowUntil;
+  const left = paused ? 0 : Math.max(0, until - Date.now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = await Promise.race([ask.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), left); })]);
+  clearTimeout(timer);
+  // A read in the pause did not wait. That says nothing about the relay, so it is no new pause.
+  if (late && (!paused || Date.now() >= until)) slowUntil = Date.now() + SLOW_PAUSE_MS;
+}
+
 /**
  * The events of `main`, a read of `relays`, and those that `own` holds for the same filter.
  *
@@ -85,23 +104,12 @@ export async function withOwnRelay(
 ): Promise<Event[]> {
   if (!own) return (await main).events;
   const until = Date.now() + OWN_READ_WAIT_MS;
-  let held: Event[] | null = null;
+  let held: Event[] = [];
   const ask = collectEventsByAuthors(pool, [own], filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)
-    .then((r) => { held = r.events; }, () => { held = []; });
+    .then((r) => { held = r.events; }, () => {});
   const { events } = await main;
-  const answered = () => held !== null;
-  if (!answered()) {
-    if (!events.length && !anyConnected(pool, relays)) {
-      await ask;
-    } else {
-      const paused = Date.now() < slowUntil;
-      const left = paused ? 0 : until - Date.now();
-      if (left > 0) await Promise.race([ask, new Promise((r) => setTimeout(r, left))]);
-      // A read in the pause did not wait. That says nothing about the relay, so it is no new pause.
-      if (!answered() && (!paused || Date.now() >= until)) slowUntil = Date.now() + SLOW_PAUSE_MS;
-    }
-  }
-  return [...events, ...(held ?? [])];
+  await (!events.length && !anyConnected(pool, relays) ? ask : waitBeside(ask, until));
+  return [...events, ...held];
 }
 
 function anyConnected(pool: SimplePool, relays: readonly string[]): boolean {

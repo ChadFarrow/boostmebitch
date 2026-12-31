@@ -31,7 +31,8 @@ import {
   begin, changed, fieldFinder, fieldsOf, freed, freshRecord, joinRecord, meet, same, sentRecord, unsettled, valueOf,
   type Differs, type Doc, type Here, type Limits, type SiteRecord, type Value,
 } from './site-settings';
-import { keepSignerFact, openSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
+import { keepSignerFact, openSiteNote, repairSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
+import type { SettingsLook } from './settings-backup';
 import type { StreamMode, StreamName } from '../v4v/stream-ledger';
 import type { NostrIdentity } from './auth';
 
@@ -315,7 +316,8 @@ async function look(npub: string, press: boolean, tries = 0): Promise<void> {
 
 async function lookOnce(identity: NostrIdentity, press: boolean, tries: number): Promise<void> {
   const { npub } = identity;
-  const { event, targets } = await readSiteNote(identity).catch(() => ({ event: null, targets: null }));
+  const seen = await readSiteNote(identity).catch(() => null);
+  const { event, targets } = seen ?? { event: null, targets: null };
   if (!siteOn(npub)) return;
   // A relay that stayed silent is not "no settings": nothing starts and nothing goes out.
   if (!targets) {
@@ -366,14 +368,15 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
   if (targets) refill = null;
   apply(npub);
   say({ trouble: !targets && r.wait.length ? 'relays' : null });
-  if (r.wait.length && targets) await send(identity, targets, press, Math.max(event?.created_at ?? 0, r.copy?.created_at ?? 0));
+  if (r.wait.length && targets) await send(identity, seen!, targets, press, event && (!r.copy || supersedes(event, r.copy)) ? event : r.copy);
+  else if (seen) repairSiteNote(seen, r.copy);
 }
 
-async function send(identity: NostrIdentity, targets: string[], press: boolean, after: number): Promise<void> {
+async function send(identity: NostrIdentity, seen: SettingsLook, targets: string[], press: boolean, over: SiteRecord['copy']): Promise<void> {
   const { npub } = identity;
   if (!press && !siteQuiet(npub)) return;
   const { doc } = storage.siteSettings.get(npub);
-  const copy = await sendSiteNote(identity, doc, after, targets, press);
+  const copy = await sendSiteNote(identity, doc, over, seen, targets, press);
   const r = sentRecord(storage.siteSettings.get(npub), doc, copy, Date.now());
   storage.siteSettings.set(npub, r);
   if (r.wait.length) soon(npub);
