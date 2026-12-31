@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { NO_STORE, withErrorHandling } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { readPlaylistChannel } from '@/lib/community/channel';
-import { getFeedFromRss } from '@/lib/pi';
+import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { isReadableFeed } from '@/lib/pi';
 
 /**
  * What a podcast playlist (`podcastL`) lists NOW, for the new-episodes check
@@ -37,6 +38,12 @@ export async function GET(req: Request) {
   }
 
   return withErrorHandling(async () => {
+    // First whether the feed answers, in ONE read: `readPlaylistChannel` says
+    // `null` for a dead feed and for one that is no playlist, and a failed read
+    // is not cached. Its own read is then a hit in the feed cache.
+    const down = () => NextResponse.json({ error: 'the feed did not answer' }, { status: 502, headers: NO_STORE });
+    const ours = communityIdFromFeedUrl(url);
+    if (!ours && !(await isReadableFeed(url))) return down();
     const channel = await readPlaylistChannel(url);
     const headers = { 'Cache-Control': 'public, max-age=60, s-maxage=300' };
     if (channel?.podcast.medium?.toLowerCase() === 'podcastl') {
@@ -45,9 +52,7 @@ export async function GET(req: Request) {
         .map((r) => [r.feedGuid, r.itemGuid]);
       return NextResponse.json({ playlist: true, refs }, { headers });
     }
-    // `null` is an unreadable feed OR one that is no playlist. The second read
-    // is a hit in the feed cache.
-    if (channel || (await getFeedFromRss(url))) return NextResponse.json({ playlist: false }, { headers });
-    return NextResponse.json({ error: 'the feed did not answer' }, { status: 502, headers: NO_STORE });
+    // One of ours that is deleted is not "something else".
+    return ours && !channel ? down() : NextResponse.json({ playlist: false }, { headers });
   }, 'playlist check failed');
 }

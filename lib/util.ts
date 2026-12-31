@@ -1951,18 +1951,43 @@ export function playlistsToCheck<F extends { podcastGuid: string; medium?: strin
   favorites: readonly F[],
   record: Pick<NewEpisodeMarks, 'marks' | 'seeded' | 'playlists'>,
   nowSec: number,
-): F[] {
+  force = false,
+): { ask: F[]; waiting: F[] } {
   const mark = (f: F) => record.playlists?.[f.podcastGuid];
-  return favorites
-    .filter((f) => {
-      if (!/^https?:\/\//i.test(f.url ?? '')) return false;
-      if ((mark(f)?.next ?? 0) > nowSec) return false;
-      if (isKnownPodcastPlaylist(f.medium, mark(f))) return true;
-      const medium = f.medium?.trim().toLowerCase() ?? '';
-      return (medium === '' || medium === 'podcast')
-        && f.podcastGuid in (record.seeded ?? {}) && !(f.podcastGuid in record.marks);
-    })
-    .sort((a, b) => (mark(a)?.at ?? 0) - (mark(b)?.at ?? 0));
+  const ask: F[] = [];
+  /** The ones whose feed did not answer and is not asked now. They were not
+   *  checked, and the page must say so. A press (`force`) asks them. */
+  const waiting: F[] = [];
+  for (const f of favorites) {
+    if (!/^https?:\/\//i.test(f.url ?? '')) continue;
+    const medium = f.medium?.trim().toLowerCase() ?? '';
+    const may = isKnownPodcastPlaylist(f.medium, mark(f))
+      || ((medium === '' || medium === 'podcast')
+        && f.podcastGuid in (record.seeded ?? {}) && !(f.podcastGuid in record.marks));
+    if (!may) continue;
+    if ((mark(f)?.next ?? 0) <= nowSec || (force && mark(f)?.fails)) ask.push(f);
+    else if (mark(f)?.fails) waiting.push(f);
+  }
+  ask.sort((a, b) => (mark(a)?.at ?? 0) - (mark(b)?.at ?? 0));
+  return { ask, waiting };
+}
+
+/**
+ * How many playlists a pass leaves for the next one: past its limit, and not
+ * asked in the last `freshSec`. Without that second half a library of 13 said
+ * "1 more show has not been checked yet" after every press, for ever. A favorite
+ * that only MAY be a playlist is not counted: Podcast Index answered for it.
+ */
+export function playlistsLeftOver(
+  ask: readonly { podcastGuid: string; medium?: string }[],
+  playlists: NewEpisodeMarks['playlists'],
+  nowSec: number,
+  freshSec: number,
+): number {
+  return ask.slice(NEW_PLAYLISTS_PER_PASS).filter((f) => {
+    const mark = playlists?.[f.podcastGuid];
+    return isKnownPodcastPlaylist(f.medium, mark) && (mark?.at ?? 0) <= nowSec - freshSec;
+  }).length;
 }
 
 /**
@@ -2046,13 +2071,21 @@ export function notAPlaylistMark(mark: PlaylistMark | undefined, nowSec: number)
 }
 
 /**
- * The mark after a feed did not answer. One that was read as a playlist before
- * keeps its mark and is asked again next pass. One that never was is often a
- * show whose host is gone, so from its second failure it waits: 1 hour, 4, 16…
- * up to a week.
+ * The mark after a list was read and Podcast Index could not be asked about it.
+ * Nothing counts as seen, and the next pass asks again. Only the time moves, so
+ * the lists that fail do not take every place of a pass.
  */
-export function failedPlaylistMark(medium: string | undefined, mark: PlaylistMark | undefined, nowSec: number): PlaylistMark | undefined {
-  if (isKnownPodcastPlaylist(medium, mark)) return mark;
+export function triedPlaylistMark(mark: PlaylistMark | undefined, nowSec: number): PlaylistMark {
+  return { ...(mark?.seen !== undefined && { seen: mark.seen }), ...(mark?.wait && { wait: mark.wait }), at: nowSec };
+}
+
+/**
+ * The mark after the FEED did not answer. A known playlist is asked again next
+ * pass. One that was never read as one is often a show whose host is gone, so
+ * from its second failure it waits: 1 hour, 4, 16… up to a week.
+ */
+export function failedPlaylistMark(medium: string | undefined, mark: PlaylistMark | undefined, nowSec: number): PlaylistMark {
+  if (isKnownPodcastPlaylist(medium, mark)) return triedPlaylistMark(mark, nowSec);
   const fails = (mark?.fails ?? 0) + 1;
   return { at: nowSec, fails, ...(fails > 1 && { next: nowSec + Math.min(900 * 4 ** (fails - 1), WEEK_SECS) }) };
 }

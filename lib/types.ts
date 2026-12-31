@@ -729,7 +729,7 @@ export interface NewEpisodeMarks {
  * date, so "new" is "not in `seen`", never "after a date".
  */
 export interface PlaylistMark {
-  /** Unix seconds of the last answer. The stalest is asked first. */
+  /** Unix seconds of the last ask, answered or not. The stalest is asked first. */
   at: number;
   /** The references already dealt with: `playlistRefKey`s joined with a dot.
    *  Absent: this feed has never been read as a podcast playlist. */

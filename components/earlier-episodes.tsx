@@ -129,7 +129,7 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
         // two buttons beside it left one letter of the title.
         <ul className={`${PODCAST_ROWS} [&>li]:items-center max-sm:[&>li]:gap-2 [&>li>div:empty]:hidden [&>li>button.flex-1]:min-w-[7rem] [&>li>button.w-9]:my-1`}>
           {visible.map((r) => (
-            <Row key={`${r.feedId}|${epKey(r)}`} row={r} show={followed.get(r.feedId) ?? showOfRow(r) ?? NO_SHOW} from={showLine(undefined, r, favorites)} now={now} cover={cover} onOpen={onOpen && ((e) => { keepSearch.current(); onOpen(e); })} />
+            <Row key={`${r.feedId}|${epKey(r)}`} row={r} show={(followed.get(r.feedId) ?? showOfRow(r))!} from={showLine(undefined, r, favorites)} now={now} cover={cover} onOpen={onOpen && ((e) => { keepSearch.current(); onOpen(e); })} />
           ))}
         </ul>
       )}
@@ -203,9 +203,6 @@ export function showLine(
   return [title, list && `from ${list}`].filter(Boolean).join(' · ') || undefined;
 }
 
-/** A playlist's row from a feed that Podcast Index gave no guid for. */
-const NO_SHOW: FavoritePodcast = { id: 0, podcastGuid: '', addedAt: 0 };
-
 function Row({ row, show, from, now, cover, onOpen }: {
   row: EarlierRow;
   show: FavoritePodcast;
@@ -222,13 +219,20 @@ function Row({ row, show, from, now, cover, onOpen }: {
   return (
     <PodcastRow
       podcast={{
-        id: row.feedId, podcastGuid: show.podcastGuid, title: row.title, author: [show.title, from].filter(Boolean).join(' · ') || undefined,
+        id: row.feedId, podcastGuid: show.podcastGuid, title: row.title, author: show.title,
         image: row.image, artwork: show.image ?? show.artwork,
       }}
       selected={false}
       onSelect={() => onOpen?.(episode)}
       showV4VStamp={false}
-      detail={<EpisodeWhen episode={episode} show={show} now={now} />}
+      detail={(
+        <>
+          {/* A line of its own: the show's line is cut at one, and on a phone
+              that left "from K…" of the name that explains the row. */}
+          {from && <span className="line-clamp-2 whitespace-normal break-words">{from}</span>}
+          <EpisodeWhen episode={episode} show={show} now={now} />
+        </>
+      )}
       coverPlay={cover.track(episode, 'episode') ?? undefined}
       // Not the show's ♡: it is lit on every row here, and a press by mistake
       // would unfollow the show.

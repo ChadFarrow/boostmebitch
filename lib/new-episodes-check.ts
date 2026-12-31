@@ -1,14 +1,14 @@
 import { useApp } from './store';
 import { storage } from './storage';
 import {
-  advanceMarks, capDismissed, epKey, failedPlaylistMark, isKnownPodcastPlaylist, mergeNewEpisodeRows,
+  advanceMarks, capDismissed, epKey, failedPlaylistMark, mergeNewEpisodeRows,
   NEW_EPISODES_LATEST_MAX_FEEDS, NEW_EPISODES_MAX_FEEDS, NEW_PLAYLISTS_PER_PASS, nextPlaylistMark,
-  notAPlaylistMark, playlistRefsToAsk, playlistsToCheck, pruneMarks, pruneNewRows, seedMarks,
-  selectLatestEpisodes, selectNewEpisodes, selectPlaylistEpisodes, sinceForBatch,
+  notAPlaylistMark, playlistRefsToAsk, playlistsLeftOver, playlistsToCheck, pruneMarks, pruneNewRows, seedMarks,
+  selectLatestEpisodes, selectNewEpisodes, selectPlaylistEpisodes, sinceForBatch, triedPlaylistMark,
 } from './util';
 import { readCappedJson } from './capped-body';
 import { noteFetchedEpisodes } from './earlier-episodes';
-import type { Episode, FavoritePodcast, NewEpisodeMarks, PlaylistMark } from './types';
+import type { Episode, NewEpisodeMarks, PlaylistMark } from './types';
 
 /**
  * The NEW EPISODES check pass — what came out on the favorites since the last
@@ -179,9 +179,11 @@ export function noteNewEpisodesDismissed(npub: string | null, keys: Iterable<str
 type PlaylistRef = { feedGuid: string; itemGuid: string };
 
 /** What a playlist's feed lists now; null for a feed that is no podcast
- *  playlist. Throws when the feed did not answer. */
-async function readPlaylistRefs(url: string): Promise<PlaylistRef[] | null> {
+ *  playlist; 'down' when its host did not answer (our route's 502). Throws when
+ *  WE could not ask: no network, or a 429 of our own. */
+async function readPlaylistRefs(url: string): Promise<PlaylistRef[] | null | 'down'> {
   const res = await fetch(`/api/new-episodes/playlist?url=${encodeURIComponent(url)}`);
+  if (res.status === 502) return 'down';
   if (!res.ok) throw new Error(String(res.status));
   const data = (await readCappedJson(res)) as { playlist?: unknown; refs?: unknown };
   if (data.playlist === false) return null;
@@ -203,13 +205,6 @@ async function lookUpRefs(refs: PlaylistRef[]): Promise<Record<string, Episode |
   const { episodes } = (await readCappedJson(res)) as { episodes?: Record<string, Episode | null> };
   if (!episodes || typeof episodes !== 'object') throw new Error('no episodes');
   return episodes;
-}
-
-/** Playlists that this pass leaves for the next one, for `deferred`. A favorite
- *  that only MAY be a playlist is not counted: Podcast Index answered for it. */
-function playlistsLeft(lists: readonly FavoritePodcast[], playlists: Record<string, PlaylistMark>): number {
-  return lists.slice(NEW_PLAYLISTS_PER_PASS)
-    .filter((f) => isKnownPodcastPlaylist(f.medium, playlists[f.podcastGuid])).length;
 }
 
 /**
@@ -254,7 +249,8 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
     // BEFORE the throttle can return, so a throttled pass cannot claim "nothing
     // new" over a tail it never asked about. These two need no request.
     const listMarks: Record<string, PlaylistMark> = { ...stored.playlists };
-    const listsLeft = playlistsLeft(playlistsToCheck(asked, stored, Date.now() / 1000), listMarks);
+    const passSec = Math.floor(Date.now() / 1000);
+    const listsLeft = playlistsLeftOver(playlistsToCheck(asked, stored, passSec, force).ask, listMarks, passSec, CHECK_MIN_MS / 1000);
     out.setDeferred(askable.length - asked.length + listsLeft);
     out.setChecked(asked.length - listsLeft);
 
@@ -454,13 +450,13 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
        * minute that the household has.
        */
       const nowSec = Math.floor(Date.now() / 1000);
-      const lists = playlistsToCheck(
-        asked, { marks: seedMarks(stored.marks, seedEpisodes, seedCovered, guidByFeedId), seeded, playlists: listMarks }, nowSec,
+      const { ask: lists, waiting } = playlistsToCheck(
+        asked, { marks: seedMarks(stored.marks, seedEpisodes, seedCovered, guidByFeedId), seeded, playlists: listMarks }, nowSec, force,
       );
-      const left = playlistsLeft(lists, listMarks);
+      const left = playlistsLeftOver(lists, listMarks, nowSec, CHECK_MIN_MS / 1000);
       out.setDeferred(askable.length - asked.length + left);
       out.setChecked(asked.length - left);
-      const listFailed = new Set<string>();
+      const listFailed = new Set<string>(waiting.map((f) => f.podcastGuid));
       /** The marks of the lists that were read, once the final list is known. */
       const settleLists: ((kept: (e: Episode) => boolean) => void)[] = [];
       for (const f of lists.slice(0, NEW_PLAYLISTS_PER_PASS)) {
@@ -469,6 +465,11 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
         const first = mark?.seen === undefined;
         try {
           const refs = await readPlaylistRefs(f.url!);
+          if (refs === 'down') {
+            listFailed.add(guid);
+            listMarks[guid] = failedPlaylistMark(f.medium, mark, nowSec);
+            continue;
+          }
           if (!refs) { listMarks[guid] = notAPlaylistMark(mark, nowSec); continue; }
           const ask = playlistRefsToAsk(refs, mark);
           const answers = await lookUpRefs(ask);
@@ -487,9 +488,9 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
           });
           if (ask.some((r) => !(`${r.feedGuid}:${r.itemGuid}` in answers))) listFailed.add(guid);
         } catch {
+          // Never the feed's host here, so its wait does not start.
           listFailed.add(guid);
-          const next = failedPlaylistMark(f.medium, mark, nowSec);
-          if (next) listMarks[guid] = next;
+          listMarks[guid] = triedPlaylistMark(mark, nowSec);
         }
       }
       {

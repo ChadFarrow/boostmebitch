@@ -30,7 +30,7 @@ t.equal('one that Podcast Index does not hold', (await ask(SHOW_LIST.url)).refs?
 t.equal('a music playlist, an album, a show: read, and no podcast playlist', await Promise.all([PLAYLIST, ALBUM, TALK_B].map(async (s) => { const r = await ask(s.url); return [r.status, r.playlist]; })), [[200, false], [200, false], [200, false]]);
 const gone = await ask(BLANK_AND_GONE.url);
 t.equal('a feed that does not answer is an error, and nobody keeps it', [gone.status, gone.cache, gone.playlist], [502, 'no-store', undefined]);
-t.equal('a private address is not asked', (await ask('http://127.0.0.1:1/feed.xml')).status, 502);
+t.equal('an address on this machine is one that does not answer (`check:ssrf` pins the guard)', (await ask('http://127.0.0.1:1/feed.xml')).status, 502);
 t.equal('no address, no read', [(await ask(null)).status, (await ask('file:///etc/hosts')).status], [400, 400]);
 
 const media = await fixedMedia();
@@ -40,6 +40,7 @@ const { send, js, until } = page;
 let stand = null;
 /** Episodes for references that no fixed show has. */
 let extra = null;
+let lookDown = false;
 const asked = { list: 0, look: [] };
 const errors = [];
 page.on(async (m) => {
@@ -55,6 +56,7 @@ page.on(async (m) => {
     } else {
       const { refs } = JSON.parse(request.postData ?? '{"refs":[]}');
       asked.look.push(refs.length);
+      if (lookDown) return await json({ error: 'down' }, 500);
       if (extra) return await json({ episodes: Object.fromEntries(refs.map((r) => [`${r.feedGuid}:${r.itemGuid}`, extra[r.itemGuid] ?? null])) });
     }
     await send('Fetch.continueRequest', { requestId });
@@ -110,6 +112,25 @@ await shot('newplaylist-first-390');
 await open();
 t.equal('a second check adds nothing and looks up nothing', [await fresh(), asked.list, asked.look], [['Fresh Hour 3'], 1, []]);
 
+console.log('\n2b. the same first check, while something does not answer');
+const could = async () => { const s = await main(); return [/Could not check 1 of your show/.test(s), /Nothing new/.test(s), (await fresh()).length]; };
+lookDown = true;
+await open({ favs: [favorite(FILED_LIST)], clear: true });
+t.equal('Podcast Index is down for the lookup: "Could not check"', await could(), [true, false, 0]);
+await open();
+t.equal('...a second time too', [await could(), asked.list], [[true, false, 0], 1]);
+lookDown = false;
+await open();
+t.equal('it is up again: the next check asks at once, and the row comes', [await fresh(), asked.list], [['Fresh Hour 3'], 1]);
+stand = 'down';
+await open({ favs: [favorite(FILED_LIST)], clear: true });
+await open();
+await open();
+t.equal('the host is down for a third time: it is not asked, and still "Could not check"', [await could(), asked.list], [[true, false, 0], 0]);
+stand = null;
+await press('Try again');
+t.ok('Try again asks it', await until(`document.querySelectorAll('${LIST}').length === 1`, 15000), (await main()).slice(0, 400));
+
 console.log('\n3. an episode is added at the END of the list');
 const listed = FILED_LIST.list.map((r) => [r.feedGuid, r.itemGuid]);
 const added = [TALK_B.guid, TALK_B.items[0].guid];
@@ -131,7 +152,8 @@ const q = JSON.stringify(await disk('bmb:listen_queue:guest'));
 t.ok('...with the payee of its OWN show, and nothing of the playlist', q.includes(FRESH_SHOW.node) && !q.includes(FILED_LIST.node), q.slice(0, 600));
 await press('Clear new episodes');
 await until(`document.querySelectorAll('${LIST}').length === 0`, 5000);
-t.ok('CLEAR moves the row to EARLIER, with both names', (await early()).includes('Fresh Hour 3') && (await rowText('Fresh Hour 3', '[data-earlier] li')).includes(LINE), await rowText('Fresh Hour 3', '[data-earlier] li'));
+const earlierRow = await rowText('Fresh Hour 3', '[data-earlier] li');
+t.ok('CLEAR moves the row to EARLIER, with both names', (await early()).includes('Fresh Hour 3') && [FRESH_SHOW.title, `from ${FILED_LIST.title}`].every((x) => earlierRow.split('\n').includes(x)), await rowText('Fresh Hour 3', '[data-earlier] li'));
 await shot('newplaylist-earlier-390');
 await js(`[...document.querySelectorAll('[data-earlier] li')].find((li) => li.textContent.includes('Fresh Hour 3')).querySelector('[data-cover-play]').click()`);
 t.ok('the cover plays the show\'s own file', await until(`[...document.querySelectorAll('audio')].some((a) => !a.paused && a.src.includes(${JSON.stringify(new URL(FRESH_SHOW.items[0].enclosure).pathname)}))`, 10000), await js(`[...document.querySelectorAll('audio')].map((a) => [a.paused, a.src])`));

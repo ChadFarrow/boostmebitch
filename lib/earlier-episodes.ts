@@ -67,8 +67,8 @@ export function noteFetchedEpisodes(npub: string | null, episodes: readonly Epis
 
 /** The show of a row that a playlist brought, for a show that is no favorite. */
 export function showOfRow(e: Episode | EarlierRow): FavoritePodcast | undefined {
-  if (!e.viaPlaylist || !e.podcastGuid) return undefined;
-  return { id: e.feedId, podcastGuid: e.podcastGuid, title: e.feedTitle, image: e.image, addedAt: 0 };
+  if (!e.viaPlaylist) return undefined;
+  return { id: e.feedId, podcastGuid: e.podcastGuid ?? '', title: e.feedTitle, image: e.image, addedAt: 0 };
 }
 
 /** The followed shows EARLIER lists: Podcast Index id -> the favorite. */

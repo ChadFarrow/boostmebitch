@@ -20,7 +20,8 @@
 import {
   epKey, failedPlaylistMark, FAV_NEW_CAP, isKnownPodcastPlaylist, mergeNewEpisodeRows, nextPlaylistMark,
   notAPlaylistMark, packEarlierRow, paintedEarlierRows, PLAYLIST_FIRST_ASK, PLAYLIST_NEW_ASK, PLAYLIST_NEW_MAX,
-  PLAYLIST_SEEN_CAP, playlistRefKey, playlistRefsToAsk, playlistsToCheck, pruneNewRows, selectPlaylistEpisodes,
+  NEW_PLAYLISTS_PER_PASS, PLAYLIST_SEEN_CAP, playlistRefKey, playlistRefsToAsk, playlistsLeftOver, playlistsToCheck, pruneNewRows,
+  selectPlaylistEpisodes, triedPlaylistMark,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -65,7 +66,7 @@ const naiveSelect = (asked, a) => asked.map((r) => a[`${r.feedGuid}:${r.itemGuid
 const naiveMark = (_m, refs) => ({ at: nowSec, seen: refs.map(playlistRefKey).join('.') });
 
 const KINDS = {
-  pick: [(f, r) => playlistsToCheck(f, r, nowSec).map((x) => x.podcastGuid), (f) => naivePick(f).map((x) => x.podcastGuid)],
+  pick: [(f, r) => playlistsToCheck(f, r, nowSec).ask.map((x) => x.podcastGuid), (f) => naivePick(f).map((x) => x.podcastGuid)],
   ask: [(r, m) => nums(playlistRefsToAsk(r, m)), (r, m) => nums(naiveAsk(r, m))],
   select: [(r, a, first) => titles(selectPlaylistEpisodes(r, a, 'list', first, NOW)), (r, a) => titles(naiveSelect(r, a))],
   mark: [(m, refs, asked, a, offered, lost, ns) => {
@@ -150,8 +151,22 @@ check('mark', 'a list that comes back short forgets nothing', [mark([1, 2, 3]), 
 }
 
 section('a feed that does not answer');
-compare('a known playlist keeps its mark as it was', failedPlaylistMark('podcast', mark([1]), nowSec), mark([1]));
-compare('one with the right medium gets none', failedPlaylistMark('podcastL', undefined, nowSec), undefined);
+compare('a known playlist: nothing is seen, no wait, and the others go first next time', failedPlaylistMark('podcast', mark([1]), nowSec), { seen: mark([1]).seen, at: nowSec });
+compare('one with the right medium too, and its next check is still a first one', failedPlaylistMark('podcastL', undefined, nowSec), { at: nowSec });
+compare('Podcast Index did not answer: that is no failure of the feed\'s host', triedPlaylistMark({ at: 1, fails: 1 }, nowSec), { at: nowSec });
+compare('...and what waits goes on waiting', triedPlaylistMark(mark([1], { wait: { x: 5 } }), nowSec).wait, { x: 5 });
+{
+  const down = rec({ seeded: { a: 1 }, playlists: { a: { at: 1, fails: 2, next: nowSec + 60 } } });
+  const of = (r, force) => { const { ask, waiting } = playlistsToCheck([fav('a', 'podcast')], r, nowSec, force); return [ask.length, waiting.length]; };
+  compare('while it waits it is "could not check", and a press asks it', [of(down), of(down, true)], [[0, 1], [1, 0]]);
+  compare('one that is no playlist is neither, also after a press', of(rec({ seeded: { a: 1 }, playlists: { a: notAPlaylistMark(undefined, nowSec) } }), true), [0, 0]);
+}
+{
+  const many = range(NEW_PLAYLISTS_PER_PASS + 3, (i) => fav(`p${i}`, 'podcastL'));
+  const left = (r) => playlistsLeftOver(playlistsToCheck(many, r, nowSec).ask, r.playlists, nowSec, 900);
+  const read = (n) => rec({ playlists: Object.fromEntries(many.slice(0, n).map((f) => [f.podcastGuid, { ...mark([1]), at: nowSec - 60 }])) });
+  compare('15 playlists: 3 left, and none after the second press', [left(read(0)), left(read(12)), left(read(15))], [3, 0, 0]);
+}
 compare('one that may be a show: tried again, then less often, a week at most',
   range(6).reduce((l) => [...l, failedPlaylistMark('podcast', l.at(-1), nowSec)], []).map((m) => (m.next ? m.next - nowSec : 0)),
   [0, 3600, 14_400, 57_600, 230_400, WEEK]);
