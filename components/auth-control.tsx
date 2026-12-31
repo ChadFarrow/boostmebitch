@@ -1,7 +1,7 @@
 'use client';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { useMenuKeys } from './use-menu-keys';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react';
 import { useApp } from '@/lib/store';
 import { isGoogleAuthConfigured, preloadGis, startGoogleSignIn } from '@/lib/nostr/google-auth';
 import { isLikelyAndroid, isLikelyIOS } from '@/lib/nostr';
@@ -17,6 +17,8 @@ import { ThemeRow } from './theme-toggle';
 import { BugReportModal } from './bug-report-modal';
 import { useRoomAboveDock } from './use-room-above-dock';
 import { ScrollCue, useScrollCue } from './scroll-cue';
+
+const noChange = () => () => {};
 
 // The header auth control — one entry point for two independent logins.
 // Lightning (wallet) and Nostr are separate: a wallet connects without any
@@ -62,8 +64,10 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
   // connected wallet, a hydration mismatch that made React discard and
   // regenerate the whole header subtree on every load. First client render now
   // matches SSR; the real wallet state paints one tick later.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  //
+  // `useSyncExternalStore`, not a state set in an effect: it is false only on the server and while React hydrates.
+  // A header that a tab change makes in the browser has its wallet box in the first frame.
+  const mounted = useSyncExternalStore(noChange, () => true, () => false);
 
   // Re-render on rail-state changes so the control flips between the
   // "Sign in" affordance and the connected chip without a remount.

@@ -28,8 +28,9 @@ export function Avatar({
    */
   own?: boolean;
 }) {
-  const [errored, setErrored] = useState(false);
-  if (picture && !errored) {
+  // WHICH picture failed, not that one did: a new picture is tried also after one that did not load.
+  const [failed, setFailed] = useState<string | null>(null);
+  if (picture && failed !== picture) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
@@ -43,7 +44,7 @@ export function Avatar({
         loading={own ? 'eager' : 'lazy'}
         decoding={own ? 'sync' : 'async'}
         className={`${className ?? ''} object-cover`}
-        onError={() => setErrored(true)}
+        onError={() => setFailed(picture)}
       />
     );
   }

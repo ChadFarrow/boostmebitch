@@ -166,6 +166,22 @@ export const nwcGetMethods = (): string[] | null => {
   return cachedNwcMethods;
 };
 
+/**
+ * Does the connected wallet push its payments? True once a `payment_sent` arrived (`noteNwcPush`), or when
+ * its `get_info` said so (`methodsOf` in nwc.ts). False means "not known": ask the wallet, do not wait for it.
+ */
+let pushSeenFrom: string | null = null;
+export function noteNwcPush(): void {
+  pushSeenFrom = nwcConnectionId();
+  // Kept with the methods, so a connection from before this rule is known after a reload too.
+  const methods = nwcGetMethods();
+  if (methods && !methods.includes('notifications')) setNwcMethods([...methods, 'notifications']);
+}
+export const nwcPushes = (): boolean => {
+  const id = nwcConnectionId();
+  return id !== null && (pushSeenFrom === id || !!nwcGetMethods()?.includes('notifications'));
+};
+
 /** What the SDK half does on a URI change, once it has loaded. */
 interface NwcClientHooks {
   /** Drop the shared client and any per-wallet cache. */
