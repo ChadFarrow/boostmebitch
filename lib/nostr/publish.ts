@@ -3,10 +3,14 @@ import { withPool } from './pool';
 import { activeNostr, isExtensionSigner, type Nip44Api } from './signer';
 import { trackPending } from './debounced-publish';
 import { endFeedPauses } from './feed-pause';
+import { OWN_RELAY } from '../beta';
+import type { OwnSend } from './own-relay';
 
 export interface PublishedNote {
   id: string;
   nevent: string;        // bech32 nevent for shareable link
+  /** The relays of the list that took it, which the screen counts. `OWN_RELAY` stands here only
+   *  when none of them did, and never in `failedRelays`. */
   acceptedRelays: string[];
   failedRelays: string[];
   /**
@@ -143,11 +147,14 @@ export async function encryptForOwner(
 // `publishSignedEvent`. Opt-in; every other caller waits for all relays.
 //
 // `send` replaces the send itself — see `PublishSend`. Boost notes only.
+//
+// `own` sends it to the app's own relay too — see `ownSend` (own-relay.ts).
 export async function signAndPublish(
   template: EventTemplate,
   relays: string[],
   opts: {
     signal?: AbortSignal; onSigned?: () => void; settle?: PublishSettle; owner?: string; send?: PublishSend;
+    own?: OwnSend | null;
     /** Asked after the signature and before any relay: a throw publishes nothing. For a fact that
      *  can change while a person looks at their signer (a clip whose name was hidden meanwhile). */
     beforePublish?: (signed: Event) => Promise<void>;
@@ -163,7 +170,7 @@ export async function signAndPublish(
   if (opts.owner && signed.pubkey !== opts.owner) throw new WrongSignerError();
   if (opts.beforePublish) await opts.beforePublish(signed);
   opts.onSigned?.();
-  return publishSignedEvent(signed, relays, opts.settle, opts.send);
+  return publishSignedEvent(signed, relays, opts.settle, opts.send, opts.own);
 }
 
 /**
@@ -172,6 +179,9 @@ export async function signAndPublish(
  * relay has settled when none accepts.
  */
 export type PublishSettle = 'all' | 'first';
+
+/** The longest that a send which no relay of the list took waits for `OWN_RELAY`. */
+const OWN_ONLY_WAIT_MS = 5000;
 
 /**
  * How an event goes out: one promise per relay of `relays`, IN THAT ORDER, because
@@ -194,11 +204,17 @@ export type PublishSend = (pool: SimplePool, signed: Event) => Promise<unknown>[
 // (the relays that had accepted when it resolved), which is all
 // `assertPublished` reads — not for a caller that reports where the event
 // landed.
+//
+// `own` IS THE APP'S OWN RELAY, and nobody waits for it while a relay of the list
+// took the event: the result then names that list alone, or the number on the screen
+// would depend on which one was faster. When none did, its answer is enough, so it is
+// waited for, `OWN_ONLY_WAIT_MS` at most. A refusal counts nowhere.
 export async function publishSignedEvent(
   signed: Event,
   relays: string[],
   settle: PublishSettle = 'all',
   send: PublishSend = (pool) => pool.publish(relays, signed),
+  own: OwnSend | null = null,
 ): Promise<PublishedNote> {
   // Before and after: a feed opened while the note is still on its way must read,
   // and what that read found may not hold the note yet.
@@ -213,6 +229,11 @@ export async function publishSignedEvent(
     // after the push, so the snapshot below always holds the relay that ended it.
     let firstAccepted!: () => void;
     const first = new Promise<void>((resolve) => { firstAccepted = resolve; });
+    let ownTook = false;
+    const ownSent = own?.(pool, signed).then((took) => {
+      ownTook = took;
+      if (took) firstAccepted();
+    });
     const publishes = send(pool, signed);
     const all = Promise.allSettled(
       publishes.map((p, i) =>
@@ -225,12 +246,16 @@ export async function publishSignedEvent(
       ),
     );
     await (settle === 'first' ? Promise.race([first, all]) : all);
+    if (ownSent && !ownTook && !accepted.length) {
+      await Promise.race([ownSent, new Promise((r) => setTimeout(r, OWN_ONLY_WAIT_MS))]);
+    }
     if (isNote) endFeedPauses();
+    // A copy: under 'first' the background publishes keep pushing into `accepted`.
+    const took = !accepted.length && ownTook && OWN_RELAY ? [OWN_RELAY] : [...accepted];
     return {
       id: signed.id,
-      nevent: nip19.neventEncode({ id: signed.id, relays: accepted.slice(0, 3) }),
-      // Copies: under 'first' the background publishes keep pushing into these.
-      acceptedRelays: [...accepted],
+      nevent: nip19.neventEncode({ id: signed.id, relays: took.slice(0, 3) }),
+      acceptedRelays: took,
       failedRelays: [...failed],
       failedReasons: [...reasons],
       event: signed,

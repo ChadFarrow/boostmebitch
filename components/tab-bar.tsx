@@ -291,8 +291,8 @@ export function TabBar() {
   const pathname = usePathname() ?? '/';
   const active = tabForPath(pathname);
   const counts = useNewCounts();
-  // The menu's "New count on the tab" switch: off, no number and no
-  // `, N new` in the tab's name (`<NewBadgeMenuRow>`).
+  // The "New count on the tab" switch (Settings › General): off, no number and no
+  // `, N new` in the tab's name (components/new-badge-toggle.tsx).
   const showBadge = useApp((s) => s.newBadge);
   // Unseen rows, not every row waiting: each page clears ITS number when it
   // opens and keeps the rows (`useNewCounts`). One number per tab.

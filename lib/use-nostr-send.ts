@@ -5,9 +5,9 @@ import { storage, subscribeNostrSend } from './storage';
 import { maySendToNostr, type NostrSendTypeId } from './nostr-send';
 
 /**
- * "Also send to Nostr" for one type and one account, live: the box in a form and the switch
- * on "Nostr settings" are the same value, and a change in one shows in the other at once
- * (both can be on screen: the account menu opens over the form). Another tab's change shows
+ * "Also send to Nostr" for one type and one account, live: the box in a form and the row
+ * on Settings › Nostr are the same value, and a change in one shows in the other at once
+ * (docs/feeds.md). Another tab's change shows
  * at its next render. `false` on the server, signed out, and where the type is not offered.
  *
  * `thisVisitOnly`: this control's last change did not reach disk (a full or blocked store,

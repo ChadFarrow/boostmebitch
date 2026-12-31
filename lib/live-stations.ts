@@ -351,10 +351,10 @@ export function withStations(
  * Groups 2 and 4 go by start time, newest first ("the newer live streams are at the top"),
  * and a station with no start time goes last. A tie keeps the order it came in.
  */
-export function orderStations(
-  stations: readonly LiveShow[],
+export function orderStations<T extends LiveShow>(
+  stations: readonly T[],
   isFavorite: (s: LiveShow) => boolean,
-): LiveShow[] {
+): T[] {
   const group = (s: LiveShow) => (s.pinned ? 0 : isFavorite(s) ? 1 : s.ownRank !== undefined ? 2 : 3);
   return stations
     .map((s) => ({ s, g: group(s) }))

@@ -35,7 +35,8 @@
 // to connect rather than post to a public relay. Podcast Index is asked only by
 // the dev server, server-side, read-only. No wallet, no boost.
 //
-// Needs a dev server: `npm run dev`, then `npm run e2e:restorecheck`
+// Needs the test server (`npm run e2e:server -- dev -p 3000`: it answers for the
+// invented shows), then `npm run e2e:restorecheck`
 // (`BMB_APP=http://localhost:3077` for another port).
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,9 +45,11 @@ import { tmpdir } from 'node:os';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SINGLES, TALK_A } from './fixed-feeds.mjs';
+import { leaveSettings } from './settings-nav.mjs';
 
 const APP = process.env.BMB_APP ?? 'http://localhost:3000';
-await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
+await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- dev -p 3000\` in another terminal.`);
 
 const t = checker();
 const sg = (g) => `podcast:guid:${g}`;
@@ -54,24 +57,21 @@ const ig = (g) => `podcast:item:guid:${g}`;
 const ALT = ['alt', 'PC 2.0 Favorites'];
 const KS = [['k', 'podcast:guid'], ['k', 'podcast:item:guid']];
 
-// ---- real feeds, chosen at run time ---------------------------------------
-// Three music albums from the DeMu list, confirmed `music` through the same
-// batch route the check uses, and Podcasting 2.0 as a show. A random UUID is
-// the feed Podcast Index does not hold.
-const demu = await (await fetch(`${APP}/api/demu`)).json();
-const candidates = (demu.albums ?? []).filter((a) => a.podcastGuid && a.medium === 'music').slice(0, 8);
-const PC20 = '917393e3-1b1e-5cef-ace4-edaa54e1f810';
-const facts = (await (await fetch(
-  `${APP}/api/by-guid/batch?guids=${[...candidates.map((a) => a.podcastGuid), PC20].join(',')}`,
-)).json()).podcasts ?? {};
-const albums = candidates.filter((a) => facts[a.podcastGuid]?.medium === 'music').map((a) => a.podcastGuid);
-if (albums.length < 3 || !facts[PC20]?.medium) {
-  console.error('Podcast Index did not confirm three music albums and a show; cannot build the fixture.');
+// ---- the feeds -------------------------------------------------------------
+// Three invented albums and an invented show (scripts/fixed-feeds.mjs), confirmed
+// through the same batch route the check uses. Until 2026-12-27 the albums were the
+// first eight of the DeMu list, and that day Podcast Index held none of them. A
+// random UUID is the feed Podcast Index does not hold.
+const SHOW = TALK_A.guid;
+const albums = SINGLES.slice(0, 3).map((a) => a.guid);
+const facts = (await (await fetch(`${APP}/api/by-guid/batch?guids=${[...albums, SHOW].join(',')}`)).json()).podcasts ?? {};
+if (albums.some((g) => facts[g]?.medium !== 'music') || facts[SHOW]?.medium !== 'podcast') {
+  console.error('The app server did not answer for the invented albums and show; was it started with scripts/test-server.mjs?');
   process.exit(2);
 }
 const [A1, A2, A3] = albums;
 const UNKNOWN = crypto.randomUUID();
-console.log(`  albums ${A1.slice(0, 8)} ${A2.slice(0, 8)} ${A3.slice(0, 8)}, show PC20 (${facts[PC20].medium})\n`);
+console.log(`  albums ${[A1, A2, A3].map((g) => g.slice(-2)).join(' ')}, show ${SHOW.slice(-2)} of the invented shows\n`);
 
 // ---- keys, files, relay ---------------------------------------------------
 const sk = generateSecretKey();
@@ -83,14 +83,14 @@ const now = Math.floor(Date.now() / 1000);
 const CURRENT = finalizeEvent({
   kind: 10333, created_at: now - 3600, content: '',
   tags: [ALT, ['medium', 'music'], ['i', sg(A3)], ['i', sg(A3), ig('cur-1')], ['i', sg(A3), ig('cur-2')],
-    ['i', sg(A2), ig('cur-3')], ['medium', 'podcast'], ['i', sg(PC20)], ...KS],
+    ['i', sg(A2), ig('cur-3')], ['medium', 'podcast'], ['i', sg(SHOW)], ...KS],
 }, sk);
 
 const BAD_TAGS = [ALT,
   ['i', sg(A1), ig('song-1')], ['i', sg(A1), ig('song-2')], ['i', sg(A2), ig('song-3')],
   ['i', sg(A2), ig('song-3')],
   ['i', 'podcast:guid:not-a-uuid'],
-  ['medium', 'podcast'], ['i', sg(A1)], ['i', sg(PC20)], ['i', sg(UNKNOWN)],
+  ['medium', 'podcast'], ['i', sg(A1)], ['i', sg(SHOW)], ['i', sg(UNKNOWN)],
   ...KS];
 const BAD = finalizeEvent({ kind: 10333, created_at: now - 7200, content: '', tags: BAD_TAGS }, sk);
 const STRANGER = finalizeEvent({ kind: 10333, created_at: now - 7200, content: '', tags: BAD_TAGS }, generateSecretKey());
@@ -168,8 +168,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   })();
 ` });
 
-// RESTORE lives in the "Your favorites" window (components/favorites-settings.tsx,
-// since PR 4); /favorites opens it from its header button.
+// RESTORE lives on Settings › Favorites (components/favorites-settings.tsx); /favorites opens it
+// from its header button.
 async function openRestore() {
   await until(`!!document.querySelector('[data-fav-settings-open]')`, 30000);
   if (!(await js(`!!document.querySelector('[data-fav-settings]')`))) {
@@ -274,10 +274,11 @@ try {
   }
   t.equal('song-3 is under music, once', landed.tags.filter((x) => x[2] === ig('song-3')).length, 1);
   t.equal('the album is under music, not podcast', media.get(JSON.stringify(['i', sg(A1)])), 'music');
-  t.equal('the show stays under podcast', media.get(JSON.stringify(['i', sg(PC20)])), 'podcast');
+  t.equal('the show stays under podcast', media.get(JSON.stringify(['i', sg(SHOW)])), 'podcast');
   t.ok('the unreadable row is KEPT (its box was not ticked)', landed.tags.some((x) => x[1] === 'podcast:guid:not-a-uuid'));
   t.ok('the feed Podcast Index does not hold is kept', landed.tags.some((x) => x[1] === sg(UNKNOWN)));
   t.ok('the restore message reports the repairs', (await js(`document.body.innerText`)).includes('with the repairs you chose'));
+  await leaveSettings(js);
   await until(`document.body.innerText.includes('SHUFFLE')`, 30000).catch(() => {});
   const lib = await js(`document.body.innerText`);
   t.ok('the library offers SHUFFLE on the singles again', lib.includes('SHUFFLE'));
@@ -381,8 +382,8 @@ try {
   const heldAt = Date.now();
   while (!held.length && Date.now() - heldAt < 10000) await wait(50);
   t.ok('A\'s restore waits on its signature', held.length > 0);
-  await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
-  t.ok('the × closes the window while it publishes', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
+  await leaveSettings(js);
+  t.ok('a person can leave the page while it publishes', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
   // Sign out (the held signature counts as a save on its way, so the app asks
   // first), then sign in as B, all through the app's own buttons.
   const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
@@ -485,7 +486,7 @@ try {
     switched = await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npubB)}`, 2000);
   }
   t.ok('the focus check switched the app to B', switched);
-  t.ok('the window is still open', await js(`!!document.querySelector('[data-fav-settings]')`));
+  t.ok('the page is still open', await js(`!!document.querySelector('[data-fav-settings]')`));
   await wait(3000); // B's load
   const stale = await js(`!!document.querySelector('[data-restore-apply]')`);
   t.ok('A\'s restore plan is gone', !stale);

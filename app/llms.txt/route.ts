@@ -1,4 +1,4 @@
-import { IS_ALPHA } from '@/lib/beta';
+import { IS_ALPHA, OWN_RELAY } from '@/lib/beta';
 import { BRAND, type Brand } from '@/lib/brand';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
@@ -44,7 +44,7 @@ const list = (relays: readonly string[]) => relays.map((r) => `\`${r}\``).join('
 
 /** Only where the app writes the kind (`NEXT_PUBLIC_CLIP_EVENTS`: alpha). The spec is a draft,
  *  so this names its pull request, which stays when the branch goes. */
-const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr: one addressable event, kind:35333, signed by their own key, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. It is not a note and not a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
+const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr, as two events signed by their own key. The saved clip: one addressable event, kind:35333, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. The clip note: one kind:1 under the episode, with the same \`i\` tags, one \`["clip", "<start>", "<duration>"]\` tag in seconds, and a \`q\` tag with the address of the saved clip. When the clip is in the note as a video, an \`imeta\` tag describes the MP4, and its address is alone on the last line. A clip note by somebody who did not make the clip is the same with no \`q\` tag. Neither is a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
 `;
 
 function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON, clipsOn: boolean = CLIPS_ON, clipEventsOn: boolean = CLIP_EVENTS_ON): string {
@@ -76,7 +76,7 @@ A clip is a named moment of a podcast episode: a start, an end and a title. No a
 
 - [The clips feed](${CLIP_LINK_ORIGIN}/feeds/clips.xml) (RSS 2.0, every public clip, newest first, no key, no paging). It is at this address only. A clip that is made, changed or deleted shows at the next request. Pages for people: [all clips](${CLIP_LINK_ORIGIN}/clips), and one clip at \`${CLIP_LINK_ORIGIN}/clip/<id>\`.
 - The episode: \`<podcast:remoteItem feedGuid itemGuid feedUrl title>\` inside each \`<item>\`. The podcast namespace defines that tag under \`<channel>\`; inside an \`<item>\` it is this site's extension. \`feedUrl\`, and RSS \`<source>\` with the show's name, are there when the show's address is known.
-- The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode.
+- The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode. For a clip made from the episode's video it is that video file, with a \`video/\` type, because the times belong to it.
 - The maker: \`<itunes:author>\` and \`<dc:creator>\` are the name the maker typed, so it does not prove who they are. \`<podcast:txt purpose="npub">\` is the Nostr key that signed the save; it can be a key made in the browser with no profile. A maker who hides their name has none of these.
 - The feed names nobody to pay. To pay a clip's show, read \`<podcast:value>\` in the episode's own feed.
 ${clipEventsOn ? CLIP_EVENTS_LINE : ''}`
@@ -96,6 +96,7 @@ The app runs in the browser. A plain HTTP GET of a page returns the app shell, n
 - [DeMu](${o}/demu): self-hosted music albums, newest first.
 - [Favorites](${o}/favorites): the signed-in person's saved shows and tracks.
 - [Listen](${o}/listen): Up Next and play history, kept on this device.
+- [Settings](${o}/settings): every setting, in groups: \`/settings/general\`, \`/settings/wallet\`, \`/settings/nostr\`, \`/settings/favorites\`, \`/settings/account\`, \`/settings/help\`. Only the person changes them.
 
 ## Link forms
 
@@ -107,7 +108,7 @@ Each show link works for any feed that Podcast Index holds. Replace each \`<…>
 - A show by Podcast Index feed id: \`${o}/?feed=<feed id>\`
 - An episode or track: add \`&episode=<item guid>\` to a show link.
 - A moment in an episode: add \`&t=<seconds>\` to an episode link. The app can cue the episode and wait for the person to press play.
-- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`
+- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`. \`${o}/?album=<podcast:guid of that feed>\` goes on to the same page.
 - A playlist maker's publisher feed: \`${o}/?publisher=<https feed URL>\`
 - Boosts sent to a Nostr account: \`${o}/npub/<npub>\`
 - A host's current live stream: \`${o}/live/<npub>\`
@@ -121,18 +122,18 @@ ${feeds}${clips}
   - kind:1 notes, and boost notes. A boost note tags the show with NIP-73 \`["i", "podcast:guid:<guid>"]\` and the episode with \`["i", "podcast:item:guid:<item guid>"]\`. To find notes about a show, ask a relay for \`{"kinds":[1],"#i":["podcast:guid:<guid>"]}\`.
   - kind:17 episode likes (NIP-25 reactions to external content), with the same \`i\` tags. kind:5 removes one.
   - kind:10333 favorites: one replaceable list that several Podcasting 2.0 apps share.
-${IS_ALPHA ? '  - kind:32334 with `d` "boostmebitch": the person\'s Up Next queue in this app, encrypted to their own key. Only this app writes it; the same kind with another `d` is another app\'s queue. It also reads kind:8334, a private note of another app of the same person that asks this queue to add one episode, and writes none. On this test site only.\n' : ''}  - kind:0 profiles, kind:3 follows, kind:6 reposts, kind:10000 mutes, kind:10002 relay lists.
+${IS_ALPHA ? '  - kind:32334 with `d` "boostmebitch": the person\'s Up Next queue in this app, encrypted to their own key. Only this app writes it; the same kind with another `d` is another app\'s queue. It also reads kind:8334, a private note of another app of the same person that asks this queue to add one episode, and writes none. On this test site only.\n  - kind:3369, a quiet public record of one streamed payment, made only when the person chose it: signed with their key, or with this site\'s key and then with no name and no key of theirs. The first `i` tags name what was paid, later ones where it was heard, `amount` is in millisats. It is a claim, not a proof of payment. No page of this app shows it. On this test site only.\n' : ''}  - kind:0 profiles, kind:3 follows, kind:6 reposts, kind:10000 mutes, kind:10002 relay lists.
   - kind:30311 live streams and kind:1311 live chat.
   - kind:9734 zap requests and kind:9735 zap receipts, for zaps on Nostr notes.
   - kind:30078 encrypted backups of the person's own settings and wallet connection, readable only by that person.
-- **Relays:** ${list(DEFAULT_RELAYS)}, and the signed-in person's own NIP-65 write relays. Profiles also come from ${list(PROFILE_RELAYS)}. Live streams also come from ${list([...LIVE_EXTRA_RELAYS, ...LIVE_READ_ONLY_RELAYS])}; nothing is ever published to ${list(LIVE_READ_ONLY_RELAYS)}. Boost notes, and nothing else${IS_ALPHA ? ` (on this test site the Up Next queue too, to the first one, and to ${list(['wss://relay.ditto.pub'])})` : ''}, are also sent to ${list([BOOST_NOTE_RELAY, OWNER_RELAY])}, and are also read from ${list([BOOST_NOTE_RELAY])}.
+- **Relays:** ${list(DEFAULT_RELAYS)}, and the signed-in person's own NIP-65 write relays. Profiles also come from ${list(PROFILE_RELAYS)}. Live streams also come from ${list([...LIVE_EXTRA_RELAYS, ...LIVE_READ_ONLY_RELAYS])}; nothing is ever published to ${list(LIVE_READ_ONLY_RELAYS)}. Boost notes, and nothing else${IS_ALPHA ? ` (on this test site the Up Next queue too, to the first one, and to ${list(['wss://relay.ditto.pub'])})` : ''}, are also sent to ${list([BOOST_NOTE_RELAY, OWNER_RELAY])}, and are also read from ${list([BOOST_NOTE_RELAY])}.${OWN_RELAY ? ` Boost notes and their kind:9735 receipts are also sent to and read from ${list([OWN_RELAY])}, this app's own relay. It takes podcast events only, from this app and a few other podcast apps: do not send it anything else. On this test site only.` : ''}
 - **This site's Nostr identity:** [NIP-05](${o}/.well-known/nostr.json) for \`_@${brand.domain}\`, npub \`${brand.siteNpub}\`. It signs the boost note of a person who is signed out or boosts anonymously. Such a note costs a stamp: 1% of the boost it states, at least 1 sat, paid to this site. A boost note for a song played from a community playlist hosted on ${COMMUNITY_FEED_ORIGIN} uses that site's identity, key and stamp instead.
 
 ## Payments
 
 - A boost pays each recipient in the feed's value block: by keysend with the boostagram in TLV record \`7629169\`, or by LNURL-pay to a Lightning address. Its \`app_name\` is \`${brand.wireName}\`.
 - The person's own wallet pays: Nostr Wallet Connect (NWC), a WebLN browser extension, or a Spark wallet in the browser. The site never holds the person's money.
-- Streaming sats pays a per-minute rate from a timer while the person listens, with no prompt for each payment. It is off until the person turns it on.
+- Streaming sats pays an amount per minute, a fixed amount per song when the song ends, or both, while the person listens, with no prompt for each payment. It is off until the person turns it on.
 
 ## Rules for AI agents
 

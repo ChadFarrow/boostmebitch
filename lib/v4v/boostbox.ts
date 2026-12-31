@@ -73,6 +73,8 @@ interface BoostBoxPayload {
   remote_item_guid?: string;
   group?: string;
   boost_link?: string;
+  /** `Boostagram.nostr`. BoostBox's schema is open, so it stores a field that it does not know. */
+  nostr?: boolean;
 }
 
 function buildPayload(
@@ -127,6 +129,7 @@ function buildPayload(
     remote_item_guid: boostagram.remote_item_guid,
     group: boostagram.uuid,
     boost_link: boostagram.url,
+    nostr: boostagram.nostr,
   };
 }
 

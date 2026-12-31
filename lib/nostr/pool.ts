@@ -1,4 +1,6 @@
 import { SimplePool } from 'nostr-tools';
+import { OWN_RELAY } from '../beta';
+import { bare } from './boost-relay';
 import { installRelaySocketFix } from './relay-socket';
 
 // Wall-time bounds on `pool.querySync`. Without these, a relay that never
@@ -92,6 +94,9 @@ export async function withPool<T>(
  * `readyState === OPEN`, so for a relay that never finished connecting — the
  * case this list is most likely to contain, since these are feed-supplied
  * hints — `pool.close()` is a no-op. See docs/nostr.md.
+ *
+ * A hint that names `OWN_RELAY` is left out: the reads ask it beside the list
+ * (own-relay.ts), and the teardown here would close its socket under them.
  */
 export async function withExtraRelays<T>(
   pool: SimplePool,
@@ -103,7 +108,7 @@ export async function withExtraRelays<T>(
   const merged = [...baseRelays];
   const opened: string[] = [];
   for (const r of extraRelays) {
-    if (!baseSet.has(r)) {
+    if (!baseSet.has(r) && !(OWN_RELAY && bare(r) === OWN_RELAY)) {
       merged.push(r);
       opened.push(r);
     }

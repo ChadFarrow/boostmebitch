@@ -270,6 +270,9 @@ async function world(section) {
       await phone.shot('switch-on');
       t.ok('and the listening from before goes out', await till(() => arrived.length === 1), await phone.log());
       await phone.pressRow(); await till(async () => (await phone.row()) === 'off');
+      await phone.tap(`document.querySelector('[data-menu-row="copies"]')`);
+      await phone.until(`!!document.querySelector('[data-now-remove] button')`, 5000);
+      await phone.js(`document.querySelector('[data-now-remove] button').scrollIntoView({ block: 'center' })`);
       await phone.tap(`document.querySelector('[data-now-remove] button')`);
       t.ok('REMOVE FROM NOSTR leaves an empty note', await till(() => arrived.at(-1)?.content === ''), JSON.stringify(arrived.map((e) => e.content.length)));
       t.ok('...and says so', await till(() => phone.js(`!!document.querySelector('[data-now-remove="removed"]')`)));

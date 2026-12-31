@@ -21,6 +21,9 @@
 //
 // Sections 22 to 27: the version he picked (Audio or Video) is remembered for the episode.
 //
+// Section 28: a scrub before the first second has played (Chad, 2026-12-29, iPhone: "Seeing this
+// when scrubbing ahead on video"): never the cover and a frame together.
+//
 // WHAT IS EMULATED. No page here can go to the background, and this Chrome starts every
 // element. So `see(false)` reports a hidden page, an iPhone or Android user agent turns the
 // phone rules on, and `refuse` makes one element's `play()` fail as WebKit does before a
@@ -29,15 +32,17 @@
 //
 // NO MONEY: the wallet is a WebLN stand-in that records each keysend and pays nothing.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { madeOnce } from './made-once.mjs';
 import { readVideoSounds } from '../lib/mp4-sound.ts';
 import { readBytesUpTo } from '../lib/capped-body.ts';
 
+const sharp = createRequire(import.meta.url)('sharp');
 const APP = localAppUrl('http://127.0.0.1:4010');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
 const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
@@ -54,33 +59,35 @@ const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebK
 const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36';
 
 // --- the media: made here, never a real feed's file ----------------------------------------
-const dir = mkdtempSync(join(tmpdir(), 'bmb-mainvideo-'));
-const ff = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
-const X264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart'];
-const video = (name, size, sec) => ff('-f', 'lavfi', '-i', `testsrc=size=${size}:rate=10:duration=${sec}`, '-f', 'lavfi', '-i', `sine=frequency=440:duration=${sec}`, ...X264, join(dir, name));
 const SHORT_SEC = 6;
-video('long.mp4', '320x180', 240);
-video('short.mp4', '320x180', SHORT_SEC);
-video('square.mp4', '240x240', 60);
-ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', '-c:a', 'aac', '-b:a', '48k', join(dir, 'sound.mp4'));
-ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${SHORT_SEC}`, '-b:a', '48k', join(dir, 'short.mp3'));
-ff('-f', 'lavfi', '-i', 'sine=frequency=330:duration=240', '-b:a', '48k', join(dir, 'long.mp3'));
-ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', '-af', "volume='if(lt(t,20),0,0.2)':eval=frame", ...X264, join(dir, 'silent.mp4'));
 const MP3_SEC = 230;
-ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${MP3_SEC}`, '-b:a', '48k', join(dir, 'full.mp3'));
-// 2 Mbit/s: noise does not pack.
-ff('-f', 'lavfi', '-i', "testsrc=size=320x180:rate=10:duration=120,noise=alls=40:allf=t", '-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '2M', '-minrate', '2M', '-maxrate', '2M', '-bufsize', '1M',
-  '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart', join(dir, 'heavy.mp4'));
-ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=40', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=40', ...X264.filter((x) => !/movflags|faststart/.test(x)),
-  '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_flags', 'single_file', '-hls_segment_filename', join(dir, 'extra.m4s'), join(dir, 'extra.m3u8'));
-// MP3 sound in an MP4, as Homegrown Hits 164 has it: the index at the front, and at the end.
-const MP3_IN = ['-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', ...X264.slice(0, 8), '-c:a', 'libmp3lame', '-b:a', '48k', '-shortest'];
-ff(...MP3_IN, '-movflags', '+faststart', join(dir, 'mp3front.mp4'));
-ff(...MP3_IN, join(dir, 'mp3end.mp4'));
-ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', ...X264.slice(0, 8), '-movflags', '+faststart', join(dir, 'nosound.mp4'));
-const FILES = Object.fromEntries(['mp3front.mp4', 'mp3end.mp4', 'nosound.mp4', 'extra.m3u8', 'extra.m4s', 'heavy.mp4', 'long.mp4', 'short.mp4', 'square.mp4', 'sound.mp4', 'short.mp3', 'long.mp3', 'silent.mp4', 'full.mp3'].map((n) => [n, readFileSync(join(dir, n))]));
+// The parts of one `npm run e2e` share them (scripts/made-once.mjs): 23 s of ffmpeg on the laptop.
+const FILES = await madeOnce('mainvideo', (dir) => {
+  const ff = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
+  const X264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart'];
+  const video = (name, size, sec) => ff('-f', 'lavfi', '-i', `testsrc=size=${size}:rate=10:duration=${sec}`, '-f', 'lavfi', '-i', `sine=frequency=440:duration=${sec}`, ...X264, join(dir, name));
+  video('long.mp4', '320x180', 240);
+  video('short.mp4', '320x180', SHORT_SEC);
+  video('square.mp4', '240x240', 60);
+  ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', '-c:a', 'aac', '-b:a', '48k', join(dir, 'sound.mp4'));
+  ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${SHORT_SEC}`, '-b:a', '48k', join(dir, 'short.mp3'));
+  ff('-f', 'lavfi', '-i', 'sine=frequency=330:duration=240', '-b:a', '48k', join(dir, 'long.mp3'));
+  ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', '-af', "volume='if(lt(t,20),0,0.2)':eval=frame", ...X264, join(dir, 'silent.mp4'));
+  ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${MP3_SEC}`, '-b:a', '48k', join(dir, 'full.mp3'));
+  // 2 Mbit/s: noise does not pack.
+  ff('-f', 'lavfi', '-i', "testsrc=size=320x180:rate=10:duration=120,noise=alls=40:allf=t", '-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '2M', '-minrate', '2M', '-maxrate', '2M', '-bufsize', '1M',
+    '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart', join(dir, 'heavy.mp4'));
+  ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=40', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=40', ...X264.filter((x) => !/movflags|faststart/.test(x)),
+    '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_flags', 'single_file', '-hls_segment_filename', join(dir, 'extra.m4s'), join(dir, 'extra.m3u8'));
+  // MP3 sound in an MP4, as Homegrown Hits 164 has it: the index at the front, and at the end.
+  const MP3_IN = ['-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', ...X264.slice(0, 8), '-c:a', 'libmp3lame', '-b:a', '48k', '-shortest'];
+  ff(...MP3_IN, '-movflags', '+faststart', join(dir, 'mp3front.mp4'));
+  ff(...MP3_IN, join(dir, 'mp3end.mp4'));
+  ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', ...X264.slice(0, 8), '-movflags', '+faststart', join(dir, 'nosound.mp4'));
+  // One flat blue, so a pixel says "video"; the cover has none. Noise, so that a second of it has a size.
+  ff('-f', 'lavfi', '-i', 'color=c=blue:size=640x360:rate=10:duration=120,noise=alls=30:allf=t', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', ...X264, '-b:v', '1M', '-maxrate', '1M', '-bufsize', '1M', join(dir, 'blue.mp4'));
+});
 FILES['broken.mp4'] = Buffer.from('this is not a video '.repeat(4000));
-rmSync(dir, { recursive: true, force: true });
 const COVER = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a7"/><circle cx="5" cy="5" r="3" fill="#fc0"/></svg>');
 
 let up = true;
@@ -90,6 +97,10 @@ let probeDown = false;
 let late = null;
 let lateK = '6';
 const letGo = () => { const go = late ?? []; late = null; for (const fn of go) fn(); };
+/** Item 90: an answer for a later place stops after so many bytes until `flow()`: a frame is there, and it cannot play. */
+let dam = null;
+let dammed = [];
+const flow = () => { dam = null; const go = dammed; dammed = []; for (const fn of go) fn(); };
 const sockets = new Set();
 /** The media files that were asked for, by name and item. */
 let asked = [];
@@ -110,6 +121,12 @@ const host = createServer((req, res) => {
     const to = m && m[2] ? Math.min(Number(m[2]), body.length - 1) : body.length - 1;
     res.writeHead(m ? 206 : 200, { ...cors, 'content-type': u.pathname.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : u.pathname.endsWith('.mp3') ? 'audio/mpeg' : 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from + 1,
       ...(m ? { 'content-range': `bytes ${from}-${to}/${body.length}` } : {}) });
+    if (dam && from && u.searchParams.get('k') === '90' && to - from > dam) {
+      const cut = from + dam;
+      res.write(body.subarray(from, cut));
+      dammed.push(() => res.end(body.subarray(cut, to + 1)));
+      return;
+    }
     res.end(body.subarray(from, to + 1));
   };
   // A host that is down: the connection ends with no answer.
@@ -176,6 +193,8 @@ const CHOICE_ITEMS = [withVideo(CHOICE, 70, 'long.mp3', 'long.mp4', 240), withVi
   withVideo(CHOICE, 75, 'long.mp3', 'long.mp4', 240, { liveStatus: 'live' }), pair(CHOICE, 76, 'silent.mp4', 'full.mp3', 240), item(CHOICE, 77, 'long.mp3', 240),
   withVideo(CHOICE, 78, 'long.mp3', 'gone.m3u8', 240), withVideo(CHOICE, 79, 'long.mp3', 'long.mp4', 240)];
 const CHOICE_TRACKS = [withVideo(CHOICE_ALBUM, 80, 'short.mp3', 'short.mp4', SHORT_SEC), withVideo(CHOICE_ALBUM, 81, 'long.mp3', 'gone.mp4', 240), item(CHOICE_ALBUM, 82, 'short.mp3', SHORT_SEC), item(CHOICE_ALBUM, 83, 'long.mp4', 240)];
+const SCRUB = { id: 900929, podcastGuid: 'bada5300-0000-4000-8000-000000000009', title: 'E2E Scrub Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/scrub.xml', image, value };
+const SCRUB_ITEMS = [item(SCRUB, 90, 'blue.mp4', 120)];
 /** What `/api/video-sound` answers, by the server's own reader. Item 67's host is too slow. */
 async function soundsOf(url) {
   soundAsks.push(new URL(url).searchParams.get('k'));
@@ -203,7 +222,7 @@ on(async (m) => {
     // The way around a host that does not answer, busy: that download may be tried again.
     if (u.pathname === '/api/audio') { await json({ error: 'e2e' }, 429); return; }
     const q = [...u.searchParams.values()];
-    const [podcast, episodes] = [[ALBUM, TRACKS], [PAIRS, PAIR_ITEMS], [PAIR_ALBUM, PAIR_TRACKS], [HEAVY, HEAVY_ITEMS], [APPLE, APPLE_ITEMS], [CHOICE, CHOICE_ITEMS], [CHOICE_ALBUM, CHOICE_TRACKS]].find(([s]) => q.includes(s.podcastGuid) || q.includes(String(s.id))) ?? [SHOW, EPISODES];
+    const [podcast, episodes] = [[ALBUM, TRACKS], [PAIRS, PAIR_ITEMS], [PAIR_ALBUM, PAIR_TRACKS], [HEAVY, HEAVY_ITEMS], [APPLE, APPLE_ITEMS], [CHOICE, CHOICE_ITEMS], [CHOICE_ALBUM, CHOICE_TRACKS], [SCRUB, SCRUB_ITEMS]].find(([s]) => q.includes(s.podcastGuid) || q.includes(String(s.id))) ?? [SHOW, EPISODES];
     if (u.pathname === '/api/video-sound') { await json({ sounds: await soundsOf(u.searchParams.get('url')) }); return; }
     const answers = {
       '/api/by-guid': { podcast },
@@ -1693,6 +1712,90 @@ if (section(26, 'The version he picked, with a copy on the device')) {
   await choose('Audio');
   t.ok('…then Audio is his choice: no line', await untilPlays(AU, 'blob') && !(await line()), await log());
   await closeFull();
+}
+
+// ---------------------------------------------------------------------------
+if (section(28, 'A scrub before the first second has played: the cover or the picture, never both')) {
+  /** What a person sees in a box: the cover (green or yellow) in the middle, the video (blue) at its side. */
+  const seen = async (box, [middle, side]) => {
+    const r = await js(`(() => { const r = ${box}?.getBoundingClientRect(); return r && { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
+    if (!r) return 'no box';
+    const { result } = await send('Page.captureScreenshot', { format: 'png', clip: { ...r, scale: 1 } });
+    const { data, info } = await sharp(Buffer.from(result.data, 'base64')).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const kind = ([fx, fy]) => { const i = (Math.floor(info.height * fy) * info.width + Math.floor(info.width * fx)) * 3; const [, green, blue] = data.subarray(i, i + 3);
+      return blue > 120 && green < 110 ? 'video' : green > 120 && blue < 140 ? 'cover' : '-'; };
+    return `${kind(middle)} ${kind(side)}`;
+  };
+  // Beside the pause glyph and the buttons on the stage.
+  const onStage = () => seen(STAGE, [[0.35, 0.8], [0.06, 0.8]]);
+  const watch = async (ms) => { const all = new Set(); for (const end = Date.now() + ms; Date.now() < end;) all.add(await onStage()); return [...all]; };
+  // In WebKit `played` stays empty until the clock moves, for as long as the new place loads
+  // (measured 2026-12-29: 3 s on a slow host, with a frame on the screen). Chrome fills it at once.
+  const PLAYED = `Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'played')`;
+  const start = async () => {
+    flow();
+    await openShow(SCRUB);
+    await js(`(() => { const d = window.__played ??= ${PLAYED}; Object.defineProperty(HTMLMediaElement.prototype, 'played', { configurable: true,
+      get() { return window.__still ? { length: 0, start: () => 0, end: () => 0 } : d.get.call(this); } }); window.__still = true; })()`);
+    late = []; lateK = '90';
+    await tapRow(90);
+    await openFull();
+    t.equal('no file yet: the cover', await onStage(), 'cover -');
+    dam = 250_000; // about two seconds of picture at each new place
+  };
+  /** The file comes, and `then` runs as soon as its length is known: no frame has played. */
+  const comes = async (then) => {
+    await js(`(${VI}.addEventListener('loadedmetadata', () => { ${then} }, { once: true }), 1)`);
+    letGo();
+    await until(`${VI}.readyState >= 1`, 8000);
+  };
+
+  await start();
+  const PLUS = `[...document.querySelectorAll('[data-fullscreen-player] button')].find((b) => b.getAttribute('aria-label') === 'Skip forward 30 seconds')?.click();`;
+  await comes(PLUS + PLUS);
+  t.ok('+30 twice: the place is 1:00', Math.abs((await place()) - 60) < 2, `${await place()}`);
+  const early = await watch(3000);
+  t.ok('…while it loads: never the cover and a frame together', early.every((x) => x === 'cover -' || x === 'video video'), JSON.stringify(early));
+  flow();
+  await until(`${VI}.readyState >= 3`, 8000);
+  await wait(300);
+  t.equal('…the frame of the new place is there: the picture, before anything counts as played', await onStage(), 'video video', await log());
+  await shot('scrub');
+  await js(`(window.__still = false, 1)`);
+  t.ok('…and it plays on from there', await untilSounds(VI) && (await at(VI)) > 59, await log());
+
+  console.log('   while it plays: far ahead, where no data is yet, and back');
+  for (const to of [110, 5]) {
+    dam = 20_000;
+    await seek(to);
+    const waits = await watch(1500);
+    t.equal(`to ${to} s: the last frame stays while it waits, no cover`, waits, ['video video']);
+    flow();
+    t.ok('…and it plays there', await untilSounds(VI) && Math.abs((await at(VI)) - to) < 15, `${await at(VI)}; ${await log()}`);
+  }
+
+  console.log('   the seek bar, and the small player');
+  await start();
+  await closeFull();
+  t.equal('the tile: the cover, and the video is out of sight under it', [await js(tile), await js(`!!${VI}.closest('.opacity-0')`)], ['cover over video', true]);
+  await shot('tile');
+  await comes(`const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 80);
+    i.dispatchEvent(new Event('input', { bubbles: true }));`);
+  flow();
+  await until(`${VI}.readyState >= 3`, 8000);
+  await wait(300);
+  t.equal('…and then the picture, in sight', [await js(tile), await js(`!!${VI}.closest('.opacity-0')`)], ['video', false], await log());
+  await js(`(window.__still = false, 1)`);
+
+  console.log('   paused before it ever played');
+  await untilSounds(VI);
+  await pauseAt(VI, 50);
+  await reopen();
+  await openFull();
+  await until(`${VI}?.readyState >= 1`, 8000);
+  t.equal('a reload: the cover, not the frame of 0:00 beside it', await watch(1000), ['cover -']);
+  await closeFull(); await press(); await openFull();
+  t.ok('…▶: the picture, from the place', await untilSounds(VI) && (await at(VI)) > 48 && (await onStage()) === 'video video', `${await at(VI)}; ${await log()}`);
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);
