@@ -146,6 +146,9 @@ const NOTE_AGAIN_SEC = 7 * 86_400;
  * THE SITE IS ASKED BEFORE A CLIP GOES OUT, as at each other send: the maker may have hidden their
  * name on it, or deleted it, since. A removal goes to the other relays only when one of them has
  * the clip: it names the maker's key beside the clip's id, which is what "Hide name" hides.
+ *
+ * A read that is not whole hands nothing to the others. This relay gets the newest word all the
+ * same: it is a copy of them, and a clip that was removed elsewhere must not stay there.
  */
 async function passOn(mine: Beside, posts: Beside, kind5s: Event[], read: ClipEventsRead, pubkey: string): Promise<void> {
   const out = (e: Event, to: string[]) => void publishSignedEvent(asSigned(e), to, 'all', undefined, ownSend()).catch(() => {});
@@ -157,9 +160,11 @@ async function passOn(mine: Beside, posts: Beside, kind5s: Event[], read: ClipEv
     if (!held && versions.some((e) => mine.ownOnly.has(e.id))) {
       const newest = newestPlaylistEvent(versions)!;
       const word = kind5s.find((k) => deletedByKind5(newest, clipAddress(pubkey, id), [k])) ?? newest;
-      if (!passedOn.has(word.id)) out(word, !clip && versions.some((e) => !mine.ownOnly.has(e.id)) ? mine.answeredRelays : []);
-      passedOn.add(word.id);
+      const once = read.complete ? word.id : `own ${word.id}`;
+      if (!passedOn.has(once)) out(word, read.complete && !clip && versions.some((e) => !mine.ownOnly.has(e.id)) ? mine.answeredRelays : []);
+      passedOn.add(once);
     }
+    if (!read.complete) continue;
     // The clip is removed, or its maker asked for that and no relay did it.
     const asked = () => storage.askedGone.has(clipAddress(pubkey, id));
     if ((at && !clip) || asked()) continue;
@@ -198,8 +203,8 @@ async function readOn(relays: string[], pubkey: string, mayPassOn = true): Promi
     const all = [mine, posts].every((r) => relays.every((u) => !DEFAULT_RELAYS.includes(u) || r.answeredRelays.includes(u)));
     read.ownOnly = new Set([...read.own.keys(), ...read.notes.keys()].filter((id) => all && !elsewhere.has(id)
       && (read.notes.get(id) ?? []).every((n) => posts.ownOnly.has(n.id))));
-    if (mayPassOn) void passOn(mine, posts, dels.events, read, pubkey);
   }
+  if (mayPassOn) void passOn(mine, posts, dels.events, read, pubkey);
   return read;
 }
 

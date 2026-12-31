@@ -16,6 +16,9 @@ import { collectBesideOwn, ownSend } from './own-relay';
 import { besideList } from './own-list';
 import { DEFAULT_RELAYS } from './relays';
 
+/** Ids in one question about deletions. */
+const MAX_LONE_LIKES = 100;
+
 /**
  * The episode like's relay half: one read, and the two publishers. The rules
  * are in `like-tally.ts`, which `check:likes` pins; this file moves bytes.
@@ -74,7 +77,9 @@ export interface EpisodeLikesRead {
  * episodes that most need it, and no answer at all for an override.
  *
  * The app's own relay stands beside the count: in an outage of the others it holds the likes
- * of this app. `complete` never speaks of it, so such a count reads as a lower bound.
+ * of this app. `complete` never speaks of it, so such a count reads as a lower bound. A like that
+ * it alone holds may be one that was taken back in another app: the relays drop the like then, and
+ * a deletion that names no episode is found by the like's id only.
  */
 export async function fetchEpisodeLikes(
   itemGuid: string,
@@ -95,6 +100,11 @@ export async function fetchEpisodeLikes(
   ]);
   const byId = new Map(all.events.map((e) => [e.id, e]));
   for (const e of mine?.events ?? []) byId.set(e.id, e);
+  const lone = all.events.filter((e) => e.kind === EXTERNAL_REACTION_KIND && all.ownOnly.has(e.id)).map((e) => e.id);
+  if (lone.length && all.reached) {
+    const gone = await collectEventsDetailed(relays, { kinds: [DELETION_KIND], '#e': lone.slice(0, MAX_LONE_LIKES) });
+    for (const e of gone.events) byId.set(e.id, e);
+  }
   return { events: [...byId.values()], complete: all.complete && all.reached === relays.length };
 }
 

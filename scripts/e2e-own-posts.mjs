@@ -263,6 +263,34 @@ const CASES = {
     t.ok('...and the next page load sends it the removal', await until(() => !w.serves(OWN)));
     t.equal('...once', storage.ownRemovals.get(me.id.pubkey), []);
   },
+  /** Removed on the main site or in another app, which do not write here. No page may show it. A
+   *  look brings the removal here for what it reads by its maker; the relay's own job, each hour,
+   *  for all. `late`: one relay of the list says nothing at that look. */
+  async elsewhere(w) {
+    if (!w.shows) return 'no page shows one';
+    for (const [how, late] of [['with the empty version of this app'], ['with a deletion only'], ['the same, and one relay is silent', true]]) {
+      await w.fresh();
+      await w.send();
+      await on(FIVE, w.note.id);
+      if (w.words) await on(FIVE, w.words.id);
+      await quiet();
+      const at = nowSec() + 1;
+      const old = [w.note.id, ...(w.words ? [w.words.id] : [])];
+      const d = w.d ?? w.clip;
+      const gone = finalizeEvent({ kind: 5, created_at: at, content: '', tags: [...old.map((id) => ['e', id]), ...(w.post.kept ? [['a', `${w.post.kept}:${me.id.pubkey}:${d}`]] : []), ['k', String(w.post.kept ?? net.get(OWN).relay.events.get(w.note.id).kind)]] }, me.sk);
+      const empty = finalizeEvent({ kind: w.post.kept ?? 1, created_at: at, content: '', tags: [['d', d ?? ''], ['deleted', '']] }, me.sk);
+      for (const r of FOUR) {
+        for (const id of old) net.get(r).relay.events.delete(id);
+        hold(r, gone);
+        if (w.post.kept && !how.includes('deletion') && !late) hold(r, empty);
+      }
+      device(me); // another device of theirs, or this one later
+      if (late) net.get(FOUR[3]).mode = 'silent';
+      t.ok(`${how}: no page shows it`, !(await w.shows()));
+      if (w.post.kept) t.ok('...and that look removes it here too', await until(() => !w.serves(OWN) && (!w.words || got(OWN, 5).some((e) => e.tags.some((x) => x[1] === w.words.id)))));
+      if (late) { await quiet(); await network({}); }
+    }
+  },
   /** Saved in an outage, so on this relay alone. Then the maker hides their name on the site, or
    *  deletes the clip there, and the others come back: they never hear of it. */
   async hidden(w) {

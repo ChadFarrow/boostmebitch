@@ -229,13 +229,17 @@ async function readPlaylist(p: NostrPlaylistPointer, mayPassOn = true): Promise<
   const word = gone ?? newest;
   /** The newest word on this address, once per tab, to the relays that answered. The app's own
    *  gets it only when it holds a version: it takes 10 new keys a day from one address, and the
-   *  playlists that a visitor opens are of strangers. */
+   *  playlists that a visitor opens are of strangers.
+   *
+   *  It is a copy of the others, so it gets the word of a read that is not whole too: a playlist
+   *  that was removed on a site that does not write there must not stay because one relay is down. */
   const passOn = () => {
-    if (!mayPassOn || !complete || rebroadcast.has(word.id)) return;
+    const once = complete ? word.id : `own ${word.id}`;
+    if (!mayPassOn || rebroadcast.has(once) || (!complete && (!onlyOwn || (!gone && ofOwn(newest))))) return;
     // Somebody asked to remove it, and no relay did. It stays where it is until the next press.
     if (!gone && !newest.tags.some((t) => t[0] === 'deleted') && storage.askedGone.has(p.address)) return;
-    rebroadcast.add(word.id);
-    void publishSignedEvent(asSigned(word), answered, 'all', undefined, onlyOwn ? ownSend() : null).catch(() => {});
+    rebroadcast.add(once);
+    void publishSignedEvent(asSigned(word), complete ? answered : [], 'all', undefined, onlyOwn ? ownSend() : null).catch(() => {});
   };
   const playlist = parsePlaylistEvent(newest, READ_DEPS);
   // A version the reader refuses (a secret in its text, a title past its cap) is
