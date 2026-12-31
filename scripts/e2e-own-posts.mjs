@@ -1,0 +1,400 @@
+// End-to-end for what a person POSTS, on the app's own relay (`OWN_RELAY`, lib/beta.ts;
+// lib/nostr/own-relay.ts): comments, replies, quotes, likes, playlists, clips, the records of
+// streamed sats (kind 3369), and the removals. Boost notes have `e2e:ownrelay`, lists `e2e:ownlists`.
+//
+// Usage:
+//   npm run e2e:ownposts                          # ONLY=clip,outage for some posts or cases
+//   ONLY=good OWN_RELAY_URL=ws://127.0.0.1:4071 npm run e2e:ownposts   # does the real relay take
+//       each one? Then `outage` and `removal`. It takes 10 new keys a day from one address:
+//       `docker restart relaytest-relay-1` before each run.
+//
+// Needs no dev server and no browser, and NOTHING LEAVES THIS MACHINE: own-relay-net.mjs.
+//
+// For each post:
+//   good      it goes there and to the four, and a page shows it.
+//   bad       this relay refuses, is silent or is gone: the post ends as fast, and nothing failed.
+//   outage    every other relay is gone: it is posted, and a new device shows it. When the others
+//             are back, a playlist, a clip and a record go there too, as they were signed.
+//   removal   an outage: a playlist or a clip is NOT removed, because the others still have it.
+//             This relay was gone at a removal: it gets the removal at a later look.
+//   stranger  a playlist of a stranger that a visitor opens is not sent there.
+// And: what is not about a podcast, and a repost, never go there; the names come from the read
+// index in an outage and at no other time; on the main site nothing goes there at all.
+
+// FIRST, before anything that imports nostr-tools. Moving it down disarms it.
+import {
+  FOUR, OWN, REAL, SITE, beWho, countFor, disk, emptyRelays, hold, later, net, network, quiet, relayGuard, said, signed,
+  unhandled, until, who, wire,
+} from './own-relay-net.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checker, exit, wait } from './cdp.mjs';
+
+const { finalizeEvent, generateSecretKey, getPublicKey, nip19 } = await import('nostr-tools');
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const modSk = generateSecretKey();
+for (const name of ['CLIPS', 'CLIP_EVENTS', 'NOSTR_PLAYLISTS']) process.env[`NEXT_PUBLIC_${name}`] = 'on';
+process.env.NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST = getPublicKey(modSk);
+
+const guid = (n) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+const ITEM = `item-${process.pid}-${Date.now()}`; // the real relay keeps what an earlier run sent
+const clips = new Map(); // the site's own copies
+const kind0 = new Map(); // what the read index knows
+const indexAsked = [];
+globalThis.fetch = async (url) => {
+  const u = new URL(String(url), 'http://localhost');
+  const g = u.searchParams.get('guid');
+  const podcast = { id: 7, podcastGuid: g ?? guid(1), title: 'A Show', medium: 'podcast' };
+  const clip = clips.get(u.pathname.split('/')[3]);
+  let body = null;
+  if (u.pathname === '/api/by-guid' && g) body = { podcast };
+  else if (u.pathname.startsWith('/api/clips/') && clip) body = { clip };
+  else if (u.pathname === '/api/nostr/index' && u.searchParams.get('path') === '/profiles') {
+    const keys = u.searchParams.get('pubkeys').split(',');
+    indexAsked.push(...keys);
+    body = { profiles: keys.map((k) => kind0.get(k)).filter(Boolean) };
+  }
+  return new Response(JSON.stringify(body ?? { error: 'not found' }), { status: body ? 200 : 404 });
+};
+
+const { storage } = await import('../lib/storage.ts');
+const { useApp } = await import('../lib/store.ts');
+const { clientTag } = await import('../lib/brand.ts');
+const post = await import('../lib/nostr/interactions.ts');
+const { fetchEpisodeLikes, publishEpisodeLike, publishEpisodeUnlike } = await import('../lib/nostr/likes.ts');
+const { tallyLikes } = await import('../lib/nostr/like-tally.ts');
+const { fetchEpisodeNotes, fetchProfilesFor } = await import('../lib/nostr/discover.ts');
+const { fetchProfile, fetchProfileDetailed } = await import('../lib/nostr/profile.ts');
+const pl = await import('../lib/nostr/playlists.ts');
+const cl = await import('../lib/nostr/clips.ts');
+const records = await import('../lib/nostr/quiet-record-run.ts');
+
+const t = checker();
+const nowSec = () => Math.floor(Date.now() / 1000);
+const FIVE = [OWN, ...FOUR];
+/** The events that a relay got, an id once. The real one: what it said OK to. */
+const has = (at, id) => (at === OWN && REAL ? wire.some(([w, ok]) => w === id && ok) : net.get(at).relay.events.has(id));
+const got = (at, kind) => net.get(at).got.filter((e) => e.kind === kind);
+const on = (relays, id, ms) => until(() => relays.every((r) => has(r, id)), ms);
+const nowhere = async (id) => { await quiet(); return !net.get(OWN).got.some((e) => e.id === id) && !wire.some(([w]) => w === id); };
+const person = () => { const sk = generateSecretKey(); const pubkey = getPublicKey(sk); return { sk, id: { pubkey, npub: nip19.npubEncode(pubkey), writeRelays: [] } }; };
+let me = null;
+/** A person of its own at a device of its own: nothing is stored on it. */
+const device = (p) => {
+  useApp.setState({ identity: null });
+  disk.clear();
+  me = p;
+  beWho(p.sk);
+  storage.npub.set(p.id.npub);
+  storage.signer.set('extension');
+  useApp.setState({ identity: p.id });
+};
+const song = (n) => ({ feedGuid: guid(1), itemGuid: `song-${n}` });
+const draft = (title) => ({ title, description: '', ownerName: '', artUrl: null, songs: [song(1), song(2)] });
+const clipOf = (p, id, title = 'A good part') => ({
+  id, ownerPubkey: p.id.pubkey, createdAt: '2026-12-31T12:00:00Z', updatedAt: '2026-12-31T12:00:00Z',
+  feedGuid: guid(1), itemGuid: ITEM, enclosureUrl: 'https://example.com/a.mp3', durationSec: 3600, startSec: 10, endSec: 40,
+  title, visibility: 'public', ownerName: 'Tester', snapshot: { showTitle: 'A Show', episodeTitle: 'An Episode', artUrl: null },
+});
+const parent = () => finalizeEvent({
+  kind: 1, created_at: nowSec() - 60, content: 'First', tags: [['i', `podcast:guid:${guid(1)}`], ['i', `podcast:item:guid:${ITEM}`], ['k', 'podcast:guid'], ['k', 'podcast:item:guid'], clientTag()],
+}, generateSecretKey());
+/** `e` on the relays before the person comes. The real own relay gets it as a post. */
+const there = async (e) => {
+  for (const r of FIVE) hold(r, e);
+  if (!REAL) return;
+  const { withPool } = await import('../lib/nostr/pool.ts');
+  await withPool([OWN], (pool) => pool.publish([OWN], e)[0]);
+};
+const uuid = () => crypto.randomUUID();
+
+// ---- the posts --------------------------------------------------------------------
+// `send(w)`: the person's press, and the id of the event. `shows(w)`: a page of anybody has it.
+const inThread = (notes, id) => notes.some((n) => n.id === id || inThread(n.replies ?? [], id));
+const shown = (id) => fetchEpisodeNotes(ITEM).then((notes) => inThread(notes, id));
+const POSTS = {
+  comment: {
+    send: () => post.publishEpisodeComment({ feedGuid: guid(1), itemGuid: ITEM, content: 'Good one', relays: FOUR }),
+    shows: (w) => shown(w.note.id),
+  },
+  reply: {
+    before: async (w) => { w.parent = parent(); await there(w.parent); },
+    send: (w) => post.publishReply({ parent: w.parent, content: 'I say so too', relays: FOUR }),
+    shows: (w) => shown(w.note.id),
+  },
+  quote: {
+    before: async (w) => { w.parent = parent(); await there(w.parent); },
+    send: (w) => post.publishQuoteRepost({ parent: w.parent, comment: 'Hear this', relays: FOUR }),
+    shows: (w) => shown(w.note.id),
+  },
+  like: {
+    send: () => publishEpisodeLike({ itemGuid: ITEM, feedGuid: guid(1), relays: FOUR }),
+    shows: async (w) => tallyLikes((await fetchEpisodeLikes(ITEM, null)).events, ITEM, me.id.pubkey).viewerLikeIds.includes(w.note.id),
+    // Every reader of this app counts the removal that this relay has, so with it alone it is one.
+    remove: (w) => publishEpisodeUnlike({ itemGuid: ITEM, likeIds: [w.note.id], relays: FOUR }).then((n) => n.id),
+  },
+  playlist: {
+    kept: 32333,
+    send: async (w) => { const r = await pl.publishNostrPlaylist(draft('My songs'), me.id); Object.assign(w, r); return { id: r.base.id }; },
+    shows: async (w) => (await pl.fetchNostrPlaylist(w.naddr, { fresh: true })).state === 'found',
+    remove: (w) => pl.deleteNostrAddress(w.d, me.id),
+  },
+  clip: {
+    kept: 35333,
+    before: (w) => { w.clip = uuid(); clips.set(w.clip, clipOf(me, w.clip)); },
+    send: async (w) => {
+      const r = await cl.sendClip(w.clip, me.id, ['clip', 'note'], { fresh: true });
+      if (r.clip?.did !== 'sent' || r.note?.did !== 'sent') throw new Error(`clip ${r.clip?.error ?? r.clip?.did}, note ${r.note?.error ?? r.note?.did}`);
+      w.words = r.note.event;
+      return { id: r.clip.event.id };
+    },
+    shows: async (w) => { const { own, notes } = await cl.readClipEvents(me.id); return !!own.get(w.clip)?.event && notes.get(w.clip)?.length === 1; },
+    remove: (w) => cl.removeClipEvent(w.clip, me.id),
+  },
+  record: {
+    kept: 3369,
+    before: () => { storage.streamRecordAs.set(me.id.npub, 'self'); storage.streamName.set('name'); },
+    send: async () => {
+      const was = new Set(FIVE.flatMap((r) => got(r, 3369).map((e) => e.id)).concat(wire.map(([id]) => id)));
+      records.keepQuietRecord({ as: 'self', ...me.id, at: nowSec(), start: nowSec() - 60, end: nowSec(), msat: 21_000, action: 'stream', feed: guid(1), item: ITEM, title: 'An Episode', app: 'BoostMeBitch', session: uuid() });
+      const seen = () => FIVE.flatMap((r) => got(r, 3369)).find((e) => !was.has(e.id))?.id ?? storage.streamRecords.list(me.id.npub)[0]?.record.signed?.id;
+      if (!await until(() => !!seen(), 8_000)) throw new Error('no record went out');
+      return { id: seen() };
+    },
+    shows: null, // no page shows one
+  },
+};
+
+const CASES = {
+  async good(w) {
+    const [ms] = await w.send();
+    t.ok(`it is on this relay and on the four (${ms} ms)`, await on(FIVE, w.note.id));
+    if (w.note.acceptedRelays) t.ok('...and the count names the list, never this relay beside it', !w.note.acceptedRelays.includes(OWN) || w.note.acceptedRelays.length === 1);
+    if (w.shows) t.ok('...and a page shows it', await w.shows());
+    if (w.words) t.ok('...the note of the clip too', await on(FIVE, w.words.id));
+  },
+  async bad(w) {
+    const [well] = await w.send();
+    for (const mode of ['refuses', 'silent', 'gone']) {
+      await w.fresh();
+      if (mode === 'refuses') net.get(OWN).no = 'blocked: not on this relay';
+      else await network({ own: mode });
+      const [ms] = await w.send();
+      t.ok(`${mode}: it is on the four, in ${ms} ms (${well} ms with a good one)`, await on(FOUR, w.note.id) && ms < well + 1_400);
+      net.get(OWN).no = null;
+      await network({});
+    }
+  },
+  async outage(w) {
+    await network({ others: 'gone' });
+    await w.send();
+    t.ok('it is posted, on this relay', await on([OWN], w.note.id));
+    device(me);
+    if (w.shows) t.ok('...and a new device shows it', await w.shows());
+    if (!w.post.kept || w.post.kept === 3369) return; // `waits`
+    await network({});
+    await w.shows();
+    t.equal('the others are back: a look sends it to them, as it was signed', [await on(FOUR, w.note.id), signed], [true, 0]);
+  },
+  async waits(w) {
+    if (w.post.kept !== 3369) return 'only a record';
+    await network({ others: 'gone' });
+    await w.send();
+    await quiet();
+    t.ok('an outage: this relay has it', await on([OWN], w.note.id));
+    t.equal('...and it waits on the device, signed, for the relays that other apps read', storage.streamRecords.list(me.id.npub).map((r) => r.record.signed?.id), [w.note.id]);
+    await network({});
+    document.dispatchEvent(new Event('visibilitychange'));
+    t.ok('they are back: they get the same one', await on(FOUR, w.note.id));
+    t.ok('...and nothing waits', await until(() => !storage.streamRecords.list(me.id.npub).length));
+  },
+  async removal(w) {
+    if (!w.post.remove) return 'nothing removes one';
+    await w.send();
+    await on(FIVE, w.note.id);
+    await w.post.remove(w);
+    t.ok('it is gone from the page', !(await w.shows()));
+    t.ok('...and this relay has the removal', await until(() => got(OWN, 5).length > 0 || wire.filter(([, ok]) => ok).length > 1));
+    if (!w.post.kept || REAL) return;
+
+    await w.fresh();
+    await w.send();
+    await on(FIVE, w.note.id);
+    await network({ others: 'gone' });
+    const threw = await w.post.remove(w).then((r) => `no error: ${JSON.stringify(r)}`, () => 'an error');
+    t.equal('an outage: the person hears that it is not removed', threw, 'an error');
+    device(me);
+    await network({});
+    await w.shows();
+    t.ok('...and when the others are back they get the removal', await until(() => FOUR.every((r) => !w.serves(r))));
+
+    await w.fresh();
+    await w.send();
+    await on(FIVE, w.note.id);
+    await network({ own: 'gone' });
+    await w.post.remove(w);
+    device(me);
+    await network({});
+    t.ok('this relay was gone at the removal: it still has it', w.serves(OWN));
+    await w.shows();
+    t.ok('...and a look sends it the removal', await until(() => !w.serves(OWN)));
+  },
+};
+if (REAL) for (const name of ['bad', 'waits']) delete CASES[name];
+
+/** One case of one post: people, relays and a device of their own. */
+async function world(name) {
+  const p = POSTS[name];
+  const w = {
+    post: p,
+    fresh: async () => {
+      await quiet();
+      await network({});
+      emptyRelays();
+      wire.length = 0;
+      device(person());
+      await p.before?.(w);
+    },
+    send: async () => { const from = performance.now(); w.note = await p.send(w); countFor({ kind: p.kept ?? 1, pubkey: me.id.pubkey, tags: p.kept === 3369 ? [] : [['d', w.d ?? w.clip ?? '']] }); return [Math.round(performance.now() - from)]; },
+    shows: p.shows && (() => p.shows(w)),
+    /** Does a reader that knows no removal by kind 5 find it on this relay? */
+    serves: (at) => {
+      const { events } = net.get(at).relay;
+      const all = [...events.values()].filter((e) => e.pubkey === me.id.pubkey);
+      return all.some((e) => e.kind === p.kept && !e.tags.some((x) => x[0] === 'deleted'))
+        && !all.some((e) => e.kind === 5 && e.tags.some((x) => x[0] === 'a'));
+    },
+  };
+  await w.fresh();
+  return w;
+}
+
+if (SITE !== 'alpha') {
+  for (const name of Object.keys(POSTS)) {
+    const w = await world(name);
+    if (name === 'record') continue; // alpha only
+    await w.send();
+    t.ok(`${name}: on the four`, await on(FOUR, w.note.id) && (!w.shows || await w.shows()));
+  }
+  await network({ others: 'gone' });
+  await fetchProfile(getPublicKey(generateSecretKey()));
+  t.equal('the read index is asked for no name', indexAsked, []);
+  t.equal('no socket to the own relay', net.get(OWN).opened ?? 0, 0);
+  await exit(t.fails ? 1 : 0);
+}
+
+const stop = records.startQuietRecords(() => true);
+const some = (all) => all.filter((n) => !ONLY.some((o) => all.includes(o)) || ONLY.includes(n));
+for (const name of ONLY.join() === 'rest' ? [] : some(Object.keys(POSTS))) {
+  for (const kase of some(Object.keys(CASES))) {
+    const w = await world(name);
+    console.log(`\n--- ${name}: ${kase} ---`);
+    try {
+      const skip = await CASES[kase](w);
+      if (skip) console.log(`  (${skip})`);
+    } catch (e) { t.ok(`it runs to its end: ${e?.stack ?? e}`, false); }
+    if (process.env.VERBOSE) for (const line of said) console.log(`      | ${line}`);
+    said.length = 0;
+  }
+}
+stop();
+
+if (!ONLY.length || ONLY.includes('rest')) {
+  console.log('\n--- What never goes there ---');
+  {
+    await network({});
+    emptyRelays();
+    device(person());
+    const about = parent();
+    const other = finalizeEvent({ kind: 1, created_at: nowSec() - 60, content: 'No podcast', tags: [] }, generateSecretKey());
+    for (const [what, note] of [
+      ['a repost', await post.publishRepost({ parent: about, relays: FOUR })],
+      ['a reply to a note that is not about a podcast', await post.publishReply({ parent: other, content: 'Yes', relays: FOUR })],
+      ['a quote of one', await post.publishQuoteRepost({ parent: other, comment: 'Yes', relays: FOUR })],
+    ]) t.ok(`${what}: on the four, and not there`, await on(FOUR, note.id) && await nowhere(note.id));
+    storage.relays.set([FOUR[0]]);
+    const r = await post.publishEpisodeComment({ feedGuid: guid(1), itemGuid: ITEM, content: 'Mine', relays: [FOUR[0]] });
+    t.ok("a comment of a person with a list of relays of their own: not there", await nowhere(r.id));
+    storage.relays.set(null);
+  }
+
+  console.log("\n--- A stranger's playlist, and an old version of one that it has ---");
+  {
+    emptyRelays();
+    const stranger = person();
+    device(stranger);
+    await network({ own: 'gone' });
+    const { naddr, d, base } = await pl.publishNostrPlaylist(draft('Of a stranger'), stranger.id);
+    const v1 = net.get(FOUR[0]).relay.events.get(base.id);
+    await network({});
+    device(person());
+    later(120_000);
+    t.equal('a visitor sees it', (await pl.fetchNostrPlaylist(naddr, { fresh: true })).state, 'found');
+    t.ok('...and does not send it to this relay', await nowhere(base.id));
+    device(stranger);
+    await network({ own: 'gone' });
+    const two = await pl.saveNostrPlaylist(naddr, draft('A new name'), base, stranger.id);
+    hold(OWN, v1);
+    await network({});
+    device(person());
+    const read = await pl.fetchNostrPlaylist(naddr, { fresh: true });
+    t.equal('it holds an older version: a visitor sees the newest one', read.state === 'found' && read.playlist.title, 'A new name');
+    t.ok('...and it gets that one', await on([OWN], two.base.id));
+    await network({ own: 'gone' });
+    t.equal('it is gone, and nothing is missing', (await pl.fetchNostrPlaylist(naddr, { fresh: true })).state, 'found');
+    await network({ others: 'gone' });
+    device(stranger);
+    const three = await pl.saveNostrPlaylist(naddr, draft('Saved in an outage'), two.base, stranger.id);
+    t.ok('an outage: the maker can still save', await on([OWN], three.base.id));
+    const none = pl.encodePlaylistNaddr(getPublicKey(generateSecretKey()), d);
+    t.equal('...and one that it does not have is "could not ask", never "there is none"', (await pl.fetchNostrPlaylist(none, { fresh: true })).state, 'unreadable');
+  }
+
+  console.log("\n--- The list of the moderator ---");
+  {
+    await network({});
+    emptyRelays();
+    const maker = getPublicKey(generateSecretKey());
+    const list = finalizeEvent({ kind: 30078, created_at: nowSec() - 100, content: '', tags: [['d', 'boostmebitch:playlist-moderation'], ['p', maker]] }, modSk);
+    await network({ others: 'gone' });
+    t.equal('an outage and no list here: not known, so nothing that needs it shows', (await pl.readModeration({ fresh: true })).state, 'degraded');
+    hold(OWN, list);
+    await network({ others: 'gone' });
+    const read = await pl.readModeration({ fresh: true });
+    t.equal('an outage and the list is here: it counts', [read.state, read.mod?.banned.has(maker)], ['ok', true]);
+  }
+
+  console.log('\n--- Names ---');
+  {
+    await network({});
+    emptyRelays();
+    device(person());
+    const [a, b, c] = [person(), person(), person()];
+    const named = (p, name) => finalizeEvent({ kind: 0, created_at: nowSec() - 100, tags: [], content: JSON.stringify({ name, lud16: `${name}@example.com` }) }, p.sk);
+    for (const [p, name] of [[a, 'ann'], [b, 'bob']]) kind0.set(p.id.pubkey, named(p, name));
+    // The index is not believed about a key: an event of somebody else, and one that nobody signed.
+    kind0.set(c.id.pubkey, { ...named(c, 'eve'), content: '{"name":"not eve"}' });
+    indexAsked.length = 0;
+    await fetchProfile(a.id.pubkey);
+    t.equal('the relays are there: the index is asked for no name', indexAsked, []);
+    await network({ others: 'gone' });
+    t.equal('an outage: the name comes from the index', (await fetchProfile(a.id.pubkey))?.name, 'ann');
+    t.equal('...but the read that a payment is made on does not take it', (await fetchProfileDetailed(b.id.pubkey)).profile, null);
+    const all = await fetchProfilesFor([b.id.pubkey, c.id.pubkey]);
+    t.equal('...also those of a feed, and never one that its key did not sign', [all.get(b.id.pubkey)?.name, all.has(c.id.pubkey)], ['bob', false]);
+  }
+
+  console.log('\n--- The main site and beta ---');
+  if (!REAL) for (const site of ['www', 'beta']) {
+    const run = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), `--site=${site}`], { encoding: 'utf8', env: { ...process.env, ONLY: '' } });
+    t.ok(`${site}: nothing goes there and nothing is read there${run.status ? `\n${run.stdout}${run.stderr}` : ''}`, run.status === 0 && /no socket to the own relay/.test(run.stdout));
+  }
+}
+
+console.log('\n--- The run itself ---');
+await quiet();
+t.equal('no unhandled rejection', unhandled, []);
+t.equal('the fence refused nothing, so every address had a map entry', relayGuard.refused, []);
+if (REAL) t.equal('the real relay refused nothing', wire.filter(([, ok]) => !ok), []);
+console.log(`\n${t.count - t.fails}/${t.count} passed`);
+await exit(t.fails ? 1 : 0);

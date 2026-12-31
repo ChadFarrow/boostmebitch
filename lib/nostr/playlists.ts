@@ -215,20 +215,26 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
   const at = Math.max(newest.created_at, ...deletes);
   const complete = a.complete && b.complete;
   const answered = [...a.answeredRelays, ...b.answeredRelays];
-  /** The newest version, once per tab, to the relays that answered and to the app's own. */
+  const gone = kind5s.find((k) => deletedByKind5(newest, p.address, [k]));
+  // Only the app's own relay holds a version: the others were gone when it was saved, or this one
+  // was when a newer one or the delete went out.
+  const onlyOwn = events.some((e) => [a, b].every((x) => x.ownOnly.has(e.id) || !x.events.some((o) => o.id === e.id)));
+  /** The newest word on this address, once per tab, to the relays that answered. The app's own
+   *  gets it only when it holds a version: it takes 10 new keys a day from one address, and the
+   *  playlists that a visitor opens are of strangers. */
   const passOn = () => {
     if (!complete || rebroadcast.has(p.address)) return;
     rebroadcast.add(p.address);
-    void publishSignedEvent(newest, answered, 'all', undefined, ownSend()).catch(() => {});
+    void publishSignedEvent(gone ?? newest, answered, 'all', undefined, onlyOwn ? ownSend() : null).catch(() => {});
   };
-  // Only the app's own relay has it: it was saved, or deleted, in an outage of the others.
-  const onlyOwn = [a, b].every((x) => x.ownOnly.has(newest.id) || !x.events.some((e) => e.id === newest.id));
   const playlist = parsePlaylistEvent(newest, READ_DEPS);
   // A version the reader refuses (a secret in its text, a title past its cap) is
   // not shown, and is not "deleted" either: to this reader there is none.
   if (!playlist) return { state: 'missing', at };
-  if (playlist.deleted && onlyOwn) passOn();
-  if (playlist.deleted || deletedByKind5(newest, playlist.address, kind5s)) return { state: 'deleted', at };
+  if (playlist.deleted || gone) {
+    if (onlyOwn) passOn();
+    return { state: 'deleted', at };
+  }
   // Two versions seen means some relay holds an old one: hand it the newest,
   // once per tab, on the relays that answered. A replaceable event a relay
   // already holds is a no-op there. Only after a WHOLE read: a relay whose kind 5

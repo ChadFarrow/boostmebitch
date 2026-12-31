@@ -29,90 +29,15 @@
 // And: no wallet backup goes there, and on the main site nothing at all.
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
-import { relayGuard } from './no-public-relays.mjs';
+import {
+  FOUR, OWN, REAL, SITE, ahead, beWho, box, countFor, disk, emptyRelays, hold, inSlot, later, net, network, relayGuard,
+  said, signed, unhandled, until, who, wire,
+} from './own-relay-net.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { register } from 'node:module';
-register('./e2e-resolve-hook.mjs', import.meta.url);
-
-import { createRelay } from './local-relay.mjs';
 import { checker, exit, wait } from './cdp.mjs';
 
-const SITE = process.argv.find((a) => a.startsWith('--site='))?.slice(7) ?? 'alpha';
-delete process.env.NEXT_PUBLIC_BETA;
-delete process.env.NEXT_PUBLIC_ALPHA;
-if (SITE !== 'www') process.env[`NEXT_PUBLIC_${SITE.toUpperCase()}`] = '1';
 const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
-const REAL = process.env.OWN_RELAY_URL;
-
-// ---- the relays, all on this machine ------------------------------------------
-const OWN = 'wss://relay.boostmebitch.com';
-const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
-/** More addresses that some list asks. They hold nothing and take nothing, like a relay that
- *  refuses the kind. */
-const MORE = ['wss://relay.ditto.pub', 'wss://chadf.nostr1.com', 'wss://purplepag.es', 'wss://relay.onlyboosts.social'];
-const GONE = 'ws://127.0.0.1:9';
-const net = new Map(); // address → { url, relay, mode: 'ok' | 'gone' | 'silent' | 'late' | 'soon', got }
-for (const at of [OWN, ...FOUR, ...MORE]) {
-  const n = { mode: 'ok', no: MORE.includes(at) ? 'blocked: not this kind' : null, got: [], asked: 0 };
-  n.relay = createRelay({
-    port: 0, log: null,
-    refuse: (e) => { heardAt = realNow(); n.got.push(e); return n.no ?? undefined; },
-    reqDelay: () => { heardAt = realNow(); n.asked += 1; return { late: 2_500, soon: 200 }[n.mode] ?? 0; },
-  });
-  n.url = at === OWN && REAL ? REAL : `ws://127.0.0.1:${await n.relay.ready}`;
-  net.set(at, n);
-}
-const wire = []; // what the real relay answered
-const Fenced = globalThis.WebSocket;
-globalThis.WebSocket = class Mapped extends Fenced {
-  constructor(url, protocols) {
-    const n = net.get(String(url).replace(/\/+$/, '').toLowerCase());
-    super(n ? (n.mode === 'gone' ? GONE : n.url) : url, protocols); // no entry: the fence ends the run
-    this.net = n;
-    if (n) n.opened = (n.opened ?? 0) + 1;
-  }
-  set onmessage(fn) {
-    super.onmessage = fn && ((ev) => {
-      if (this.net === net.get(OWN) && String(ev.data).startsWith('["OK"')) wire.push(JSON.parse(ev.data).slice(1));
-      fn.call(this, ev);
-    });
-  }
-  send(data) { if (this.net?.mode !== 'silent') super.send(data); }
-};
-const slot = (e) => `${e.kind}:${e.pubkey}:${e.tags.find((x) => x[0] === 'd')?.[1] ?? ''}`;
-const inSlot = (at, e) => [...net.get(at).relay.events.values()].find((x) => slot(x) === slot(e)) ?? null;
-const hold = (at, e) => { const { events } = net.get(at).relay; const was = inSlot(at, e); if (was) events.delete(was.id); events.set(e.id, e); };
-
-// ---- the browser this code expects, after the socket class ---------------------
-const { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } = await import('nostr-tools');
-const disk = new Map();
-const area = (m) => ({
-  getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), clear: () => m.clear(),
-  key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; },
-});
-globalThis.localStorage = area(disk);
-globalThis.sessionStorage = area(new Map());
-const events = new EventTarget();
-for (const m of ['addEventListener', 'removeEventListener', 'dispatchEvent']) globalThis[m] = events[m].bind(events);
-globalThis.window = globalThis;
-globalThis.location = { origin: 'http://localhost:3000', href: 'http://localhost:3000/', search: '', pathname: '/' };
-globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-const element = () => ({ style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} }, dataset: {}, setAttribute() {}, removeAttribute() {}, getAttribute: () => null, hasAttribute: () => false, append() {}, appendChild() {}, remove() {} });
-globalThis.document = Object.assign(new EventTarget(), {
-  visibilityState: 'visible', documentElement: element(), body: element(), cookie: '', querySelector: () => null, querySelectorAll: () => [], createElement: element,
-});
-Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true, userAgent: 'e2e' } });
-let who = null; // the account that is signed in
-/** What was signed for the list of this case. The settings of the site go out beside any other. */
-let signed = 0;
-let ours = '';
-const box = (sk) => nip44.v2.utils.getConversationKey(sk, getPublicKey(sk));
-globalThis.nostr = {
-  getPublicKey: async () => getPublicKey(who),
-  signEvent: async (e) => { if (slot({ ...e, pubkey: getPublicKey(who) }) === ours) signed += 1; said.push(`signed ${JSON.stringify(e).slice(0, 150)}`); return finalizeEvent(e, who); },
-  nip44: { encrypt: async (_, text) => nip44.v2.encrypt(text, box(who)), decrypt: async (_, text) => nip44.v2.decrypt(text, box(who)) },
-};
 const guid = (n) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 /** Podcast Index: it knows every show, and one episode in it. */
 globalThis.fetch = async (url) => {
@@ -123,18 +48,10 @@ globalThis.fetch = async (url) => {
     : u.pathname === '/api/feed' ? { podcast, episodes: [{ id: 71, feedId: 7, guid: 'item-1', podcastGuid: podcast.podcastGuid, title: 'An Episode', enclosureUrl: 'http://localhost/a.mp3', enclosureType: 'audio/mpeg', duration: 3600 }] } : null;
   return new Response(JSON.stringify(body ?? { error: 'not found' }), { status: body ? 200 : 404 });
 };
-/** The time of the page moves on by hand: a return to the app is no look for five seconds. */
-let ahead = 0;
-const realNow = Date.now;
-Date.now = () => realNow() + ahead;
-const unhandled = [];
-process.on('unhandledRejection', (e) => unhandled.push(e?.stack ?? String(e)));
-const said = [];
-for (const m of ['info', 'warn']) console[m] = (...a) => said.push(a.join(' '));
 
+const { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } = await import('nostr-tools');
 const { storage } = await import('../lib/storage.ts');
 const { useApp } = await import('../lib/store.ts');
-const { withPool } = await import('../lib/nostr/pool.ts');
 const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
 const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
 const { syncFavoritesNow } = await import('../lib/nostr/favorites-sync.ts');
@@ -149,7 +66,6 @@ const queue = await import('../lib/queue-sync-run.ts');
 const wallets = await import('../lib/nostr/wallet-backup.ts');
 
 const t = checker();
-const until = async (is, ms = 4_000) => { const end = realNow() + ms; while (!is() && realNow() < end) await wait(20); return !!is(); };
 const nowSec = () => Math.floor(Date.now() / 1000);
 const seq = (n) => [...Array(n).keys()];
 
@@ -157,7 +73,7 @@ const seq = (n) => [...Array(n).keys()];
 // `text(n, at)`: the content of a version that says `n`. `says()`: the `n` that this device shows.
 // `look()`: what a page load or a return to the app does. `change()`: the person changes
 // something. `holds(e)`: the event has that change. `all(e)`: and all of version 5 too.
-const back = () => { ahead += 6_000; document.dispatchEvent(new Event('visibilitychange')); };
+const back = () => { later(6_000); document.dispatchEvent(new Event('visibilitychange')); };
 const mark = (n, at) => ({ id: `mark-${n}`, at: at * 1000, t: 10 * n, feedGuid: guid(1), itemGuid: `item-${n}` });
 const open = (e) => { try { return nip44.v2.decrypt(e.content, box(who)); } catch { return ''; } };
 const LISTS = {
@@ -220,17 +136,6 @@ const LISTS = {
   },
 };
 
-/** When a relay last got something. */
-let heardAt = 0;
-const quiet = () => until(() => realNow() - heardAt > 200, 6_000);
-/** The relays behave so from now on, with new sockets. What runs is done first. */
-const network = async (modes) => {
-  await quiet();
-  await withPool([], async (pool) => pool.close([...net.keys()]));
-  for (const [at, n] of net) n.mode = (at === OWN ? modes.own : modes.others) ?? 'ok';
-  // The wait of a second for a slow one is off for a minute after it was late (`waitBeside`).
-  ahead += 61_000;
-};
 const signIn = (id) => {
   if (id) { storage.npub.set(id.npub); storage.signer.set('extension'); }
   useApp.setState({ identity: id, favorites: {}, favoriteEpisodes: {}, favoritesSync: 'idle', listenQueue: [], listenQueueSaved: false, current: null, isPlaying: false, heardForeign: null });
@@ -243,8 +148,8 @@ async function world(name) {
   await wait(30);
   disk.clear();
   await network({});
-  for (const n of net.values()) { n.relay.events.clear(); n.got.length = 0; n.no = MORE.includes([...net].find(([, x]) => x === n)[0]) ? n.no : null; }
-  who = generateSecretKey();
+  emptyRelays();
+  beWho(generateSecretKey());
   const pubkey = getPublicKey(who);
   const id = { pubkey, npub: nip19.npubEncode(pubkey), writeRelays: [] };
   const start = nowSec();
@@ -253,8 +158,7 @@ async function world(name) {
     content: n && list.text(n, start - age) ? nip44.v2.encrypt(list.text(n, start - age), box(who)) : '',
   }, who);
   const [v3, v5] = [version(3, 5_000), version(5, 1_000)];
-  signed = 0;
-  ours = slot(v3);
+  countFor(v3);
   said.length = 0;
   let isIn = false;
   const w = {
@@ -352,7 +256,7 @@ const CASES = {
     await wait(1_500);
     t.equal('the others are gone and it has no list: no new one starts here', w.at(OWN), null);
     await w.network({});
-    ahead += 600_000; // a bookmark cycle waits for a minute after a few tries
+    later(600_000); // a bookmark cycle waits for a minute after a few tries
     await w.look();
     await w.change();
     t.ok('...and the change goes out when they are back, to all', await w.changed([OWN, ...FOUR], 8_000));
@@ -371,7 +275,7 @@ const CASES = {
     await wait(1_500);
     t.equal('...and no change goes over that one', w.at(OWN)?.id, w.v3.id);
     await w.network({});
-    ahead += 600_000;
+    later(600_000);
     await w.look();
     await w.change();
     t.ok('...the others are back: the change is on all', await w.changed([OWN, ...FOUR], 8_000));

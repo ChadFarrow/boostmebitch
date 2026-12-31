@@ -10,6 +10,7 @@
 // takes a signer, so the guest key and the site key can never sign a clip.
 
 import type { Event, Filter } from 'nostr-tools';
+import { OWN_RELAY } from '../beta';
 import { clientTag } from '../brand';
 import { clipEventUrl } from '../clip-links';
 import { CLIP_EVENTS_ON } from '../clips-flag';
@@ -19,13 +20,13 @@ import type { NostrIdentity } from './auth';
 import { siteLandingUrl } from './boost-notes';
 import { BOOST_NOTE_RELAY } from './boost-relay';
 import {
-  CLIP_EVENT_KIND, buildClipDelete, buildClipNote, buildClipTemplate, buildClipTombstone, clipNostrState, clipNoteFrom,
+  CLIP_EVENT_KIND, buildClipDelete, buildClipNote, buildClipTemplate, buildClipTombstone, clipAddress, clipNostrState, clipNoteFrom,
   clipNoteWords, clipNoteState, noteFiles, ownClipEvents, ownClipNotes, relayRefusal, sharedClipNotes,
   type ClipEventDraft, type ClipEventTemplate, type ClipFile, type ClipNoteDraft, type ClipNoteState, type ClipNostrState, type OwnClipEvent,
 } from './clip-event';
 import { textHoldsSecret } from './npub-input';
-import { deletedByKind5, newerThan, nextCreatedAt } from './playlist-event';
 import { collectBesideOwn, ownSend } from './own-relay';
+import { deletedByKind5, newerThan, newestPlaylistEvent, nextCreatedAt } from './playlist-event';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import { publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
 import { fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
@@ -125,8 +126,24 @@ export async function clipRelays(identity: NostrIdentity): Promise<string[]> {
 /** `#e` values in one query: a relay limits how many it takes. */
 const IDS_PER_QUERY = 100;
 
-/** The clips that this tab sent to the relays that had none. */
+/** What this tab handed on, by event id. */
 const passedOn = new Set<string>();
+
+/**
+ * A clip that only the app's own relay holds: all the others were gone when it was saved, or this
+ * one was gone when it was changed or deleted. Each relay gets the newest word on it, as it was
+ * signed: the clip, its tombstone, or the kind 5 that deleted it.
+ */
+function passOn(mine: Awaited<ReturnType<typeof collectBesideOwn>>, kind5s: Event[], pubkey: string): void {
+  const d = (e: Event) => e.tags.find((t) => t[0] === 'd')?.[1] ?? '';
+  for (const id of new Set(mine.events.filter((e) => mine.ownOnly.has(e.id)).map(d))) {
+    const newest = newestPlaylistEvent(mine.events.filter((e) => d(e) === id))!;
+    const word = kind5s.find((k) => deletedByKind5(newest, clipAddress(pubkey, id), [k])) ?? newest;
+    if (passedOn.has(word.id)) continue;
+    passedOn.add(word.id);
+    void publishSignedEvent(word, mine.answeredRelays, 'all', undefined, ownSend()).catch(() => {});
+  }
+}
 
 async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead> {
   const k = [String(CLIP_EVENT_KIND)];
@@ -139,16 +156,9 @@ async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead>
   const ids = posts.events.map((e) => e.id);
   const more = await Promise.all(Array.from({ length: Math.ceil(ids.length / IDS_PER_QUERY) }, (_, i) =>
     ask({ kinds: [5], '#e': ids.slice(i * IDS_PER_QUERY, (i + 1) * IDS_PER_QUERY) })));
-  const own = ownClipEvents(mine.events, dels.events, pubkey, { newerThan, deletedByKind5 });
-  // A clip that only the app's own relay took, in an outage of the others: they get it now.
-  if (mine.complete && dels.complete) for (const { event } of own.values()) {
-    if (event && mine.ownOnly.has(event.id) && !passedOn.has(event.id)) {
-      passedOn.add(event.id);
-      void publishSignedEvent(event, mine.answeredRelays).catch(() => {});
-    }
-  }
+  if (mine.complete && dels.complete) passOn(mine, dels.events, pubkey);
   return {
-    own,
+    own: ownClipEvents(mine.events, dels.events, pubkey, { newerThan, deletedByKind5 }),
     notes: ownClipNotes(posts.events, [dels, ...more].flatMap((d) => d.events), pubkey),
     complete: [mine, posts, dels, ...more].every((r) => r.complete),
   };
@@ -171,10 +181,11 @@ export async function readClipEvents(identity: NostrIdentity): Promise<ClipEvent
 }
 
 async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdentity, signal?: AbortSignal,
-  beforePublish?: () => Promise<void>): Promise<PublishedNote & { refused: string[] }> {
+  beforePublish?: () => Promise<void>, removes = false): Promise<PublishedNote & { refused: string[] }> {
   const note = await signAndPublish(t, sanitizeRelays(relays), { owner: identity.pubkey, signal, beforePublish, own: ownSend() });
   const refused = note.failedRelays.map((r, i) => relayRefusal(r, note.failedReasons[i] ?? ''));
-  if (!note.acceptedRelays.length) throw new ClipNotTakenError(refused);
+  // With the app's own relay alone a removal is not one: the clip still stands on every other relay.
+  if (!note.acceptedRelays.some((r) => !removes || r !== OWN_RELAY)) throw new ClipNotTakenError(refused);
   return { ...note, refused };
 }
 
@@ -343,7 +354,7 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
   let tombRefused: string[] = [];
   if (own?.event) {
     try {
-      const t = await send(buildClipTombstone(id, nextCreatedAt(at, own.at), clientTag()), relays, identity, wait?.());
+      const t = await send(buildClipTombstone(id, nextCreatedAt(at, own.at), clientTag()), relays, identity, wait?.(), undefined, true);
       tomb = { accepted: t.acceptedRelays.length, refused: t.refused };
       at = Math.max(t.event.created_at, nowSec());
     } catch (e) {
@@ -355,7 +366,7 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
   }
   // The next note of this clip is a new event: a relay may refuse the id that the kind 5 names.
   for (const key of signedAt.keys()) if (key.includes(id)) signedAt.delete(key);
-  const del = await send(buildClipDelete(identity.pubkey, own?.event ? id : null, at, clientTag(), notes), relays, identity, wait?.());
+  const del = await send(buildClipDelete(identity.pubkey, own?.event ? id : null, at, clientTag(), notes), relays, identity, wait?.(), undefined, true);
   // With no note, the tombstone's answer is the one that counts: a relay that took it no longer
   // serves the clip, whatever it does with a kind 5. A note has only the kind 5.
   const said: ClipSent = tomb && !notes.length ? tomb : { accepted: del.acceptedRelays.length, refused: [...new Set([...del.refused, ...(tomb?.refused ?? tombRefused)])] };
