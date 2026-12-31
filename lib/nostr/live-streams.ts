@@ -1,6 +1,7 @@
 import { nip19, type Event, type Filter } from 'nostr-tools';
 import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
 import { collectEventsByAuthors, collectEventsDetailed, newestPerAuthor, type PerAuthorRead } from './event-queries';
+import { bare } from './boost-relay';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
 import { readIsTrustworthy, supersedes } from './read-trust';
 import { storage } from '../storage';
@@ -599,7 +600,7 @@ const UNASKED: PerAuthorRead = { newest: new Map(), reached: 1, answered: 0 };
  */
 export function readPayees(payees: readonly LivePayee[]): (payee: LivePayee) => Promise<PayeeRead> {
   const base = sanitizeRelays([...LIVE_STREAM_RELAYS, ...PROFILE_RELAYS]);
-  const namedBy = ({ relay }: LivePayee) => sanitizeRelays(relay ? [relay] : []).find((r) => !base.includes(r));
+  const namedBy = ({ relay }: LivePayee) => sanitizeRelays(relay ? [bare(relay)] : []).find((r) => !base.includes(r));
   const ask = (relays: string[], people: string[]) => newestPerAuthor(relays, 0, people).catch(() => UNASKED);
 
   const onBase = new Map<string, Promise<PerAuthorRead>>();
@@ -631,18 +632,22 @@ export function readPayees(payees: readonly LivePayee[]): (payee: LivePayee) => 
     const other = relay ? await (onNamed.get(`${relay} ${pubkey}`) ?? UNASKED) : null;
     const [a, b] = [own.newest.get(pubkey), other?.newest.get(pubkey)];
     const e = b && supersedes(b, a) ? b : a;
-    // An absence on the base relays needs their answer, also when the other relay has a version.
-    const answered = !!a || readIsTrustworthy({
-      eventInHand: false,
-      reached: own.reached + (b ? 0 : other?.reached ?? 0),
-      answered: own.answered + (b ? 0 : other?.answered ?? 0),
-    });
+    // An absence needs the answer of the base relays, whatever the named one says, and the named
+    // one must not be silent. A named relay over the limit was not asked: the next read asks it.
+    const answered = other !== UNASKED && (!!a || (
+      readIsTrustworthy({ eventInHand: false, reached: own.reached, answered: own.answered })
+      && (!other || !!b || other.answered >= other.reached)));
     const before = storage.payee.get(pubkey);
-    if (!e || (before && before.at > e.created_at)) return { known: before, answered };
+    if (!e || (before && before.at > e.created_at)) {
+      // The base relays are behind what this device read: that stays the newest for 7 more days.
+      if (a && before) storage.payee.set(pubkey, before);
+      return { known: before, answered };
+    }
     const profile = parseProfileContent(e.content);
     if (profile) storage.profile.set(pubkey, profile);
     const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address: profile?.lud16 ?? profile?.lud06 };
-    storage.payee.set(pubkey, known);
+    // Not a version that the named relay alone gave while the others were silent.
+    if (e === a || answered) storage.payee.set(pubkey, known);
     return { known, answered };
   };
 }

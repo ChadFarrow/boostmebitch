@@ -6,7 +6,6 @@ import {
   fetchNostrLiveEvents,
   readPayees,
   resolveStreamV4V,
-  resolveStreamV4VRetrying,
   shapeLiveStreams,
   streamAddrOf,
   streamBlockKey,
@@ -23,6 +22,7 @@ import { keepNewestVersions } from '@/lib/nostr/live-versions';
 import { nip19, type Event } from 'nostr-tools';
 import { hasValueRecipients } from '@/lib/util';
 import { storage } from '@/lib/storage';
+import { settleStream } from '@/lib/nostr/settle-stream';
 import { useApp } from '@/lib/store';
 import type { Episode, Podcast } from '@/lib/types';
 // DEFERRED. It is already rendered conditionally at the site below, so its code
@@ -63,17 +63,6 @@ type StreamFilter = 'live' | 'radio' | 'upcoming';
 // the always-on stations out of the genuinely-live-event row.
 function is247(stream: NostrLiveStream): boolean {
   return /\b24\s*[/\-]\s*7\b/i.test(stream.title ?? '');
-}
-
-let presses = 0;
-/** The payee of a stream that was pressed before its card had a sure one. The PRESS asks and not the
- *  list: a press on the title or the art leaves the list before its answer is there. */
-async function settlePlaying(stream: NostrLiveStream, had: StreamV4V | null) {
-  const mine = ++presses;
-  if (had?.trustworthy) return;
-  const cancelled = () => mine !== presses || useApp.getState().current?.episode.guid !== stream.id;
-  const read = await resolveStreamV4VRetrying(stream, { cancelled });
-  if (!cancelled()) useApp.getState().settleCurrentStream(streamToEpisode(stream, read));
 }
 
 export function NostrLiveStreams() {
@@ -302,7 +291,8 @@ export function NostrLiveStreams() {
     // the mini-bar (no navigation).
     const start = (expand: boolean) => {
       play(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
-      void settlePlaying(stream, v4v);
+      // A press can come before the row has this payee, and one on the title leaves the row.
+      void settleStream(stream, v4v?.trustworthy);
       if (expand) router.push(`/stream/${streamNaddr(stream.pubkey, stream.dTag)}`);
     };
     return (

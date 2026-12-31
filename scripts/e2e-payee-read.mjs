@@ -95,6 +95,10 @@ console.log('\n--- The relays do not agree ---');
   await network({});
   onRelays(profile(host, 'first', 30 * DAY));
   t.equal('every relay is behind what this device read before: that stays', said(await pay(host)), 'second');
+  later(5 * DAY * 1000);
+  await pay(host);
+  later(5 * DAY * 1000);
+  t.equal('...as long as this device reads now and then', said(await pay(host)), 'second');
 
   await fresh();
   const other = person();
@@ -108,6 +112,18 @@ console.log('\n--- The relays do not agree ---');
   t.equal('...and it can be the only one that has the profile', said(await named()), 'first');
   await network({ others: 'gone', but: HINT });
   t.equal('...but while the others are silent it is asked again', said(await named()), 'first?');
+  const third = person();
+  const thirds = () => resolveStreamV4V({ payees: [{ pubkey: third.pk, weight: 1, relay: HINT }] });
+  t.equal('that relay alone cannot say that somebody has no address', said(await thirds()), 'not read');
+  hold(HINT, profile(third, 'first', 60));
+  t.equal('...a profile that it alone gives counts now', said(await thirds()), 'first?');
+  await network({ others: 'gone' });
+  t.equal('...and is not kept', said(await thirds()), 'not read');
+
+  await network({});
+  net.get('wss://nos.lol').asked = 0;
+  await resolveStreamV4V({ payees: [{ pubkey: third.pk, weight: 1, relay: 'wss://NOS.LOL:443/' }] });
+  t.equal('another spelling of a relay is no second question', net.get('wss://nos.lol').asked, 1);
 }
 
 console.log('\n--- No relay answers ---');
@@ -197,6 +213,7 @@ console.log('\n--- A list of shows ---');
   const [name, ms] = await slow;
   t.ok('the other one ends too, all relays in one wait', name === 'other' && ms < 6_000, `${name} ${ms} ms`);
   t.equal('...and 20 of its relays were asked', named.filter((at) => net.get(at).opened).length, 20);
+  t.equal('a payee whose relay was not asked is asked again', await Promise.all([0, 25].map(async (i) => said(await resolveStreamV4V({ payees: [noisy.payees[i]] }, reads)))), ['other', 'other?']);
   await network({});
   for (const at of named) net.delete(at);
 }

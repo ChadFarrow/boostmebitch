@@ -28,8 +28,8 @@
 //  10. The address is the one of the newest profile on the relays, also when the read index
 //      and the names on the device have an earlier one. When the relays say nothing, it is
 //      the one that they told this device before (`e2e:payeeread` has every such case).
-//  11. PLAY, or a press on the title, before the card has its BOOST: the BOOST of the player
-//      opens when the relays answer.
+//  11. PLAY, or a press on the title, before the card has its BOOST, and a player that closes
+//      before its page has it: the BOOST of the player opens when the relays answer.
 // A platform's event cannot be made here (its key is its own): `check:livepayees`.
 //
 // Usage:
@@ -383,7 +383,7 @@ if (section(10, 'The relays, the read index and the device have two versions of 
 
 if (section(11, 'A press before the card has its BOOST')) {
   const host = person('host11');
-  stream(host, 's11', { title: 'Eleven own show' });
+  const addr = stream(host, 's11', { title: 'Eleven own show' });
   await wait(150);
   const boostOf = (bar) => `[...document.querySelectorAll('button')].find((b) => /BOOST/i.test(b.textContent + (b.getAttribute('aria-label') ?? '')) && b.getClientRects().length && ${bar ? '' : '!'}b.closest('[data-mini-player]'))`;
   const press = async (which) => {
@@ -406,6 +406,18 @@ if (section(11, 'A press before the card has its BOOST')) {
   };
   t.equal('PLAY: the bar pays when the relays answered', await pays(true, await press(`/PLAY$/.test(b.textContent.trim())`)), 'host11 100');
   t.equal('the title: the page of the show does too', await pays(false, await press(`b.title === 'Open Eleven own show'`)), 'host11 100');
+  // The show plays on in the bar when the listener closes the player, and that leaves the page.
+  const closed = async (path) => {
+    silent = host.pk;
+    await open(path);
+    if (!(await until(`!!(${boostOf(false)})`, 30000))) return `no BOOST in the player: ${await text()}`;
+    if (!(await js(`(${boostOf(false)}).disabled`))) return 'BOOST was open before the relays answered';
+    await js(`document.querySelector('[aria-label="Close fullscreen player"]').click()`);
+    if (!(await until(`location.pathname !== ${JSON.stringify(path)}`, 10000))) return 'the page is still there';
+    return null;
+  };
+  t.equal('the player of /live/<npub> closed: the bar pays too', await pays(true, await closed(live(host))), 'host11 100');
+  t.equal('...and of /stream/<naddr>', await pays(true, await closed(addr)), 'host11 100');
   silent = null;
 }
 
