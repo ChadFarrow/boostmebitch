@@ -1,5 +1,6 @@
 import { nip19, type Event, type EventTemplate } from 'nostr-tools';
 import { signAndPublish, type PublishedNote } from './publish';
+import { ownSendPost } from './own-relay';
 import { mentionParts, type MentionNpub } from './mention-tags';
 import { clientTag } from '../brand';
 import { siteLandingUrl } from './boost-notes';
@@ -93,7 +94,7 @@ export async function publishReply(args: {
     tags,
     content: body,
   };
-  return signAndPublish(template, relays);
+  return signAndPublish(template, relays, { own: ownSendPost(tags) });
 }
 
 /**
@@ -157,7 +158,7 @@ export async function publishEpisodeComment(args: {
     tags,
     content,
   };
-  return signAndPublish(template, relays);
+  return signAndPublish(template, relays, { own: ownSendPost(tags) });
 }
 
 /**
@@ -204,7 +205,7 @@ export async function publishQuoteRepost(args: {
     tags,
     content,
   };
-  return signAndPublish(template, relays);
+  return signAndPublish(template, relays, { own: ownSendPost(tags) });
 }
 
 /**

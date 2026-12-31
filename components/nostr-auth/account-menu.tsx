@@ -393,6 +393,7 @@ export function AccountMenu({
               itself and left the name with no mark beside it. */}
           {pic ? (
             <Avatar
+              own
               pubkey={identity.pubkey}
               picture={pic}
               name={name}

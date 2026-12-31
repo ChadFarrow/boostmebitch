@@ -16,7 +16,7 @@
 import { createObservable } from '../pubsub';
 import { useApp } from '../store';
 import { storage, subscribeStreamName, subscribeStreamRecordAs } from '../storage';
-import { IS_ALPHA } from '../beta';
+import { IS_ALPHA, OWN_RELAY } from '../beta';
 import { readCappedJson } from '../capped-body';
 import { COMMUNITY_FEED_ORIGIN } from '../curated-playlists';
 import { fetchRemoteItemParent } from '../live-played';
@@ -24,6 +24,7 @@ import { episodeAnsweredMissing, guidAnsweredMissing, resolveEpisodeByGuid, reso
 import { randomId, streamSentence } from '../util';
 import { siteLandingUrl } from './boost-notes';
 import { askSignerOnce, isRemoteSignerError } from './bunker';
+import { ownSend } from './own-relay';
 import { publishSignedEvent, signAndPublish, SignStoppedError, WrongSignerError, type PublishedNote } from './publish';
 import { signerIsThere, signerKind } from './quiet-signer';
 import { DEFAULT_RELAYS, resolvePublishRelays } from './relays';
@@ -137,7 +138,7 @@ async function flush(): Promise<void> {
     if (record.as !== as) { storage.streamRecords.take(id); continue; }
     const relays = relaysFor(as === 'self' ? identity : null);
     if (!relays.length) return;
-    const go = record.signed ? sent(id, await publishSignedEvent(record.signed, relays))
+    const go = record.signed ? sent(id, await publishSignedEvent(record.signed, relays, 'all', undefined, ownSend()))
       : await (as === 'self' ? signOne : signBySite)(id, record, relays);
     if (!go) return;
   }
@@ -148,9 +149,11 @@ async function flush(): Promise<void> {
  *  that gave no answer, and it is dropped when each one said no. */
 function sent(id: string, note: PublishedNote): boolean {
   note.failedRelays.forEach((r, i) => { if (relayRefusesKind(note.failedReasons[i] ?? '')) refusing.add(r); });
-  console.log(`[3369] record on ${note.acceptedRelays.length} of ${note.acceptedRelays.length + note.failedRelays.length} relays`);
+  // With the app's own relay alone it waits too: other apps read their sats from the others.
+  const took = note.acceptedRelays.filter((r) => r !== OWN_RELAY).length;
+  console.log(`[3369] record on ${took} of ${took + note.failedRelays.length} relays`);
   const no = note.failedRelays.filter((_, i) => relayRefused(note.failedReasons[i] ?? '')).length;
-  if (!note.acceptedRelays.length && (!no || no < note.failedRelays.length)) return no > 0;
+  if (!took && (!no || no < note.failedRelays.length)) return no > 0;
   storage.streamRecords.take(id);
   observable.notify();
   return true;
@@ -214,7 +217,7 @@ async function signBySite(id: string, record: WaitingRecord, relays: string[]): 
   if (!storage.streamRecords.take(id) || !event || event.kind !== QUIET_RECORD_KIND) return true;
   if (account() !== record.npub || recordAs(record.npub) !== 'site') return true;
   storage.streamRecords.set(id, { ...record, signed: event });
-  return sent(id, await publishSignedEvent(event, relays));
+  return sent(id, await publishSignedEvent(event, relays, 'all', undefined, ownSend()));
 }
 
 /** Sign one and send it. False: stop here, the rest waits. */
@@ -248,7 +251,7 @@ async function signOne(id: string, record: WaitingRecord, relays: string[]): Pro
     storage.streamRecords.set(id, { ...record, signed });
   };
   try {
-    return sent(id, await askSignerOnce(() => signAndPublish(template, relays, { owner: pubkey, signal: AbortSignal.timeout(SIGN_MS), beforePublish })));
+    return sent(id, await askSignerOnce(() => signAndPublish(template, relays, { owner: pubkey, signal: AbortSignal.timeout(SIGN_MS), beforePublish, own: ownSend() })));
   } catch (e) {
     if (signature) return false;
     // A remote signer's own words are a bare string; every other failure there is the line's.

@@ -23,7 +23,7 @@ export const PROFILES = {
   plain: { env: {} },
   source: { dev: true, env: {} }, // the files alone: for a test that opens no app
   alpha: { env: { NEXT_PUBLIC_ALPHA: '1' } },
-  alphafull: { env: { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_CLIPS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } }, // every switch is on the screen
+  alphafull: { env: { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_CLIPS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on' } }, // every switch is on the screen
   // Community playlists, clips and Nostr playlists: their tests run on one build.
   switches: { env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
   moderator: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST: '$(node scripts/e2e-nostr-playlist-mod.mjs --print-moderator)' } },
@@ -116,6 +116,7 @@ export const TESTS = {
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,9', '2,8', '4', '6,7', '10'] },
   },
   askback: { profile: 'switches', needs: ['pi'] },
+  headerpicturewebkit: { needs: ['webkit'] },
   askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
@@ -138,6 +139,11 @@ export const TESTS = {
   sitestamp: {
     server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3418', SITE_SIGN_REQUIRE_STAMP: 'on' },
     env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1' }, minutes: 12,
+    // The app's own relay is on alpha only. An address of its own: both runs can be at work at once.
+    also: [{
+      profile: 'alpha', server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3419', SITE_SIGN_REQUIRE_STAMP: 'on' },
+      env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1', E2E_STAMP_ADDRESS: 'stamp@127.0.0.1:3419', ALPHA: '1', ONLY: '2,3,8,9,11,12,16,17' },
+    }],
   },
   unconfirmed: { server: { SITE_NOSTR_SK: '$SITE_KEY' }, minutes: 14, needs: ['pi'] },
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
@@ -176,6 +182,10 @@ export const TESTS = {
   vpsummary: { profile: 'source', none: true },
   boostreads: { profile: 'source', none: true },
   boostrelay: { profile: 'source', none: true },
+  ownlists: { profile: 'source', none: true },
+  ownposts: { profile: 'source', none: true },
+  outage: { profile: 'alphafull', minutes: 8, also: [{ env: { BIG: 'silent', ONLY: 'boost,lists,first,signin' } }] }, // the big relays refuse, and then say nothing
+  ownrelay: { profile: 'source', none: true },
   paidnotes: { profile: 'source', none: true },
 
   mainvideo: {
@@ -199,6 +209,7 @@ export const TESTS = {
   boostdraft: { needs: ['pi'] },
   feedbuttons: { needs: ['pi'] },
   earlier: { needs: ['pi'] },
+  newplaylist: { needs: ['pi'] },
   weblnrail: { needs: ['pi'] },
   weblnprompt: { needs: ['pi'] },
   splitsrow: { needs: ['pi'] },
@@ -225,7 +236,7 @@ export const TESTS = {
  */
 export const SETS = {
   money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'streamboth', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
-  signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'favprivate', 'mutesafe'],
+  signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'sparkclose', 'favprivate', 'mutesafe'],
 };
 
 /** Scripts that measure or look, and fail on nothing. They are not in the full set. */

@@ -12,7 +12,12 @@ import {
   viewerLikeRelays,
 } from './like-tally';
 import { assertPublished, signAndPublish, type PublishedNote } from './publish';
+import { collectBesideOwn, ownSend } from './own-relay';
+import { besideList } from './own-list';
 import { DEFAULT_RELAYS } from './relays';
+
+/** Ids in one question about deletions. */
+const MAX_LONE_LIKES = 100;
 
 /**
  * The episode like's relay half: one read, and the two publishers. The rules
@@ -28,7 +33,7 @@ import { DEFAULT_RELAYS } from './relays';
  * `assertPublished` asks for; the rest finish in the background.
  */
 function likePublishOpts(signal: AbortSignal | undefined, onSigned: (() => void) | undefined) {
-  return { signal, onSigned, settle: 'first' as const };
+  return { signal, onSigned, settle: 'first' as const, own: ownSend() };
 }
 
 export interface EpisodeLikesRead {
@@ -70,6 +75,11 @@ export interface EpisodeLikesRead {
  * unlike may sit only where the count never looks (`viewerLikeRelays`). It used
  * to run only after a capped count, in series: two full windows on the
  * episodes that most need it, and no answer at all for an override.
+ *
+ * The app's own relay stands beside the count: in an outage of the others it holds the likes
+ * of this app. `complete` never speaks of it, so such a count reads as a lower bound. A like that
+ * it alone holds may be one that was taken back in another app: the relays drop the like then, and
+ * a deletion that names no episode is found by the like's id only.
  */
 export async function fetchEpisodeLikes(
   itemGuid: string,
@@ -80,7 +90,7 @@ export async function fetchEpisodeLikes(
   const kinds = [EXTERNAL_REACTION_KIND, DELETION_KIND];
   const target = itemLikeTarget(itemGuid);
   const [all, mine] = await Promise.all([
-    collectEventsDetailed(relays, { kinds, '#i': [target], limit: LIKE_READ_LIMIT }),
+    collectBesideOwn(relays, { kinds, '#i': [target], limit: LIKE_READ_LIMIT }),
     // A failure here must not take the COUNT down with it: without the viewer's
     // own events the tile can still show the number, as it did before.
     viewer
@@ -90,6 +100,11 @@ export async function fetchEpisodeLikes(
   ]);
   const byId = new Map(all.events.map((e) => [e.id, e]));
   for (const e of mine?.events ?? []) byId.set(e.id, e);
+  const lone = all.events.filter((e) => e.kind === EXTERNAL_REACTION_KIND && all.ownOnly.has(e.id)).map((e) => e.id);
+  if (lone.length && all.reached) {
+    const gone = await collectEventsDetailed(relays, { kinds: [DELETION_KIND], '#e': lone.slice(0, MAX_LONE_LIKES) });
+    for (const e of gone.events) byId.set(e.id, e);
+  }
   return { events: [...byId.values()], complete: all.complete && all.reached === relays.length };
 }
 
@@ -156,5 +171,5 @@ export async function publishEpisodeUnlike(args: {
     content: '',
     tags: [...unlikeTags(likeIds, itemGuid), clientTag()],
   };
-  return assertPublished(await signAndPublish(template, relays, likePublishOpts(signal, onSigned)), 'unlike');
+  return assertPublished(await signAndPublish(template, relays, { ...likePublishOpts(signal, onSigned), own: besideList(ownSend()) }), 'unlike');
 }

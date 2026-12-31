@@ -13,7 +13,7 @@ import {
 } from '@/lib/favorites-audit';
 import {
   fetchFavoritesList, hydrateFavorites, localFavoriteList, publishFavoritesTags, resolvePublishRelays,
-  movePrivateToPublic, storeFavoritesBaseline, WrongSignerError,
+  movePrivateToPublic, overOwn, ownWordOnly, storeFavoritesBaseline, WrongSignerError,
 } from '@/lib/nostr';
 import {
   EMPTY_PARSED, baselineOfList, checkRestore, claimsHeldHere, massRemoval, parseFavoritesList, repairsProblem,
@@ -612,8 +612,9 @@ function RestoreBackup() {
       // state is read before anything is offered. A degraded read means the
       // panel would have to guess, and a restore panel that guesses is worse
       // than no restore.
-      const read = await fetchFavoritesList(identity.pubkey, resolvePublishRelays(identity));
-      if (!read.trustworthy) {
+      const relays = resolvePublishRelays(identity);
+      const read = await fetchFavoritesList(identity.pubkey, relays);
+      if (!read.trustworthy || ownWordOnly(read, relays.length)) {
         setMsg({
           tone: 'no',
           text: 'The relays could not be read, so this cannot say what the restore would replace. '
@@ -629,6 +630,7 @@ function RestoreBackup() {
         currentIds,
         currentExists: read.exists,
         currentAt: read.updatedAt,
+        own: overOwn(read),
       });
       void runCheck(parsed.event.tags);
     } catch (e) {
@@ -658,7 +660,7 @@ function RestoreBackup() {
         setMsg({ tone: 'no', text: 'The signed-in account changed, so nothing was restored.' });
         return;
       }
-      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt, p.event.pubkey);
+      await publishFavoritesTags(tags, p.event.content, resolvePublishRelays(identity), p.currentAt, p.event.pubkey, p.own);
       // The rest of the app stays live, so the user can sign out and in as
       // someone else while the publish runs. The steps below empty the STORE
       // and hydrate this account into it: after a switch that store is the
@@ -669,6 +671,7 @@ function RestoreBackup() {
       if (!stillSignedInAs(p.event.pubkey)) return;
       // Fresh-device state, in this order. See the note above.
       storage.favBaseline.set(identity.npub, { feeds: [], items: [] });
+      storage.favBefore.set(identity.npub, null);
       storage.favCleared.set(identity.npub, false);
       setFavorites({});
       setFavoriteEpisodes({});
@@ -803,6 +806,8 @@ interface RestorePlan {
   currentIds: string[];
   currentExists: boolean;
   currentAt: number;
+  /** The app's own relay, by what this read saw there. */
+  own: ReturnType<typeof overOwn>;
 }
 
 /** `result` is null while Podcast Index is being asked. */

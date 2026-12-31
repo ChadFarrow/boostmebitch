@@ -471,7 +471,9 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
         // check this page load allows: the next modal open asks again.
         if (!uri && !trustworthy) autoCheckedNpubs.delete(identity.npub);
         if (!uri) return;
-        // Save even if the modal closed mid-fetch — the restore is global.
+        // Save even if the modal closed mid-fetch — the restore is global. Not when the
+        // account left meanwhile (here and in the three presses below): it is its wallet.
+        if (storage.npub.get() !== identity.npub) return;
         saveNwcUri(uri);
         storage.nwcBackup.set(identity.npub, event ?? undefined);
         markNwcRestored(identity.npub);
@@ -593,6 +595,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
             : 'Couldn’t reach your relays to look for the backup. This connection stays. Try again in a moment.');
         return;
       }
+      if (storage.npub.get() !== identity.npub) return;
       storage.walletBalance.clear(identity.npub);
       saveNwcUri(uri);
       if (event) recordBackup(identity.npub, event);
@@ -630,6 +633,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
             : 'Couldn’t reach your relays to look for the backup. Try again in a moment.');
         return;
       }
+      if (storage.npub.get() !== identity.npub) return;
       saveNwcUri(uri);
       storage.nwcBackup.set(identity.npub, event ?? undefined);
       // Restored by hand: the user wants this backup after all.
@@ -673,6 +677,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
         setErr(`Couldn't reach the wallet: ${probeError}`);
         return;
       }
+      if (identity && storage.npub.get() !== identity.npub) return;
       await saveNwcUri(uri);
       if (!hasNwc()) {
         setErr('Couldn’t persist the URI. Try reloading the page and pasting again.');
