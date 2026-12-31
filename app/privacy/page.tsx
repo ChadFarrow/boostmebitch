@@ -212,8 +212,9 @@ export default function PrivacyPage() {
               <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
               when you post a boost note, your browser also sends it there, with a public record
               of the amount, also when you post as Anonymous. Your browser also reads boost notes
-              from there, when you open a page that shows them. The relay sees your IP address and
-              does not store it.
+              from there, when you open a page that shows them. The relay sees your IP address. It
+              keeps it only in memory, for a day at most, to stop floods, and never writes it to a
+              disk or a log.
               <span className="mt-2 block">
                 If you are signed in, the relay also keeps a copy of what you save to Nostr: your
                 favorites, your settings
