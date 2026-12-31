@@ -496,8 +496,6 @@ if (section(7, 'Disconnect, then a reload: no wallet; a stored pick with no exte
   await closeDialogs();
 }
 
-// ------------------------------------------------------------------------------------
-console.log('\nthe wire');
 if (section(8, 'A balance on the screen, then a refusal: the number goes, and no tab brings it back')) {
   t.ok('the episode page opens with the stand-in', await open({ 'e2e:webln': 'quiet' }));
   t.ok('the wallet modal picks WebLN', await pickWebln(), await why());
@@ -513,6 +511,8 @@ if (section(8, 'A balance on the screen, then a refusal: the number goes, and no
   t.ok('...with no number', !(await chipShown()));
 }
 
+// ------------------------------------------------------------------------------------
+console.log('\nthe wire');
 const payRoutes = refused.filter((p) => !p.startsWith('/api/nostr/'));
 t.ok('no request reached /api/keysend, /api/lnurl or BoostBox', payRoutes.length === 0, payRoutes.join(', '));
 t.ok('no uncaught exception in the page', exceptions.length === 0, exceptions.join(' || '));

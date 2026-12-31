@@ -31,6 +31,7 @@ import type { Rail } from '@/lib/v4v/boost';
 import {
   hasSpark,
   sparkGetInfo,
+  sparkOwner,
   sparkTurn,
   subscribeSparkEvents,
 } from '@/lib/v4v/spark';
@@ -61,9 +62,17 @@ const FRESH_MS = 60_000;
 /** The header's reading outlives the header for this long: long enough for the next page to bring its own. */
 const HEADER_GONE_MS = 5_000;
 
-/** WHICH wallet of this rail is open now. The rail alone does not say it: one wallet can replace another. */
-const walletOf = (rail: Rail | null): string | null =>
-  rail === 'nwc' ? nwcConnectionId() : rail === 'spark' ? String(sparkTurn()) : null;
+/**
+ * WHICH wallet of this rail is open now. The rail alone does not say it: one wallet can replace another. A Spark wallet
+ * belongs to one account, and it can be open without it: before a sign-up is complete, and for a moment after a
+ * sign-out (`sparkDisconnect` waits). Then it is no wallet of this account: null, and nothing reads it.
+ */
+const walletOf = (rail: Rail | null): string | null => {
+  if (rail === 'nwc') return nwcConnectionId();
+  if (rail !== 'spark') return null;
+  const owner = sparkOwner();
+  return owner !== null && owner === useApp.getState().identity?.pubkey ? String(sparkTurn()) : null;
+};
 
 /**
  * Stands in for a budget we know applies but haven't re-read yet — the cached
@@ -173,7 +182,8 @@ export function useWalletBalance(
     rail = null;
   }
 
-  // Read in the render, as `railPref` is: each wallet change renders this hook (`setPrefTick`). A wallet that replaces
+  // Read in the render, as `railPref` is: each wallet change (`setPrefTick`) and each new account (`npub`) renders this
+  // hook. A wallet that replaces
   // another of its rail (a restored backup, another tab, Spark's two wallets at the load) is read at once.
   const wallet = walletOf(rail);
   const live = reading !== null && reading.rail === rail && reading.wallet === wallet ? reading : null;
@@ -194,7 +204,7 @@ export function useWalletBalance(
   useEffect(() => {
     setReading(null);
     setUnreachable(null);
-    if (rail === null || idle) return;
+    if (rail === null || idle || (rail === 'spark' && wallet === null)) return;
     // A const for the closures below, so each reading names the rail it came
     // from even if `rail` has moved on by the time it lands.
     const from: Rail = rail;
@@ -203,14 +213,11 @@ export function useWalletBalance(
 
     // The number goes on disk HERE, under the account of this moment and the rail that gave it, and never because the
     // account changed: this hook outlives a sign-out (<HeaderBalanceProvider>), and an effect on `npub` wrote the
-    // leaving account's balance under the next one's key. An answer of a wallet that is gone is dropped. A Spark wallet
-    // belongs to one account, and it is still open for a moment after the sign-out (`sparkDisconnect` waits).
-    const account = () => useApp.getState().identity?.npub ?? null;
-    const owner = account();
+    // leaving account's balance under the next one's key. An answer of a wallet that is gone is dropped.
     const land = (sats: number, budget: NwcBudget | null) => {
-      if (walletOf(from) !== wallet || (from === 'spark' && account() !== owner)) return;
+      if (walletOf(from) !== wallet) return;
       setReading({ rail: from, wallet, sats, budget, at: Date.now() });
-      storage.walletBalance.set(account(), from, sats, budget !== null);
+      storage.walletBalance.set(useApp.getState().identity?.npub ?? null, from, sats, budget !== null);
     };
 
     const refresh = async () => {
