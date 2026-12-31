@@ -29,7 +29,8 @@ export type OwnSend = (pool: SimplePool, signed: Event, listTook?: Promise<boole
 
 /** The sends of this tab by event id, the last `MAX_SENT` of them. */
 const sent = new Map<string, Promise<boolean>>();
-/** The ids that it said "blocked" or "invalid" to. For a LIST that is its last word (own-list.ts).
+/** The ids that it said "blocked" or "invalid" to, or that it has a newer version or a deletion of.
+ *  For a LIST that is its last word (own-list.ts).
  *  Not for a post: a boost note is blocked until its receipt is there. */
 export const refused = new Set<string>();
 const MAX_SENT = 200;
@@ -44,7 +45,7 @@ export function sendOnce(pool: SimplePool, url: string, e: Event): Promise<boole
     () => true,
     (why: unknown) => {
       const said = why instanceof Error ? why.message : String(why);
-      if (/^\s*(blocked|invalid):/i.test(said)) refused.add(e.id);
+      if (/^\s*(blocked|invalid|replaced|deleted):/i.test(said)) refused.add(e.id);
       console.info(`[own-relay] did not take kind ${e.kind}:`, said);
       return false;
     },

@@ -30,7 +30,8 @@
 //   late      it has a newer version than the others, and says so too late: that send does not go
 //             over it.
 //   slow      the same, but only its first answer is late: a change has all of its version.
-//   removed   REMOVE FROM NOSTR while it is gone: it gets the empty version at a later look.
+//   removed   REMOVE FROM NOSTR while it is gone: it gets the empty version at the next page load.
+//   again     the same, and the list is saved again before this relay is back.
 //   notgone   the same in an outage: that is "not removed", because the others still have it.
 // And: no wallet backup goes there, and on the main site nothing at all.
 
@@ -144,6 +145,7 @@ const { withPool } = await import('../lib/nostr/pool.ts');
 const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
 const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
 const { syncFavoritesNow, withdrawThisDevice } = await import('../lib/nostr/favorites-sync.ts');
+const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const site = await import('../lib/nostr/site-settings-run.ts');
 const { changed } = await import('../lib/nostr/site-settings.ts');
 const { removeNowPlaying } = await import('../lib/nostr/now-playing.ts');
@@ -266,7 +268,7 @@ async function world(name) {
   said.length = 0;
   let isIn = false;
   const w = {
-    id, v3, v5, list,
+    id, v3, v5, list, version,
     at: (relay) => inSlot(relay, v3),
     others: () => FOUR.map((r) => inSlot(r, v3)),
     everywhere: (e, on = [OWN, ...FOUR]) => until(() => on.every((r) => inSlot(r, v3)?.id === e.id)),
@@ -282,6 +284,8 @@ async function world(name) {
       if (!isIn) { isIn = true; list.on(id.npub); signIn(id); await wait(30); }
       await list.look(id);
     },
+    /** The part of a page load that needs no switch of a list: after a removal it is off. */
+    load: () => sendRemovals(pubkey),
     change: () => list.change(id),
     remove: () => list.remove(id),
     network: (modes) => network(modes),
@@ -392,7 +396,7 @@ const CASES = {
     for (const r of FOUR) hold(r, w.v5);
     await w.network({ others });
     await w.look();
-    t.ok('a new device shows the old version, the only one that is there', await until(() => w.says() === 3, 12_000));
+    t.ok('a new device shows the old version, the only one that is there', await until(() => w.says() === 3, 25_000)); // two looks of 8 s, when no relay says a word
     await w.change();
     if (others === 'gone') t.ok('...and a change is saved here', await w.changed([OWN], 8_000));
     // Two more looks, the second one long after: by then a change that stood counts as done.
@@ -470,8 +474,26 @@ const CASES = {
     t.ok('it is gone: the empty version is on the others', w.others().every(w.empty));
     t.equal('...and here is the list still', w.at(OWN).id, w.v5.id);
     await w.network({});
-    await w.remove().catch(() => {});
-    t.ok('...and the next press, or look, empties it here too', await until(() => w.empty(w.at(OWN))));
+    await w.load();
+    t.ok('...and the next page load empties it here too', await until(() => w.empty(w.at(OWN))));
+    await quiet();
+    hold(OWN, w.v5);
+    await w.load(); await quiet();
+    t.equal('...once: the device keeps nothing after that', w.at(OWN).id, w.v5.id);
+  },
+  /** The same, but the person saves the list again before this relay is back. */
+  async again(w) {
+    if (!w.list.remove) return;
+    for (const r of [OWN, ...FOUR]) hold(r, w.v5);
+    await w.look(); await w.shows(5);
+    await w.network({ own: 'gone' });
+    await w.remove();
+    await w.network({});
+    const newer = w.version(5, -600);
+    for (const r of [OWN, ...FOUR]) hold(r, newer);
+    await w.load(); await quiet();
+    t.equal('a newer list that is here stays', w.at(OWN).id, newer.id);
+    t.equal('...and the removal does not wait any more', storage.ownRemovals.get(w.id.pubkey), []);
   },
   async notgone(w) {
     if (!w.list.remove) return;

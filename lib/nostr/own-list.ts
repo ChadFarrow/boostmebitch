@@ -21,7 +21,7 @@ import type { Event } from 'nostr-tools';
 import { OWN_RELAY } from '../beta';
 import { storage } from '../storage';
 import { fetchLatestEventDetailed, newestPerRelay } from './event-queries';
-import { OWN_READ_WAIT_MS, ownRelay, refused, sendOnce, waitBeside, type OwnSend } from './own-relay';
+import { OWN_READ_WAIT_MS, ownRelay, ownSend, refused, sendOnce, waitBeside, type OwnSend } from './own-relay';
 import { withPool } from './pool';
 import { NoRelayAcceptedError, publishSignedEvent, type PublishedNote } from './publish';
 import { readIsTrustworthy, supersedes } from './read-trust';
@@ -192,8 +192,25 @@ export function bringUpToDate({ event, copies, own }: ListLook, answered: readon
  * The send of a removal: `OWN_RELAY` gets it after a relay OF THE LIST took it. With the empty
  * version there alone, after a removal that failed, the next press reads it as the newest one and
  * says "There is no copy on Nostr", while every other relay still holds the list.
+ *
+ * The device keeps it until this relay has it (`sendRemovals`): after a removal the app reads that
+ * list no more, so no later look would bring it there.
  */
-export const afterList = (send: OwnSend | null): OwnSend | null => send && (async (pool, signed, listTook) => !!(await listTook) && send(pool, signed));
+export const afterList = (send: OwnSend | null): OwnSend | null => send && (async (pool, signed, listTook) => {
+  if (!(await listTook)) return false;
+  storage.ownRemovals.put(asSigned(signed));
+  const took = await send(pool, signed);
+  if (took || refused.has(signed.id)) storage.ownRemovals.drop(signed);
+  return took;
+});
+
+/** At a page load: the removals that this relay missed, as they were signed. When it holds a newer
+ *  version, because the person saved that list again, it says so (`replaced:`) and keeps that one. */
+export async function sendRemovals(pubkey: string): Promise<void> {
+  const send = afterList(ownSend());
+  const kept = send ? storage.ownRemovals.get(pubkey) : [];
+  if (send && kept.length) await withPool([], async (pool) => { for (const e of kept) await send(pool, e, Promise.resolve(true)); });
+}
 
 /** Throw unless a relay OF THE LIST took this removal. With `OWN_RELAY` alone the list still
  *  stands on every other one, and "removed" would not be true. */
