@@ -7,8 +7,9 @@
 // index is a stand-in here, and nothing is paid.
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
-import { FOUR, disk, emptyRelays, hold, later, net, network, relayGuard, unhandled } from './own-relay-net.mjs';
+import { FOUR, MORE, disk, emptyRelays, hold, later, net, network, relayGuard, unhandled } from './own-relay-net.mjs';
 import { checker, exit, wait } from './cdp.mjs';
+import { createRelay } from './local-relay.mjs';
 
 const { finalizeEvent, generateSecretKey, getPublicKey } = await import('nostr-tools');
 
@@ -100,7 +101,13 @@ console.log('\n--- The relays do not agree ---');
   const HINT = 'wss://relay.ditto.pub';
   onRelays(profile(other, 'first', 30 * DAY));
   hold(HINT, profile(other, 'second', 60));
-  t.equal('the relay that the show names for its payee is asked too', said(await resolveStreamV4V({ payees: [{ pubkey: other.pk, weight: 1, relay: `${HINT}/` }] })), 'second');
+  const named = () => resolveStreamV4V({ payees: [{ pubkey: other.pk, weight: 1, relay: `${HINT}/` }] });
+  t.equal('the relay that the show names for its payee is asked too', said(await named()), 'second');
+  await fresh();
+  hold(HINT, profile(other, 'first', 60));
+  t.equal('...and it can be the only one that has the profile', said(await named()), 'first');
+  await network({ others: 'gone', but: HINT });
+  t.equal('...but while the others are silent it is asked again', said(await named()), 'first?');
 }
 
 console.log('\n--- No relay answers ---');
@@ -113,6 +120,12 @@ console.log('\n--- No relay answers ---');
   await INDEX_READS['the list of live shows'](host, profile(host, 'index', 60));
   t.equal('the payee is as the relays told this device, and it is asked again', said(await pay(host)), 'first?');
   t.equal('...and a split with somebody it does not know is closed', said(await pay(host, guest)), 'not read');
+  const without = person();
+  await network({});
+  onRelays(profile(without, null, 60));
+  t.equal('a split with somebody who names no address pays the others', said(await pay(host, without)), 'first');
+  await network({ others: 'gone' });
+  t.equal('...and is closed while no relay can say that this is still so', said(await pay(host, without)), 'not read');
   await INDEX_READS['the list of live shows'](guest, profile(guest, 'index', 60));
   t.ok('the index brings the name of that person', storage.profile.get(guest.pk)?.name === 'Host');
   t.equal('...and names no payee', said(await pay(guest)), 'not read');
@@ -147,10 +160,45 @@ console.log('\n--- A list of shows ---');
   const people = Array.from({ length: 30 }, person);
   people.forEach((p, i) => onRelays(profile(p, `n${i}`, 60)));
   for (const n of net.values()) n.asked = 0;
-  const reads = await readPayees(people.map((p) => ({ pubkey: p.pk, weight: 1 })));
+  const reads = readPayees(people.map((p) => ({ pubkey: p.pk, weight: 1 })));
   const answers = await Promise.all(people.map((p) => resolveStreamV4V(show(p), reads)));
   t.equal('each show has its own payee', answers.map(said), people.map((_, i) => `n${i}`));
   t.equal('...with one question to each relay', FOUR.map((at) => net.get(at).asked), [1, 1, 1, 1]);
+}
+{
+  // A relay sends the newest 100 of what was asked, and says that this was all.
+  await fresh();
+  const short = await Promise.all(FOUR.map(async () => { const relay = createRelay({ port: 0, log: null, capAt: 100 }); return { relay, url: `ws://127.0.0.1:${await relay.ready}` }; }));
+  const full = FOUR.map((at) => net.get(at).url);
+  FOUR.forEach((at, i) => { net.get(at).url = short[i].url; });
+  const people = Array.from({ length: 130 }, person);
+  people.forEach((p, i) => { const e = profile(p, `n${i}`, (i + 1) * 60); for (const { relay } of short) relay.events.set(e.id, e); });
+  await network({});
+  const reads = readPayees(people.map((p) => ({ pubkey: p.pk, weight: 1 })));
+  const answers = await Promise.all(people.map((p) => resolveStreamV4V(show(p), reads)));
+  t.equal('relays that cut a long answer: each of 130 payees is still found', answers.map(said).filter((x, i) => x !== `n${i}`), []);
+  await network({});
+  FOUR.forEach((at, i) => { net.get(at).url = full[i]; });
+  for (const { relay } of short) await relay.close();
+}
+{
+  await fresh();
+  const [host, stranger] = [person(), person()];
+  onRelays(profile(host, 'first', 60), profile(stranger, 'other', 60));
+  const named = Array.from({ length: 30 }, (_, i) => `wss://named${i}.e2e.invalid`);
+  await network({});
+  for (const at of named) net.set(at, { ...net.get(MORE[0]), mode: 'silent', opened: 0 });
+  const noisy = { payees: named.map((relay) => ({ pubkey: stranger.pk, weight: 1, relay })) };
+  const reads = readPayees([...noisy.payees, ...show(host).payees]);
+  const from = Date.now();
+  const slow = resolveStreamV4V(noisy, reads).then((r) => [said(r).split('+')[0], Date.now() - from]);
+  t.equal('a show beside one that names 30 silent relays', said(await resolveStreamV4V(show(host), reads)), 'first');
+  t.ok('...opens in the time of the others', Date.now() - from < 2_500, `${Date.now() - from} ms`);
+  const [name, ms] = await slow;
+  t.ok('the other one ends too, all relays in one wait', name === 'other' && ms < 6_000, `${name} ${ms} ms`);
+  t.equal('...and 20 of its relays were asked', named.filter((at) => net.get(at).opened).length, 20);
+  await network({});
+  for (const at of named) net.delete(at);
 }
 
 t.equal('no unhandled rejection', unhandled, []);

@@ -28,6 +28,8 @@
 //  10. The address is the one of the newest profile on the relays, also when the read index
 //      and the names on the device have an earlier one. When the relays say nothing, it is
 //      the one that they told this device before (`e2e:payeeread` has every such case).
+//  11. PLAY, or a press on the title, before the card has its BOOST: the BOOST of the player
+//      opens when the relays answer.
 // A platform's event cannot be made here (its key is its own): `check:livepayees`.
 //
 // Usage:
@@ -220,7 +222,7 @@ async function boostAt(path, title) {
 }
 const live = (who) => `/live/${who.npub}`;
 /** The BOOST of one card on /live, and 100 sats through it. */
-const card = (title) => `[...document.querySelectorAll('button[aria-label="Boost this stream"]')].find((b) => { let n = b; while ((n = n.parentElement) && n !== document.body) { const s = n.innerText; if (s.includes(${JSON.stringify(title)})) return !/Eight|Nine|Ten/.test(s.replace(${JSON.stringify(title)}, '')); } return false; })`;
+const card = (title) => `[...document.querySelectorAll('button[aria-label="Boost this stream"]')].find((b) => { let n = b; while ((n = n.parentElement) && n !== document.body) { const s = n.innerText; if (s.includes(${JSON.stringify(title)})) return !/Eight|Nine|Ten|Eleven/.test(s.replace(${JSON.stringify(title)}, '')); } return false; })`;
 const boostCard = async (title) => {
   if (!(await until(`!!(${card(title)})`, 30000))) return `no boost on the card: ${await text()}`;
   await js(`(${card(title)}).click()`);
@@ -377,6 +379,34 @@ if (section(10, 'The relays, the read index and the device have two versions of 
   t.equal('...and so does the page', await boostAt(live(host), 'Ten own show'), 'host10 100');
   silent = null;
   indexed = null;
+}
+
+if (section(11, 'A press before the card has its BOOST')) {
+  const host = person('host11');
+  stream(host, 's11', { title: 'Eleven own show' });
+  await wait(150);
+  const boostOf = (bar) => `[...document.querySelectorAll('button')].find((b) => /BOOST/i.test(b.textContent + (b.getAttribute('aria-label') ?? '')) && b.getClientRects().length && ${bar ? '' : '!'}b.closest('[data-mini-player]'))`;
+  const press = async (which) => {
+    silent = host.pk;
+    await open('/live');
+    const at = `[...document.querySelectorAll('button')].filter((b) => ${which}).find((b) => { let n = b; while ((n = n.parentElement) && n !== document.body) { const x = n.innerText; if (x.includes('Eleven own show')) return !/Eight|Nine|Ten /.test(x); } return false; })`;
+    if (!(await until(`!!(${at})`, 30000))) return `no card: ${await text()}`;
+    if (await js(`!!(${card('Eleven own show')})`)) return 'the card had its BOOST before the press';
+    await js(`(${at}).click()`);
+    return null;
+  };
+  const pays = async (bar, had) => {
+    if (had) return had;
+    if (!(await until(`!!(${boostOf(bar)})`, 15000))) return `no BOOST in the player: ${await text()}`;
+    if (!(await js(`(${boostOf(bar)}).disabled`))) return 'BOOST was open before the relays answered';
+    silent = null;
+    if (!(await until(`!(${boostOf(bar)})?.disabled`, 20000))) return `BOOST stays closed: ${await js(`(${boostOf(bar)})?.title ?? ''`)}`;
+    await js(`(${boostOf(bar)}).click()`);
+    return sendHundred();
+  };
+  t.equal('PLAY: the bar pays when the relays answered', await pays(true, await press(`/PLAY$/.test(b.textContent.trim())`)), 'host11 100');
+  t.equal('the title: the page of the show does too', await pays(false, await press(`b.title === 'Open Eleven own show'`)), 'host11 100');
+  silent = null;
 }
 
 seeder.close();

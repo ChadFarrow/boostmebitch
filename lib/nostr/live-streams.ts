@@ -1,10 +1,10 @@
 import { nip19, type Event, type Filter } from 'nostr-tools';
 import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
-import { collectEventsByAuthors, collectEventsDetailed, newestPerAuthor } from './event-queries';
+import { collectEventsByAuthors, collectEventsDetailed, newestPerAuthor, type PerAuthorRead } from './event-queries';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
 import { readIsTrustworthy, supersedes } from './read-trust';
 import { storage } from '../storage';
-import { FEED_FANOUT, fnvHash, isHlsUrl, mapLimit } from '../util';
+import { fnvHash, isHlsUrl } from '../util';
 import { keepNewestVersions } from './live-versions';
 import { LIVE_PLATFORMS, liveHosting, STANDING_RANK, type LiveHosting, type LivePayee, type PayeeAddress } from './live-payees';
 import type { Episode, Podcast, ValueBlock, ValueRecipient } from '../types';
@@ -578,41 +578,73 @@ interface PayeeRead {
   answered: boolean;
 }
 
+/** Payees in one question: a relay cuts a longer answer, and a cut one looks like an absence. */
+const PAYEES_PER_ASK = 100;
+/** Questions at once to the base relays. They keep 20 subscriptions a connection. */
+const ASKS_AT_ONCE = 4;
+/** Relays that only a show names, in one read. Anybody can publish a show that names many. */
+const MAX_NAMED_RELAYS = 20;
+/** Not asked, or the question failed: that somebody is not in it says nothing. */
+const UNASKED: PerAuthorRead = { newest: new Map(), reached: 1, answered: 0 };
+
 /**
- * Where these people are paid: the newest kind:0 of each that the relays hold, in one question per
- * relay for all of them (and one more for each relay that only a payee's own hint names).
+ * Where these people are paid: the newest kind:0 of each that the relays hold. The questions go out
+ * here, for a whole list of shows together, and the answer is a function to ask for one payee. It
+ * waits for the base relays and for the relay that the show names for THIS payee, so a slow relay
+ * that one show names holds back that show alone.
  *
  * **Never from `storage.profile`.** That cache is for names and pictures: the read index fills it
  * too, and it keeps no date. What a relay said is kept in `storage.payee`. It answers when no relay
  * has the profile now, and it wins over an older version of a relay that is behind.
  */
-export async function readPayees(payees: readonly LivePayee[]): Promise<Map<string, PayeeRead>> {
+export function readPayees(payees: readonly LivePayee[]): (payee: LivePayee) => Promise<PayeeRead> {
   const base = sanitizeRelays([...LIVE_STREAM_RELAYS, ...PROFILE_RELAYS]);
-  const byHint = new Map<string, Set<string>>();
-  for (const { pubkey, relay } of payees) {
-    const [hint] = sanitizeRelays(relay ? [relay] : []);
-    const group = hint && !base.includes(hint) ? hint : '';
-    byHint.set(group, (byHint.get(group) ?? new Set()).add(pubkey));
-  }
-  const newest = new Map<string, Event>();
-  const unsure = new Set<string>();
-  await mapLimit([...byHint], FEED_FANOUT, async ([hint, keys]) => {
-    const read = await newestPerAuthor(hint ? [hint, ...base] : base, 0, [...keys]);
-    for (const [pubkey, e] of read.newest) if (supersedes(e, newest.get(pubkey))) newest.set(pubkey, e);
-    if (!read.complete) for (const pubkey of keys) unsure.add(pubkey);
-  });
+  const namedBy = ({ relay }: LivePayee) => sanitizeRelays(relay ? [relay] : []).find((r) => !base.includes(r));
+  const ask = (relays: string[], people: string[]) => newestPerAuthor(relays, 0, people).catch(() => UNASKED);
 
-  return new Map([...new Set(payees.map((p) => p.pubkey))].map((pubkey): [string, PayeeRead] => {
-    const e = newest.get(pubkey);
+  const onBase = new Map<string, Promise<PerAuthorRead>>();
+  const people = [...new Set(payees.map((p) => p.pubkey))];
+  const lanes: Promise<unknown>[] = Array.from({ length: ASKS_AT_ONCE }, () => Promise.resolve());
+  for (let i = 0; i * PAYEES_PER_ASK < people.length; i++) {
+    const group = people.slice(i * PAYEES_PER_ASK, (i + 1) * PAYEES_PER_ASK);
+    const read = lanes[i % ASKS_AT_ONCE]!.then(() => ask(base, group));
+    lanes[i % ASKS_AT_ONCE] = read;
+    for (const pubkey of group) onBase.set(pubkey, read);
+  }
+
+  const named = new Map<string, Set<string>>();
+  for (const payee of payees) {
+    const relay = namedBy(payee);
+    if (relay) named.set(relay, (named.get(relay) ?? new Set()).add(payee.pubkey));
+  }
+  const onNamed = new Map<string, Promise<PerAuthorRead>>();
+  for (const [relay, all] of [...named].slice(0, MAX_NAMED_RELAYS)) {
+    const group = [...all].slice(0, PAYEES_PER_ASK);
+    const read = ask([relay], group);
+    for (const pubkey of group) onNamed.set(`${relay} ${pubkey}`, read);
+  }
+
+  return async (payee) => {
+    const { pubkey } = payee;
+    const relay = namedBy(payee);
+    const own = await (onBase.get(pubkey) ?? UNASKED);
+    const other = relay ? await (onNamed.get(`${relay} ${pubkey}`) ?? UNASKED) : null;
+    const [a, b] = [own.newest.get(pubkey), other?.newest.get(pubkey)];
+    const e = b && supersedes(b, a) ? b : a;
+    // An absence on the base relays needs their answer, also when the other relay has a version.
+    const answered = !!a || readIsTrustworthy({
+      eventInHand: false,
+      reached: own.reached + (b ? 0 : other?.reached ?? 0),
+      answered: own.answered + (b ? 0 : other?.answered ?? 0),
+    });
     const before = storage.payee.get(pubkey);
-    if (!e) return [pubkey, { known: before, answered: !unsure.has(pubkey) }];
-    if (before && before.at > e.created_at) return [pubkey, { known: before, answered: true }];
+    if (!e || (before && before.at > e.created_at)) return { known: before, answered };
     const profile = parseProfileContent(e.content);
     if (profile) storage.profile.set(pubkey, profile);
     const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address: profile?.lud16 ?? profile?.lud06 };
     storage.payee.set(pubkey, known);
-    return [pubkey, { known, answered: true }];
-  }));
+    return { known, answered };
+  };
 }
 
 /**
@@ -624,27 +656,27 @@ export async function readPayees(payees: readonly LivePayee[]): Promise<Map<stri
  * could not be READ (`trustworthy: false`): a block without that person would pay
  * their share to the others.
  *
- * `reads`: the answer of `readPayees` for a whole list of streams, this one among them.
+ * `readPayee`: the questions of `readPayees` for a whole list of streams, this one among them.
  */
 export async function resolveStreamV4V(
   stream: NostrLiveStream,
-  reads?: Map<string, PayeeRead>,
+  readPayee = readPayees(stream.payees),
 ): Promise<StreamV4V> {
   async function resolveRecipients(
     candidates: LivePayee[],
   ): Promise<{ recipients: ValueRecipient[]; readable: boolean; trustworthy: boolean }> {
-    const held = reads ?? (await readPayees(candidates));
+    const reads = await Promise.all(candidates.map(readPayee));
     // Both start true and only ever go false: one candidate we could not read
     // makes the whole answer unsafe to state, whatever the others said.
     let readable = true;
     let trustworthy = true;
     const recipients: ValueRecipient[] = [];
-    for (const { pubkey, weight } of candidates) {
-      const { known, answered } = held.get(pubkey) ?? { known: null, answered: false };
+    for (const [i, { pubkey, weight }] of candidates.entries()) {
+      const { known, answered } = reads[i]!;
       if (!answered) trustworthy = false;
       // The ONE case where a missing address is not an answer. A kind:0 without
       // an lud16, or none on any relay that answered, has told us what we asked.
-      if (!answered && !known) readable = false;
+      if (!answered && !known?.address) readable = false;
       if (!known?.address) continue;
       recipients.push({ name: known.name ?? pubkey.slice(0, 8), type: 'lnaddress', address: known.address, split: weight });
     }

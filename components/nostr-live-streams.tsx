@@ -6,6 +6,7 @@ import {
   fetchNostrLiveEvents,
   readPayees,
   resolveStreamV4V,
+  resolveStreamV4VRetrying,
   shapeLiveStreams,
   streamAddrOf,
   streamBlockKey,
@@ -64,6 +65,17 @@ function is247(stream: NostrLiveStream): boolean {
   return /\b24\s*[/\-]\s*7\b/i.test(stream.title ?? '');
 }
 
+let presses = 0;
+/** The payee of a stream that was pressed before its card had a sure one. The PRESS asks and not the
+ *  list: a press on the title or the art leaves the list before its answer is there. */
+async function settlePlaying(stream: NostrLiveStream, had: StreamV4V | null) {
+  const mine = ++presses;
+  if (had?.trustworthy) return;
+  const cancelled = () => mine !== presses || useApp.getState().current?.episode.guid !== stream.id;
+  const read = await resolveStreamV4VRetrying(stream, { cancelled });
+  if (!cancelled()) useApp.getState().settleCurrentStream(streamToEpisode(stream, read));
+}
+
 export function NostrLiveStreams() {
   const [allResolved, setResolved] = useState<ResolvedStream[]>([]);
   // A blocked host's broadcast is not listed, and neither is one a blocked key
@@ -98,10 +110,10 @@ export function NostrLiveStreams() {
   // thing that can take it off the screen — and only if it is in this map when
   // the newest version is chosen (`keepNewestVersions`).
   const seenRef = useRef<Map<string, Event>>(new Map());
-  // V4V blocks already resolved, by `v4vKey`. `resolveStreamV4V` costs a
-  // relay round trip per payee, so re-running it on every commit
-  // would pay the whole bill again — and the early paint below would blank a
-  // boost button that was working a moment ago.
+  // V4V blocks already resolved, by `v4vKey`. The payees are read from the
+  // relays, so re-running that on every commit would pay the whole bill again —
+  // and the early paint below would blank a boost button that was working a
+  // moment ago.
   const valueRef = useRef<Map<string, StreamV4V | null>>(new Map());
   // How often each one was asked, for the reads that could not tell.
   const asksRef = useRef<Map<string, number>>(new Map());
@@ -198,16 +210,20 @@ export function NostrLiveStreams() {
       return true;
     });
 
-    // The payees of the whole row in ONE read (`readPayees`), never one per
-    // stream: a row where several broadcasts carry splits was dozens of
-    // single-author lookups, each fanning out per relay, and relays cap
-    // subscriptions per connection and drop the overflow SILENTLY.
-    const reads = await readPayees(pending.flatMap((s) => s.payees));
-    for (const stream of pending) {
-      const read = await resolveStreamV4V(stream, reads);
+    // The payees of the whole row go out TOGETHER (`readPayees`), never one
+    // question per stream: a row where several broadcasts carry splits was
+    // dozens of single-author lookups, each fanning out per relay, and relays
+    // cap subscriptions per connection and drop the overflow SILENTLY. Each
+    // card gets its BOOST by itself: a relay that one stranger's broadcast
+    // names can be slow.
+    const readPayee = readPayees(pending.flatMap((s) => s.payees));
+    await Promise.all(pending.map(async (stream) => {
+      const read = await resolveStreamV4V(stream, readPayee);
       // Two passes can ask for one stream at once: an answer stays.
       if (!valueRef.current.get(v4vKey(stream))?.trustworthy) valueRef.current.set(v4vKey(stream), read);
-    }
+      const v4v = valueRef.current.get(v4vKey(stream)) ?? null;
+      if (mountedRef.current) setResolved((rows) => rows.map((r) => (r.stream === stream ? { ...r, v4v } : r)));
+    }));
 
     if (!mountedRef.current) return;
     setResolved(paint());
@@ -286,6 +302,7 @@ export function NostrLiveStreams() {
     // the mini-bar (no navigation).
     const start = (expand: boolean) => {
       play(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
+      void settlePlaying(stream, v4v);
       if (expand) router.push(`/stream/${streamNaddr(stream.pubkey, stream.dTag)}`);
     };
     return (
