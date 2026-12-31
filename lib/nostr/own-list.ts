@@ -198,13 +198,23 @@ export function bringUpToDate({ event, copies, own }: ListLook, answered: readon
  * The device keeps it until this relay has it (`sendRemovals`): after a removal the app reads that
  * list no more, so no later look would bring it there.
  */
-export const afterList = (send: OwnSend | null): OwnSend | null => send && (async (pool, signed, listTook) => {
-  if (!(await listTook)) return false;
+export const afterList = (send: OwnSend | null): OwnSend | null => send
+  && (async (pool, signed, listTook) => ((await listTook) ? keepUntilThere(signed, send(pool, signed)) : false));
+
+/** The send of a removal that waits for no other relay: with `OWN_RELAY` alone a like counts as
+ *  taken back. The device keeps it in the same way once a relay of the list took it. */
+export const besideList = (send: OwnSend | null): OwnSend | null => send && ((pool, signed, listTook) => {
+  const run = send(pool, signed);
+  void listTook?.then((took) => took && keepUntilThere(signed, run));
+  return run;
+});
+
+async function keepUntilThere(signed: Event, run: Promise<boolean>): Promise<boolean> {
   storage.ownRemovals.put(asSigned(signed));
-  const took = await send(pool, signed);
+  const took = await run;
   if (took || refused.has(signed.id)) storage.ownRemovals.drop(signed);
   return took;
-});
+}
 
 /** At a page load: the removals that this relay missed, as they were signed. When it holds a newer
  *  version, because the person saved that list again, it says so (`replaced:`) and keeps that one. */

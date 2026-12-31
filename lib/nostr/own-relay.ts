@@ -15,6 +15,7 @@ import type { Event, Filter, SimplePool } from 'nostr-tools';
 import { OWN_RELAY } from '../beta';
 import { storage } from '../storage';
 import { bare } from './boost-relay';
+import { besideOwn } from './relays';
 import { collectEventsByAuthors, collectEventsDetailed, type DetailedCollect } from './event-queries';
 import { FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
 import type { ReadExpectation } from './read-trust';
@@ -142,7 +143,7 @@ export async function collectBesideOwn(
   const until = Date.now() + OWN_READ_WAIT_MS;
   let own: Event[] = [];
   const ask = url ? collectEventsDetailed([url], filter, maxWait, expect).then((r) => { own = r.events; }, () => {}) : null;
-  const main = await collectEventsDetailed(relays, filter, maxWait, expect);
+  const main = await collectEventsDetailed(url ? besideOwn(relays) : relays, filter, maxWait, expect);
   if (ask) await (main.reached ? waitBeside(ask, until, before) : ask);
   const theirs = new Set(main.events.map((e) => e.id));
   const more = own.filter((e) => !theirs.has(e.id));

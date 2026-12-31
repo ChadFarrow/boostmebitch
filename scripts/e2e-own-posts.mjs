@@ -19,6 +19,10 @@
 //             This relay was gone at a removal: it gets the removal at the next page load.
 //   fork      an outage, and this relay holds an old version of a playlist: a save over that one
 //             does not win over the newer one of the others.
+//   hidden    a clip saved in an outage, then hidden, deleted or changed on the site: the others never
+//             hear of it, and its removal goes to this relay alone.
+//   unseen    ...and a DELETE as the first press after the outage sends nothing to them first.
+//   twice     two outages in one tab.   named: a link that names this relay as a source.
 //   stranger  a playlist of a stranger that a visitor opens is not sent there.
 // And: what is not about a podcast, and a repost, never go there; the names come from the read
 // index in an outage and at no other time; on the main site nothing goes there at all.
@@ -202,6 +206,7 @@ const CASES = {
     await network({});
     await w.shows();
     t.equal('the others are back: a look sends it to them, as it was signed', [await on(FOUR, w.note.id), signed], [true, 0]);
+    if (w.words) t.ok('...the note of the clip too', await on(FOUR, w.words.id));
   },
   async waits(w) {
     if (w.post.kept !== 3369) return 'only a record';
@@ -222,18 +227,27 @@ const CASES = {
     await w.post.remove(w);
     t.ok('it is gone from the page', !(await w.shows()));
     t.ok('...and this relay has the removal', await until(() => got(OWN, 5).length > 0 || wire.filter(([, ok]) => ok).length > 1));
-    if (!w.post.kept || REAL) return;
+    if (REAL) return;
 
-    await w.fresh();
-    await w.send();
-    await on(FIVE, w.note.id);
-    await network({ others: 'gone' });
-    const threw = await w.post.remove(w).then((r) => `no error: ${JSON.stringify(r)}`, () => 'an error');
-    t.equal('an outage: the person hears that it is not removed', threw, 'an error');
-    t.ok('...and it is still here, as on the others', w.serves(OWN));
-    await network({});
-    await w.post.remove(w);
-    t.ok('...and a press removes it from all when they are back', await until(() => FIVE.every((r) => !w.serves(r))));
+    if (w.post.kept) {
+      await w.fresh();
+      await w.send();
+      await on(FIVE, w.note.id);
+      await network({ others: 'gone' });
+      const threw = await w.post.remove(w).then((r) => `no error: ${JSON.stringify(r)}`, () => 'an error');
+      t.equal('an outage: the person hears that it is not removed', threw, 'an error');
+      t.ok('...and it is still here, as on the others', w.serves(OWN));
+      await network({});
+      await w.post.remove(w);
+      t.ok('...and a press removes it from all when they are back', await until(() => FIVE.every((r) => !w.serves(r))));
+    } else {
+      await w.fresh();
+      await w.send();
+      await on(FIVE, w.note.id);
+      await network({ others: 'gone' });
+      const threw = await w.post.remove(w).then(() => null, (e) => e.message);
+      t.equal('an outage: it is taken back with this relay alone', [threw, await w.shows()], [null, false]);
+    }
 
     await w.fresh();
     await w.send();
@@ -245,6 +259,66 @@ const CASES = {
     await sendRemovals(me.id.pubkey);
     t.ok('...and the next page load sends it the removal', await until(() => !w.serves(OWN)));
     t.equal('...once', storage.ownRemovals.get(me.id.pubkey), []);
+  },
+  /** Saved in an outage, so on this relay alone. Then the maker hides their name on the site, or
+   *  deletes the clip there, and the others come back: they never hear of it. */
+  async hidden(w) {
+    if (!w.words && w.post.kept !== 35333) return 'only a clip has a copy on the site';
+    if (REAL) return;
+    for (const [how, change] of [['hidden', (c) => clips.set(c.id, { ...c, ownerPubkey: null, ownerName: null })], ['deleted', (c) => clips.delete(c.id)], ['changed', (c) => clips.set(c.id, { ...c, title: 'Other words' })]]) {
+      await w.fresh();
+      await network({ others: 'gone' });
+      await w.send();
+      await on([OWN], w.words.id);
+      change(clips.get(w.clip));
+      await network({});
+      const theirs = () => FOUR.flatMap((r) => net.get(r).got.filter((e) => e.pubkey === me.id.pubkey)).length;
+      const before = theirs(); // a relay that is gone gets nothing, so this is 0
+      await w.shows();
+      await quiet();
+      t.equal(`${how} on the site since: a look sends it to nobody`, [before, theirs()], [0, 0]);
+      const r = await w.post.remove(w);
+      await quiet();
+      t.equal('...and its removal goes to this relay alone', [r.state, theirs(), w.serves(OWN)], ['removed', 0, false]);
+      if (how === 'hidden') t.ok('...the note too', !(await w.shows()) && got(OWN, 5).some((e) => e.tags.some((x) => x[1] === w.words.id)));
+      await quiet();
+      t.equal('...and nothing follows it', theirs(), 0);
+    }
+  },
+  /** Two outages in one tab: what was saved in the second one goes to the others too. */
+  async twice(w) {
+    if (w.post.kept !== 32333 || REAL) return 'only a playlist';
+    for (const title of ['One', 'Two']) {
+      await network({ others: 'gone' });
+      if (title === 'One') await w.send();
+      else {
+        const { event } = await pl.fetchNostrPlaylist(w.naddr, { fresh: true });
+        w.note = { id: (await pl.saveNostrPlaylist(w.naddr, draft(title), { createdAt: event.created_at, id: event.id }, me.id)).base.id };
+      }
+      await network({});
+      await w.shows();
+      t.ok(`outage ${title}: a look sends it to the others`, await on(FOUR, w.note.id));
+    }
+  },
+  /** A link can name this relay as a source. Its "none" is still no answer. */
+  async named(w) {
+    if (w.post.kept !== 32333 || REAL) return 'only a playlist has a link with relays in it';
+    const link = pl.encodePlaylistNaddr(me.id.pubkey, uuid(), [`${OWN}/`]);
+    t.equal('a link that names this relay: there is none', (await pl.fetchNostrPlaylist(link, { fresh: true })).state, 'missing');
+    await network({ others: 'gone' });
+    t.equal('...and in an outage nobody knows', (await pl.fetchNostrPlaylist(link, { fresh: true })).state, 'unreadable');
+  },
+  /** On this relay alone, and the first thing after the outage is DELETE. */
+  async unseen(w) {
+    if (![32333, 35333].includes(w.post.kept) || REAL) return 'only a playlist or a clip goes to the others later';
+    await network({ others: 'gone' });
+    await w.send();
+    await on([OWN], w.note.id);
+    await network({});
+    await w.post.remove(w);
+    await quiet();
+    t.equal('a press of DELETE does not send it to the others first', FOUR.filter((r) => net.get(r).got.some((e) => e.id === w.note.id)), []);
+    t.ok('...and it is gone from here', !w.serves(OWN));
   },
   /** An outage, and this relay holds an old version: the newer one, from a site that does not write
    *  here, wins over a save that a new device made from the old one. */
@@ -287,6 +361,7 @@ async function world(name) {
     /** Does a reader that knows no removal by kind 5 find it on this relay? */
     serves: (at) => {
       const { events } = net.get(at).relay;
+      if (!p.kept) return events.has(w.note.id) && ![...events.values()].some((e) => e.kind === 5 && e.tags.some((x) => x[1] === w.note.id));
       const all = [...events.values()].filter((e) => e.pubkey === me.id.pubkey);
       return all.some((e) => e.kind === p.kept && !e.tags.some((x) => x[0] === 'deleted'))
         && !all.some((e) => e.kind === 5 && e.tags.some((x) => x[0] === 'a'));

@@ -18,10 +18,10 @@ import { songIdsFit } from '../community/rules';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '../nostr-playlists-flag';
 import { classifyPlaylist, type PointerTrust } from '../playlist-pointer';
 import { textHoldsSecret } from './npub-input';
-import { DEFAULT_RELAYS, fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
+import { DEFAULT_RELAYS, besideOwn, fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
 import { collectBesideOwn, ownSend } from './own-relay';
 import { QUERY_MAX_WAIT_MS } from './pool';
-import { afterList, assertRemoved } from './own-list';
+import { afterList, asSigned, assertRemoved } from './own-list';
 import { assertPublished, publishSignedEvent, signAndPublish } from './publish';
 import type { NostrIdentity } from './auth';
 import { BRAND, clientTag } from '../brand';
@@ -118,7 +118,8 @@ export type NostrPlaylistRead =
 
 interface RelayRead { events: Event[]; kind5s: Event[]; complete: boolean; answeredRelays: string[]; ownOnly: Set<string> }
 
-async function readOn(relays: string[], p: NostrPlaylistPointer): Promise<RelayRead> {
+async function readOn(asked: string[], p: NostrPlaylistPointer): Promise<RelayRead> {
+  const relays = besideOwn(asked);
   if (!relays.length) return { events: [], kind5s: [], complete: true, answeredRelays: [], ownOnly: new Set() };
   // `before` true: a write can follow, so the app's own relay always gets its second.
   const [mine, dels] = await Promise.all([
@@ -140,7 +141,7 @@ async function readOn(relays: string[], p: NostrPlaylistPointer): Promise<RelayR
 /** Each address's settled read, kept a minute (an `unreadable` is never kept). */
 const READ_TTL_MS = 60_000;
 const reads = new Map<string, { at: number; p: Promise<NostrPlaylistRead> }>();
-/** Addresses whose newest version this tab already sent to the relays that lacked it. */
+/** The versions (event ids) that this tab already sent to the relays that lacked them. */
 const rebroadcast = new Set<string>();
 
 /**
@@ -170,9 +171,9 @@ const WRITES_ON = NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON;
  * version it replaces (a later `created_at`, also on a slow clock) and the copy
  * a DELETE must tombstone. `missing` when this deploy writes nothing.
  */
-function readOwn(pubkey: string, d: string): Promise<NostrPlaylistRead> {
+function readOwn(pubkey: string, d: string, passOn = true): Promise<NostrPlaylistRead> {
   if (!WRITES_ON) return Promise.resolve({ state: 'missing' });
-  return readCached({ pubkey, d, relays: [], address: playlistAddress(pubkey, d) }, { fresh: true });
+  return readCached({ pubkey, d, relays: [], address: playlistAddress(pubkey, d) }, { fresh: true, passOn });
 }
 
 /** The newest `created_at` a read saw for the address: what a new version must come after. */
@@ -182,16 +183,17 @@ function writeBase(r: NostrPlaylistRead): number | null {
   return null;
 }
 
-function readCached(p: NostrPlaylistPointer, opts: { fresh?: boolean }): Promise<NostrPlaylistRead> {
+function readCached(p: NostrPlaylistPointer, opts: { fresh?: boolean; passOn?: boolean }): Promise<NostrPlaylistRead> {
   const held = reads.get(p.address);
   if (!opts.fresh && held && Date.now() - held.at < READ_TTL_MS) return held.p;
-  const run = readPlaylist(p);
+  const run = readPlaylist(p, opts.passOn);
   reads.set(p.address, { at: Date.now(), p: run });
   void run.then((r) => { if (r.state === 'unreadable' && reads.get(p.address)?.p === run) reads.delete(p.address); });
   return run;
 }
 
-async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead> {
+/** `mayPassOn` false: a removal comes next, and it must not send the playlist to a relay first. */
+async function readPlaylist(p: NostrPlaylistPointer, mayPassOn = true): Promise<NostrPlaylistRead> {
   const first = sanitizeRelays([...p.relays, ...DEFAULT_RELAYS]).slice(0, MAX_READ_RELAYS);
   // The maker's write relays are asked AT THE SAME TIME as the first read, so a
   // playlist on the defaults costs one round, not two.
@@ -222,13 +224,14 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
   // was when a newer one or the delete went out.
   const ofOwn = (e: Event) => [a, b].every((x) => x.ownOnly.has(e.id) || !x.events.some((o) => o.id === e.id));
   const onlyOwn = events.some(ofOwn);
+  const word = gone ?? newest;
   /** The newest word on this address, once per tab, to the relays that answered. The app's own
    *  gets it only when it holds a version: it takes 10 new keys a day from one address, and the
    *  playlists that a visitor opens are of strangers. */
   const passOn = () => {
-    if (!complete || rebroadcast.has(p.address)) return;
-    rebroadcast.add(p.address);
-    void publishSignedEvent(gone ?? newest, answered, 'all', undefined, onlyOwn ? ownSend() : null).catch(() => {});
+    if (!mayPassOn || !complete || rebroadcast.has(word.id)) return;
+    rebroadcast.add(word.id);
+    void publishSignedEvent(asSigned(word), answered, 'all', undefined, onlyOwn ? ownSend() : null).catch(() => {});
   };
   const playlist = parsePlaylistEvent(newest, READ_DEPS);
   // A version the reader refuses (a secret in its text, a title past its cap) is
@@ -399,7 +402,7 @@ export async function playlistEntry(pubkey: string, d: string, now?: PointerDraf
 export async function deleteNostrAddress(d: string, identity: NostrIdentity, signal?: AbortSignal,
   opts: { onlyIfPresent?: boolean; unread?: 'delete' | 'skip' } = {}): Promise<'sent' | 'none' | 'unknown'> {
   const address = playlistAddress(identity.pubkey, d);
-  const r = await readOwn(identity.pubkey, d);
+  const r = await readOwn(identity.pubkey, d, false);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes, unless told not to.
   if (opts.onlyIfPresent && (r.state === 'missing' || r.state === 'deleted')) return 'none';
@@ -664,7 +667,7 @@ export type ModerationRead =
 async function moderationRelays(mods: string[]): Promise<string[]> {
   const lists = await Promise.all(mods.map((m) => fetchRelayList(m).catch(() => null)));
   const extra = lists.flatMap((l) => (l?.write ?? []).filter((u) => relayHintAllowed(u)));
-  return sanitizeRelays([...DEFAULT_RELAYS, ...extra]).slice(0, MAX_READ_RELAYS);
+  return besideOwn(sanitizeRelays([...DEFAULT_RELAYS, ...extra])).slice(0, MAX_READ_RELAYS);
 }
 
 const MOD_TTL_MS = 60_000;

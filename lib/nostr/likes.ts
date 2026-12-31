@@ -13,6 +13,7 @@ import {
 } from './like-tally';
 import { assertPublished, signAndPublish, type PublishedNote } from './publish';
 import { collectBesideOwn, ownSend } from './own-relay';
+import { besideList } from './own-list';
 import { DEFAULT_RELAYS } from './relays';
 
 /**
@@ -160,5 +161,5 @@ export async function publishEpisodeUnlike(args: {
     content: '',
     tags: [...unlikeTags(likeIds, itemGuid), clientTag()],
   };
-  return assertPublished(await signAndPublish(template, relays, likePublishOpts(signal, onSigned)), 'unlike');
+  return assertPublished(await signAndPublish(template, relays, { ...likePublishOpts(signal, onSigned), own: besideList(ownSend()) }), 'unlike');
 }
