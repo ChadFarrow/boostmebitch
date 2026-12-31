@@ -114,8 +114,11 @@ export const LOOKS: readonly Look[] = [
 export const looksOf = (picture: boolean): readonly Look[] => LOOKS.filter((l) => (picture ? l.id !== 'sound-tall' : l.soundOnly));
 
 export interface LookWords {
+  /** The clip's own name; empty when it has none. */
   title: string;
   show: string;
+  /** The title of the episode; empty when it has none. */
+  episode: string;
   /** The address a viewer can type, such as `boostmebuddy.com`. */
   site: string;
   /** CSS font families, resolved: a canvas does not read `var(--font-display)`. */
@@ -154,6 +157,7 @@ export const PEAKS_PER_SEC = 12;
 // Fixed colours: the file leaves the site, so it follows no theme. `tailwind.config.ts` bolt/bone.
 const BOLT = '#ffd60a';
 const BONE = '#f5f1e8';
+const INK = '#0a080c';
 
 /** Draws the picture to fill the box (`cover`) or to fit in it (`contain`), centred. */
 function drawFit(ctx: Ctx, p: Picture, x: number, y: number, w: number, h: number, fit: 'cover' | 'contain') {
@@ -206,13 +210,15 @@ export function wrapLines(measure: (s: string) => number, text: string, width: n
 
 interface TextBox { width: number; font: string; weight: number; /** The largest and the smallest size. */ sizes: readonly [number, number]; max: number; room?: number }
 const LINE = 1.06;
+/** A text as it is drawn. `cut`: it did not fit, and ends in …. */
+interface Fitted { size: number; lines: string[]; cut: boolean }
 
 /** What was measured for a video, by its words: a frame has the same texts as the one before it. */
-const measured = new WeakMap<LookWords, Map<string, { size: number; lines: string[] }>>();
+const measured = new WeakMap<LookWords, Map<string, Fitted>>();
 
 /** The text at the largest size that has room for all of it. At the smallest one it is cut, with …. */
-function fitText(ctx: Ctx, words: LookWords, text: string, o: TextBox): { size: number; lines: string[] } {
-  const kept = measured.get(words) ?? new Map<string, { size: number; lines: string[] }>();
+function fitText(ctx: Ctx, words: LookWords, text: string, o: TextBox): Fitted {
+  const kept = measured.get(words) ?? new Map<string, Fitted>();
   measured.set(words, kept);
   const key = JSON.stringify([text, o]);
   const known = kept.get(key);
@@ -227,25 +233,93 @@ function fitText(ctx: Ctx, words: LookWords, text: string, o: TextBox): { size: 
     lines = wrapLines(wide, text, o.width);
     if (lines.length <= most || size - 2 < o.sizes[1]) break;
   }
-  if (lines.length > most) {
+  const cut = lines.length > most;
+  if (cut) {
     let end = lines[most - 1];
     while (end && wide(`${end}…`) > o.width) end = [...end].slice(0, -1).join('').trimEnd();
-    // A long show name leaves its " · " at the end, with nothing of the episode after it.
-    lines = [...lines.slice(0, most - 1), `${end.replace(/[\s·]+$/, '')}…`];
+    lines = [...lines.slice(0, most - 1), `${end}…`];
   }
-  const out = { size, lines };
+  const out = { size, lines, cut };
   kept.set(key, out);
   return out;
 }
 
 /** Lines from their top edge down; returns the y under the last one. */
-function drawLines(ctx: Ctx, { size, lines }: { size: number; lines: string[] }, o: { x: number; y: number; font: string; weight: number; color: string; align?: CanvasTextAlign }): number {
+function drawLines(ctx: Ctx, { size, lines }: Pick<Fitted, 'size' | 'lines'>, o: { x: number; y: number; font: string; weight: number; color: string; align?: CanvasTextAlign }): number {
   ctx.font = `${o.weight} ${size}px ${o.font}`;
   ctx.fillStyle = o.color;
   ctx.textAlign = o.align ?? 'left';
   ctx.textBaseline = 'top';
   lines.forEach((line, i) => ctx.fillText(line, o.x, o.y + i * size * LINE));
   return o.y + lines.length * size * LINE;
+}
+
+/** How wide the mark CLIP is, for each px of the name beside it, and the room after it. */
+const MARK = 2.1;
+const MARK_GAP = 16;
+/** Between the show and the episode, and between those two and the clip's name. */
+const CLOSE = 4;
+const APART = 16;
+const high = (t: Fitted) => t.lines.length * t.size * LINE;
+
+/** Largest first: the size of the episode's title and how many lines it may have. */
+const EPISODE = [[40, 2], [38, 2], [36, 2], [34, 2], [34, 3], [32, 3], [30, 3], [28, 3], [28, 4], [26, 4], [24, 4]] as const;
+
+interface Names { show: Fitted; episode: Fitted; clip: Fitted; tall: number }
+
+/**
+ * The names on a video. The show and the episode are the heading, because that is what one expects beside
+ * the cover (Chad, 2026-12-31, of the clip's name there: "makes it look like it's the show/epiosde title"),
+ * and both are whole ("Also the full show title should be shown"). The clip's name is smaller, under
+ * them, with a mark. So all of it gets smaller until everything fits, and when that is not enough the
+ * clip's name is cut first. A name that is not there takes no room.
+ */
+function fitNames(ctx: Ctx, words: LookWords, width: number, room: number): Names {
+  const font = words.displayFont;
+  let heading: Names | undefined;
+  let last: Names | undefined;
+  for (const [size, max] of EPISODE) {
+    const bold = { width, font, weight: 800 };
+    const small = Math.min(34, size + 2);
+    let show = fitText(ctx, words, words.show, { ...bold, sizes: [size + 10, 34], max: 1 });
+    if (show.cut) show = fitText(ctx, words, words.show, { ...bold, sizes: [small, small], max: 2 });
+    if (show.cut) show = fitText(ctx, words, words.show, { ...bold, sizes: [small, 24], max: 3 });
+    const episode = fitText(ctx, words, words.episode, { width, font, weight: 600, sizes: [size, size], max });
+    const above = high(show) + (show.lines.length && episode.lines.length ? CLOSE : 0) + high(episode);
+    const clip = fitText(ctx, words, words.title, { width: width - size * MARK - MARK_GAP, font, weight: 700, sizes: [size, Math.min(size, 26)], max: 2, room: room - above - APART });
+    last = { show, episode, clip, tall: above + (clip.lines.length ? APART + high(clip) : 0) };
+    // The show is never smaller than the episode under it.
+    if (show.cut || episode.cut || (show.lines.length && show.size < size) || last.tall > room) continue;
+    if (!clip.cut) return last;
+    heading ??= last;
+  }
+  return heading ?? last!;
+}
+
+interface NameColors { show: string; episode: string; clip: string; onMark: string }
+
+/** The names from `y` down. */
+function drawNames(ctx: Ctx, words: LookWords, { show, episode, clip }: Names, x: number, y: number, c: NameColors) {
+  const font = words.displayFont;
+  let at = drawLines(ctx, show, { x, y, font, weight: 800, color: c.show });
+  if (show.lines.length && episode.lines.length) at += CLOSE;
+  at = drawLines(ctx, episode, { x, y: at, font, weight: 600, color: c.episode });
+  if (!clip.lines.length) return;
+  at += APART;
+  const wide = Math.round(clip.size * MARK);
+  const letters = Math.round(clip.size * 0.62);
+  const mark = Math.round(letters * 1.5);
+  const top = at + (clip.size * (LINE - 0.04) - mark) / 2;
+  ctx.fillStyle = c.clip;
+  ctx.beginPath();
+  ctx.roundRect(x, top, wide, mark, 7);
+  ctx.fill();
+  ctx.font = `800 ${letters}px ${font}`;
+  ctx.fillStyle = c.onMark;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('CLIP', x + wide / 2, top + mark / 2 + 1);
+  drawLines(ctx, clip, { x: x + wide + MARK_GAP, y: at, font, weight: 700, color: c.clip });
 }
 
 /**
@@ -268,23 +342,20 @@ export function drawWaveform(ctx: Ctx, peaks: readonly number[], t: number, y: n
 
 /**
  * A sound clip (Chad, 2026-12-29, of drawing F: "I like F for audio"): the cover as wide as the
- * frame, and on its dark lower part the title, the show, the waveform and the site.
+ * frame, and on its dark lower part the names, the waveform and the site.
  *
  * The cover is never cut at its sides, where a wide one has its words: a wide one leaves the blurred
  * copy under it, a high one goes on under the dark part. The words stand on the waveform and grow
- * UP, and the dark part begins over their first line, so that a long title on a white cover is
- * read as well as a short one. `top` is where the cover starts, `down` moves the words.
+ * UP, and the dark part begins over their first line, so that long names on a white cover are
+ * read as well as short ones. `top` is where the cover starts, `down` moves the words.
  * The waveform is drawn by `drawBars`: all of this stands still.
  */
 function drawCoverLook(ctx: Ctx, f: LookFrame, w: number, h: number, top: number, down: number) {
   const { picture: p, words } = f;
   ctx.drawImage(p.image, 0, 0, p.w, p.h, 0, top, w, (w * p.h) / p.w);
 
-  const font = words.displayFont;
-  const width = w - 112;
-  // 100 characters fit in three lines of the smallest size.
-  const name = fitText(ctx, words, words.title, { width, font, weight: 800, sizes: [88, 58], max: 3, room: 200 });
-  const y = down + 790 - name.lines.length * name.size * LINE;
+  const names = fitNames(ctx, words, w - 112, 250);
+  const y = down + 846 - names.tall;
 
   const dark = ctx.createLinearGradient(0, y - 225, 0, h);
   const at = (from: number) => (from + 225) / (h - y + 225);
@@ -295,8 +366,7 @@ function drawCoverLook(ctx: Ctx, f: LookFrame, w: number, h: number, top: number
   ctx.fillStyle = dark;
   ctx.fillRect(0, y - 225, w, h - y + 225);
 
-  drawLines(ctx, name, { x: 56, y, font, weight: 800, color: BONE });
-  drawLines(ctx, fitText(ctx, words, words.show, { width, font, weight: 600, sizes: [40, 40], max: 1 }), { x: 56, y: down + 802, font, weight: 600, color: BONE });
+  drawNames(ctx, words, names, 56, y, { show: BONE, episode: BONE, clip: BOLT, onMark: INK });
   drawSite(ctx, words, words.site, down + 1018, w, 32, BOLT);
 }
 
@@ -308,10 +378,9 @@ function drawSite(ctx: Ctx, words: LookWords, text: string, y: number, w: number
 
 const css = ([r, g, b]: Rgb) => `rgb(${r}, ${g}, ${b})`;
 
-/** Over the picture: the cover, the title and the show, in the middle of the room between two heights. */
+/** Over the picture: the cover and the names, in the middle of the room between two heights. */
 function drawInfo(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: number, bottom: number) {
   const { words, cover } = f;
-  const font = words.displayFont;
   const side = Math.min(250, bottom - top - 60);
   const y = Math.round((top + bottom - side) / 2);
   if (cover) {
@@ -324,13 +393,9 @@ function drawInfo(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: number,
   }
   const x = cover ? 32 + side + 32 : 48;
   const width = w - x - 36;
-  const show = fitText(ctx, words, words.show, { width, font, weight: 600, sizes: [42, 34], max: side > 200 ? 2 : 1 });
-  const under = show.lines.length * show.size * LINE;
-  const name = fitText(ctx, words, words.title, { width, font, weight: 800, sizes: [92, 38], max: 3, room: side - under - 8 });
-  const high = name.lines.length * name.size * LINE;
-  const at = y + (side - high - 14 - under) / 2;
-  drawLines(ctx, name, { x, y: at, font, weight: 800, color: css(c.title) });
-  drawLines(ctx, show, { x, y: at + high + 14, font, weight: 600, color: css(c.text) });
+  // Long names may be a little higher than the cover, never up to the edge of the band.
+  const names = fitNames(ctx, words, width, bottom - top - 28);
+  drawNames(ctx, words, names, x, (top + bottom - names.tall) / 2, { show: css(c.words), episode: css(c.text), clip: css(c.title), onMark: css(c.band) });
 }
 
 /**
