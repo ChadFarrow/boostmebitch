@@ -122,13 +122,16 @@ export default function PrivacyPage() {
         <p>
           App settings, favorites, mute lists, your sent-boost log, wallet connection details,
           and — if you used Google sign-in — your encrypted Nostr key all live in your
-          browser&apos;s local storage and IndexedDB.{' '}
-          {OWN_RELAY
-            ? <>When you are signed in, the app&apos;s own Nostr relay also keeps a copy of what you
-              have on Nostr (see “Servers we do talk to”). Nothing else of it is sent to us.</>
-            : 'None of it is sent to us.'}{' '}
+          browser&apos;s local storage and IndexedDB. {!OWN_RELAY && 'None of it is sent to us. '}
           Clearing your browser data for this site removes it.
         </p>
+        {OWN_RELAY && (
+          <p>
+            When you are signed in, the app&apos;s own Nostr relay also keeps a copy of what you have
+            on Nostr (see “Servers we do talk to”). Clearing your browser does not remove that copy.
+            Nothing else of it is sent to us.
+          </p>
+        )}
         <p>
           When you scan a bunker:// QR code to sign in, the camera picture is read on your device.
           It is not stored and not sent.
