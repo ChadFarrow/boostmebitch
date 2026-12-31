@@ -5,8 +5,10 @@
 // Usage:
 //   npm run e2e:ownposts                          # ONLY=clip,outage for some posts or cases
 //   ONLY=good OWN_RELAY_URL=ws://127.0.0.1:4071 npm run e2e:ownposts   # does the real relay take
-//       each one? Then `outage` and `removal`. It takes 10 new keys a day from one address:
-//       `docker restart relaytest-relay-1` before each run, and one case in a run.
+//       each one? Then `outage`, `removal` and `elsewhere`. It takes 10 new keys a day from one
+//       address: `docker restart relaytest-relay-1` before each run, one case in a run, and one post
+//       at a time for `elsewhere`. It takes no date that is 15 minutes ahead, and the clock of this
+//       test goes on by a minute at each step: `record,outage` in a run of its own.
 //
 // Needs no dev server and no browser, and NOTHING LEAVES THIS MACHINE: own-relay-net.mjs.
 //
@@ -119,6 +121,15 @@ const there = async (e) => {
   if (!REAL) return;
   const { withPool } = await import('../lib/nostr/pool.ts');
   await withPool([OWN], (pool) => pool.publish([OWN], e)[0]);
+};
+/** Does the real relay give none of these events any more? It is asked, for four seconds at most. */
+const realLost = async (ids) => {
+  const { withPool } = await import('../lib/nostr/pool.ts');
+  for (let i = 0; i < 20; i++) {
+    if (!(await withPool([OWN], (pool) => pool.querySync([OWN], { ids }))).length) return true;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
 };
 const uuid = () => crypto.randomUUID();
 
@@ -277,7 +288,7 @@ const CASES = {
       const at = nowSec() + 1;
       const old = [w.note.id, ...(w.words ? [w.words.id] : [])];
       const d = w.d ?? w.clip;
-      const gone = finalizeEvent({ kind: 5, created_at: at, content: '', tags: [...old.map((id) => ['e', id]), ...(w.post.kept ? [['a', `${w.post.kept}:${me.id.pubkey}:${d}`]] : []), ['k', String(w.post.kept ?? net.get(OWN).relay.events.get(w.note.id).kind)]] }, me.sk);
+      const gone = finalizeEvent({ kind: 5, created_at: at, content: '', tags: [...old.map((id) => ['e', id]), ...(w.post.kept ? [['a', `${w.post.kept}:${me.id.pubkey}:${d}`]] : []), ['k', String(w.post.kept ?? net.get(FOUR[0]).relay.events.get(w.note.id).kind)]] }, me.sk);
       const empty = finalizeEvent({ kind: w.post.kept ?? 1, created_at: at, content: '', tags: [['d', d ?? ''], ['deleted', '']] }, me.sk);
       for (const r of FOUR) {
         for (const id of old) net.get(r).relay.events.delete(id);
@@ -287,7 +298,8 @@ const CASES = {
       device(me); // another device of theirs, or this one later
       if (late) net.get(FOUR[3]).mode = 'silent';
       t.ok(`${how}: no page shows it`, !(await w.shows()));
-      if (w.post.kept) t.ok('...and that look removes it here too', await until(() => !w.serves(OWN) && (!w.words || got(OWN, 5).some((e) => e.tags.some((x) => x[1] === w.words.id)))));
+      if (w.post.kept) t.ok('...and that look removes it here too', REAL ? await realLost(old)
+        : await until(() => !w.serves(OWN) && (!w.words || got(OWN, 5).some((e) => e.tags.some((x) => x[1] === w.words.id)))));
       if (late) { await quiet(); await network({}); }
     }
   },
