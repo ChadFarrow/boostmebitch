@@ -1,5 +1,6 @@
 import { SimplePool } from 'nostr-tools';
 import { OWN_RELAY } from '../beta';
+import { storage } from '../storage';
 import { bare } from './boost-relay';
 import { installRelaySocketFix } from './relay-socket';
 
@@ -39,8 +40,27 @@ export const FEED_QUIET_MS = 2500;
 // uses.
 let sharedPool: SimplePool | null = null;
 function getSharedPool(): SimplePool {
-  if (!sharedPool) sharedPool = newPool();
+  if (!sharedPool) {
+    sharedPool = newPool();
+    if (OWN_RELAY) openOwnFirst(sharedPool, OWN_RELAY);
+  }
   return sharedPool;
+}
+
+/**
+ * How long a connect to the app's own relay may take. Chrome holds each new socket of a tab back
+ * by up to 5 s when many of its sockets failed (16 failed: the next one opened after 1.7 to 4.8 s,
+ * measured 2026-12-31), and in an outage of the other relays they all do. nostr-tools gives up
+ * after 4.4 s, so the one relay that works was the one that no read and no send reached.
+ */
+const OWN_CONNECT_MS = 7000;
+
+/** The app's own relay gets the first socket of a page, before any other can fail, and that time. */
+function openOwnFirst(pool: SimplePool, own: string): void {
+  const ensure = pool.ensureRelay.bind(pool);
+  pool.ensureRelay = (url, params) => ensure(url, bare(url) === own ? { ...params, connectionTimeout: OWN_CONNECT_MS } : params);
+  // A person's own list of relays sends it nothing and asks it nothing (own-relay.ts).
+  if (!storage.relays.get()) void pool.ensureRelay(own).catch(() => { /* a read or a send asks again */ });
 }
 
 /**

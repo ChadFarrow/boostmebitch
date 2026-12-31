@@ -23,7 +23,7 @@ export const PROFILES = {
   plain: { env: {} },
   source: { dev: true, env: {} }, // the files alone: for a test that opens no app
   alpha: { env: { NEXT_PUBLIC_ALPHA: '1' } },
-  alphafull: { env: { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_CLIPS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } }, // every switch is on the screen
+  alphafull: { env: { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_CLIPS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on' } }, // every switch is on the screen
   // Community playlists, clips and Nostr playlists: their tests run on one build.
   switches: { env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
   moderator: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST: '$(node scripts/e2e-nostr-playlist-mod.mjs --print-moderator)' } },
@@ -183,6 +183,8 @@ export const TESTS = {
   boostreads: { profile: 'source', none: true },
   boostrelay: { profile: 'source', none: true },
   ownlists: { profile: 'source', none: true },
+  ownposts: { profile: 'source', none: true },
+  outage: { profile: 'alphafull', minutes: 8, also: [{ env: { BIG: 'silent', ONLY: 'boost,lists,first,signin' } }] }, // the big relays refuse, and then say nothing
   ownrelay: { profile: 'source', none: true },
   paidnotes: { profile: 'source', none: true },
 

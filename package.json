@@ -215,6 +215,8 @@
     "e2e:mentions": "node --experimental-strip-types scripts/e2e-mentions.mjs",
     "e2e:ownrelay": "node --experimental-strip-types scripts/e2e-own-relay.mjs",
     "e2e:ownlists": "node --experimental-transform-types scripts/e2e-own-lists.mjs",
+    "e2e:ownposts": "node --experimental-transform-types scripts/e2e-own-posts.mjs",
+    "e2e:outage": "node --experimental-transform-types scripts/e2e-outage.mjs",
     "e2e:boostrelay": "node --experimental-strip-types scripts/e2e-boost-relay.mjs",
     "e2e:boostreads": "node --experimental-strip-types scripts/e2e-boost-reads.mjs",
     "e2e:readtrust": "node --experimental-strip-types scripts/e2e-read-trust.mjs",
