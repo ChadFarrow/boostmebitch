@@ -37,7 +37,7 @@
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import {
-  FOUR, OWN, REAL, SITE, ahead, beWho, box, countFor, disk, emptyRelays, hold, inSlot, later, net, network, relayGuard,
+  FOUR, OWN, REAL, SITE, ahead, beWho, box, countFor, disk, emptyRelays, hold, inSlot, later, net, network, quiet, relayGuard,
   said, signed, unhandled, until, who, wire,
 } from './own-relay-net.mjs';
 import { spawnSync } from 'node:child_process';
@@ -305,7 +305,7 @@ const CASES = {
     if (others === 'gone') t.ok('...and a change is saved here', await w.changed([OWN], 8_000));
     // Two more looks, the second one long after: by then a change that stood counts as done.
     await w.look();
-    ahead += 120_000;
+    later(120_000);
     await w.look();
     await quiet();
     await w.network({});

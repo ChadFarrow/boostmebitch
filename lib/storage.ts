@@ -1195,7 +1195,7 @@ interface SignedEvent { id: string; pubkey: string; created_at: number; kind: nu
 function saveOwnRemovals(e: SignedEvent, more: SignedEvent[]): void {
   // A kind 5 is about its own few events: each one stays.
   const list = ({ kind, tags, id }: SignedEvent) => `${kind}:${kind === 5 ? id : tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
-  const left = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
+  const left = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more].slice(-50);
   const key = `${KEYS.ownRemovalsPrefix}:${e.pubkey}`;
   if (left.length) safeSet(key, JSON.stringify(left)); else safeRemove(key);
 }

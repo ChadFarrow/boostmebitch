@@ -26,11 +26,11 @@
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import {
   FOUR, OWN, REAL, SITE, beWho, countFor, disk, emptyRelays, hold, inSlot, later, net, network, quiet, relayGuard, said, signed,
-  unhandled, until, who, wire,
+  unhandled, until, wire,
 } from './own-relay-net.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checker, exit, wait } from './cdp.mjs';
+import { checker, exit } from './cdp.mjs';
 
 const { finalizeEvent, generateSecretKey, getPublicKey, nip19 } = await import('nostr-tools');
 const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
@@ -363,6 +363,17 @@ if (!ONLY.length || ONLY.includes('rest')) {
     t.equal('it holds an older version: a visitor sees the newest one', read.state === 'found' && read.playlist.title, 'A new name');
     t.ok('...and it gets that one', await on([OWN], two.base.id));
     await network({ own: 'gone' });
+    device(stranger);
+    const other = await pl.publishNostrPlaylist(draft('Another one'), stranger.id);
+    const late = net.get(FOUR[0]).relay.events.get(other.base.id);
+    hold(FOUR[0], finalizeEvent({ kind: late.kind, created_at: late.created_at - 60, content: '', tags: late.tags }, stranger.sk));
+    await network({});
+    device(person());
+    later(120_000);
+    await pl.fetchNostrPlaylist(other.naddr, { fresh: true });
+    t.ok('one of the others is behind: a visitor sends it the newest', await until(() => inSlot(FOUR[0], late)?.id === late.id));
+    t.ok('...and still nothing to this relay', await nowhere(late.id));
+    await network({ own: 'gone' });
     t.equal('it is gone, and nothing is missing', (await pl.fetchNostrPlaylist(naddr, { fresh: true })).state, 'found');
     await network({ others: 'gone' });
     device(stranger);
@@ -386,6 +397,17 @@ if (!ONLY.length || ONLY.includes('rest')) {
     t.equal('an outage and the list is here: it counts', [read.state, read.mod?.banned.has(maker)], ['ok', true]);
   }
 
+  console.log('\n--- The removals that wait ---');
+  {
+    const p = person();
+    const sign = (kind, tags, at) => finalizeEvent({ kind, created_at: nowSec() + at, content: '', tags }, p.sk);
+    const all = [sign(5, [['e', 'a'.repeat(64)]], 0), sign(5, [['e', 'b'.repeat(64)]], 1), sign(32333, [['d', 'x']], 2), sign(32333, [['d', 'x']], 3)];
+    for (const e of all) storage.ownRemovals.put(e);
+    t.equal('each kind 5, and the last one of a list', storage.ownRemovals.get(p.id.pubkey).map((e) => all.findIndex((x) => x.id === e.id)).sort(), [0, 1, 3]);
+    for (const e of all) storage.ownRemovals.drop(e);
+    t.equal('...each goes when it is there', storage.ownRemovals.get(p.id.pubkey), []);
+  }
+
   console.log('\n--- Names ---');
   {
     await network({});
@@ -398,6 +420,7 @@ if (!ONLY.length || ONLY.includes('rest')) {
     kind0.set(c.id.pubkey, { ...named(c, 'eve'), content: '{"name":"not eve"}' });
     indexAsked.length = 0;
     await fetchProfile(a.id.pubkey);
+    await fetchProfilesFor([person().id.pubkey]);
     t.equal('the relays are there: the index is asked for no name', indexAsked, []);
     await network({ others: 'gone' });
     t.equal('an outage: the name comes from the index', (await fetchProfile(a.id.pubkey))?.name, 'ann');

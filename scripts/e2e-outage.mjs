@@ -34,7 +34,7 @@ import { WebSocketServer } from 'ws';
 import { finalizeEvent, nip19, nip44 } from 'nostr-tools';
 import { PICK_WEBLN, checker, exit, launchChrome } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
-import { AU, SHOTS, TRIGGER, closeHost, item, openDevice, own, payee, person, runWorlds, show, worldTime } from './two-devices.mjs';
+import { AU, TRIGGER, closeHost, item, openDevice, own, payee, person, runWorlds, show, worldTime } from './two-devices.mjs';
 import { goSettings } from './settings-nav.mjs';
 
 register('./e2e-resolve-hook.mjs', import.meta.url);
@@ -44,6 +44,8 @@ const { BRAND } = await import('../lib/brand.ts');
 const print = (l) => console.log(l);
 const BIG = process.env.BIG ?? 'gone';
 const DEAD = 'ws://127.0.0.1:9/';
+/** A save reads first, and each read of relays that say nothing takes its full 8 s. */
+const LONG = BIG === 'silent' ? 60_000 : 25_000;
 const REAL = process.env.OWN_RELAY_URL;
 const SITE = nip19.decode(BRAND.siteNpub).data;
 /** The one key that a local copy of the real relay takes receipts from. */
@@ -142,7 +144,8 @@ async function world(section) {
         const at = (u) => { if (!/^wss:/i.test(u)) return u; window.__asked.push(u);
           if (/^wss:\\/\\/relay\\.boostmebitch\\.com(:443)?\\/?$/i.test(u)) return ${JSON.stringify(process.env.OWN === 'gone' ? DEAD : OWN_AT)};
           return { up: '${BACK}', silent: '${SILENT}' }[localStorage.getItem('e2e:big')] ?? '${DEAD}'; };
-        window.WebSocket = class extends Real { constructor(u, p) { super(at(String(u)), p); } }; }
+        window.__open = new Set();
+        window.WebSocket = class extends Real { constructor(u, p) { super(at(String(u)), p); window.__open.add(this); } }; }
       ${PICK_WEBLN}
       window.webln = { enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${payee(99)}' }, methods: ['keysend', 'getBalance'] }), getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
         sendPayment: async () => { throw new Error('e2e: pays nobody'); }, keysend: async (a) => { window.__leg(JSON.stringify({ to: a.destination, sats: Number(a.amount) })); return { preimage: '00'.repeat(32) }; } };
@@ -169,12 +172,14 @@ async function world(section) {
       async extension(p, extra = {}) { d.who = p; await setup(p, { kind: 'nip07', extra: { ...start, 'e2e:extension': '1', [`bmb:fav_privacy:${p.npub}`]: 'public', ...extra } }); },
       /** Nobody is signed in. */
       async guest(extra = {}) { await d.as(person(), extra); d.p = null; await js(`['bmb:npub', 'bmb:signer', 'bmb:bunker'].forEach((k) => localStorage.removeItem(k)); 1`); },
-      big: (how) => js(`localStorage.setItem('e2e:big', '${how}'); 1`),
+      /** A relay that comes back has closed the sockets that it did not answer on. */
+      big: (how) => js(`localStorage.setItem('e2e:big', '${how}'); window.__open.forEach((s) => { if (s.url.startsWith('${SILENT}')) s.close(); }); 1`),
       show: async () => { await open(`/?podcast=${SHOW.podcastGuid}`); return until(`!!${labelled(`Boost this episode: ${EPS[0].title}`)} || document.body.innerText.includes('${EPS[3].title}')`, 20000); },
       episode: async (k) => { await open(`/?podcast=${SHOW.podcastGuid}&episode=${encodeURIComponent(EPS[k].guid)}`); return until(`document.body.innerText.includes('${EPS[k].title}')`, 20000); },
       type: async (field, text) => { await js(`(() => { const f = ${field}; f.focus(); f.select?.(); return 1; })()`); await d.send('Input.insertText', { text }); },
       note: (id) => `document.querySelector('[data-note-id="${id}"]')`,
-      sees: (id, ms = 25000) => until(`!!document.querySelector('[data-note-id="${id}"]')`, ms),
+      /** The notes under a long list load when they come near the screen (`<DeferredOnScroll>`). */
+      sees: (id, ms = 25000) => until(`(scrollBy(0, 900), !!document.querySelector('[data-note-id="${id}"]'))`, ms),
       text: (el = 'document.body') => js(`(${el}?.innerText ?? '').replace(/\\s+/g, ' ')`),
       /** On an episode page LIKE can stand under MORE. */
       likes: async (LIKE) => { if (!(await until(`!!${LIKE}`, 1500))) { await press(labelled('More actions')); await until(`!!${LIKE}`, 5000); } },
@@ -238,7 +243,8 @@ async function world(section) {
       t.ok('...with the name, which the read index has', await mac.until(`${mac.note(id)}?.innerText.includes('Boosty')`, 30000), await mac.text(mac.note(id)));
       t.ok('...and the boost of another app, from the read index', await mac.sees(foreign.id), await mac.said());
       await mac.show();
-      t.ok('so does the page of the show', await mac.sees(id) && await mac.sees(foreign.id), await mac.said());
+      t.ok('so does the page of the show', await mac.sees(id), await mac.said());
+      t.ok('...with the boost of another app too', await mac.sees(foreign.id), await mac.said());
       await mac.episode(0);
       t.ok('...and the page of the episode', await mac.sees(id) && await mac.sees(foreign.id), await mac.said());
       index.on = false; await mac.guest(); await mac.open('/');
@@ -286,10 +292,10 @@ async function world(section) {
       t.equal('...and the page says nothing', await phone.alarm(), []);
       const theme = async () => { const e = (await there({ kinds: [30078], authors: [me.pk], '#d': ['boostmebitch:settings:alpha'] }).catch(() => []))[0]; try { return JSON.parse(nip44.v2.decrypt(e.content, own(me))).set.theme[0]; } catch { return null; } };
       await goSettings(phone.js, 'general'); await phone.press(`document.querySelector('[data-menu-row="theme"]')`);
-      t.ok('a changed setting is there too', await till(async () => (await theme()) === 'light', 25000), await theme());
+      t.ok('a changed setting is there too', await till(async () => (await theme()) === 'light', LONG), await theme());
       await mac.as(me, extra); await mac.show();
       t.ok('the second device shows both favorites', await till(async () => (await mac.heart(EPS[1].title)) === 'on', 25000) && await mac.show() && await till(async () => (await mac.heart(EPS[2].title)) === 'on', 25000), await mac.said());
-      t.ok('...and the setting', await mac.until(`document.documentElement.dataset.theme === 'light'`, 20000));
+      t.ok('...and the setting', await mac.until(`document.documentElement.dataset.theme === 'light'`, LONG));
       await phone.shot('favorites');
     },
 
