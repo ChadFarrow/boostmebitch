@@ -212,8 +212,9 @@ export default function PrivacyPage() {
               <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
               when you post a boost note, your browser also sends it there, with a public record
               of the amount, also when you post as Anonymous. Your browser also reads boost notes
-              from there, when you open a page that shows them. The relay sees your IP address and
-              does not store it. Your wallet backups do not go there.
+              from there, when you open a page that shows them. The relay sees your IP address. It
+              keeps it only in memory, for a day at most, to stop floods, and never writes it to a
+              disk or a log. Your wallet backups do not go there.
             </li>
           )}
           <li>
