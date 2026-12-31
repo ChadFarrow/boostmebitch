@@ -340,6 +340,29 @@ export async function collectEventsDetailed(
   });
 }
 
+/**
+ * The newest event of `kind` of EACH of these authors, in one question per relay for all of them.
+ * It ends as `fetchLatestEventDetailed` does: a moment after the last of them was first seen, so a
+ * newer version of another relay still counts. `complete`: an absence may be believed.
+ */
+export async function newestPerAuthor(
+  relays: string[],
+  kind: number,
+  authors: string[],
+  maxWait = QUERY_MAX_WAIT_MS,
+): Promise<{ newest: Map<string, Event>; complete: boolean }> {
+  return withPool(relays, async (pool) => {
+    const want = new Set(authors);
+    const newest = new Map<string, Event>();
+    const { reached, answered } = await perRelayRead(pool, relays, { kinds: [kind], authors }, maxWait, FIRST_EVENT_GRACE_MS, (e) => {
+      if (e.kind !== kind || !want.has(e.pubkey)) return false;
+      if (supersedes(e, newest.get(e.pubkey))) newest.set(e.pubkey, e);
+      return newest.size === want.size;
+    });
+    return { newest, complete: readIsTrustworthy({ eventInHand: false, reached, answered }) };
+  });
+}
+
 export interface CollectResult {
   /** Every matching event collected across the relay union, deduped by id. */
   events: Event[];

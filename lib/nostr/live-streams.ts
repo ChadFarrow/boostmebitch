@@ -1,15 +1,14 @@
 import { nip19, type Event, type Filter } from 'nostr-tools';
 import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
-import { collectEventsByAuthors, collectEventsDetailed } from './event-queries';
-import { DEFAULT_RELAYS, sanitizeRelays } from './relays';
-import { readIsTrustworthy } from './read-trust';
-import { fetchProfileDetailed } from './profile';
+import { collectEventsByAuthors, collectEventsDetailed, newestPerAuthor } from './event-queries';
+import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
+import { readIsTrustworthy, supersedes } from './read-trust';
 import { storage } from '../storage';
-import { fnvHash, isHlsUrl } from '../util';
+import { FEED_FANOUT, fnvHash, isHlsUrl, mapLimit } from '../util';
 import { keepNewestVersions } from './live-versions';
-import { LIVE_PLATFORMS, liveHosting, STANDING_RANK, type LiveHosting, type LivePayee } from './live-payees';
+import { LIVE_PLATFORMS, liveHosting, STANDING_RANK, type LiveHosting, type LivePayee, type PayeeAddress } from './live-payees';
 import type { Episode, Podcast, ValueBlock, ValueRecipient } from '../types';
-import type { ProfileMetadata } from './auth';
+import { parseProfileContent, type ProfileMetadata } from './auth';
 
 // A live stream's id is its NIP-33 replaceable address tail: `<pubkey>:<dTag>`.
 // These helpers centralize building/parsing it (also carried as Episode.guid).
@@ -567,9 +566,53 @@ export interface StreamV4V {
   /** The block to pay, or null for no payee AND for no answer — read
    *  `trustworthy` to tell which. */
   value: ValueBlock | null;
-  /** True when `value` may be stated as fact. False when at least one
-   *  recipient's kind:0 read was too degraded to believe a missing address. */
+  /** True when `value` may be stated as fact. False when the relays did not answer for at least one
+   *  payee: then `value` is null, or it pays the address they gave this device before, and the read
+   *  is worth asking again. */
   trustworthy: boolean;
+}
+
+/** One payee: what the relays say, and if they answered just now. */
+interface PayeeRead {
+  known: PayeeAddress | null;
+  answered: boolean;
+}
+
+/**
+ * Where these people are paid: the newest kind:0 of each that the relays hold, in one question per
+ * relay for all of them (and one more for each relay that only a payee's own hint names).
+ *
+ * **Never from `storage.profile`.** That cache is for names and pictures: the read index fills it
+ * too, and it keeps no date. What a relay said is kept in `storage.payee`. It answers when no relay
+ * has the profile now, and it wins over an older version of a relay that is behind.
+ */
+export async function readPayees(payees: readonly LivePayee[]): Promise<Map<string, PayeeRead>> {
+  const base = sanitizeRelays([...LIVE_STREAM_RELAYS, ...PROFILE_RELAYS]);
+  const byHint = new Map<string, Set<string>>();
+  for (const { pubkey, relay } of payees) {
+    const [hint] = sanitizeRelays(relay ? [relay] : []);
+    const group = hint && !base.includes(hint) ? hint : '';
+    byHint.set(group, (byHint.get(group) ?? new Set()).add(pubkey));
+  }
+  const newest = new Map<string, Event>();
+  const unsure = new Set<string>();
+  await mapLimit([...byHint], FEED_FANOUT, async ([hint, keys]) => {
+    const read = await newestPerAuthor(hint ? [hint, ...base] : base, 0, [...keys]);
+    for (const [pubkey, e] of read.newest) if (supersedes(e, newest.get(pubkey))) newest.set(pubkey, e);
+    if (!read.complete) for (const pubkey of keys) unsure.add(pubkey);
+  });
+
+  return new Map([...new Set(payees.map((p) => p.pubkey))].map((pubkey): [string, PayeeRead] => {
+    const e = newest.get(pubkey);
+    const before = storage.payee.get(pubkey);
+    if (!e) return [pubkey, { known: before, answered: !unsure.has(pubkey) }];
+    if (before && before.at > e.created_at) return [pubkey, { known: before, answered: true }];
+    const profile = parseProfileContent(e.content);
+    if (profile) storage.profile.set(pubkey, profile);
+    const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address: profile?.lud16 ?? profile?.lud06 };
+    storage.payee.set(pubkey, known);
+    return [pubkey, { known, answered: true }];
+  }));
 }
 
 /**
@@ -580,55 +623,39 @@ export interface StreamV4V {
  * `value` is null when no payee has a Lightning address, and also when one of them
  * could not be READ (`trustworthy: false`): a block without that person would pay
  * their share to the others.
+ *
+ * `reads`: the answer of `readPayees` for a whole list of streams, this one among them.
  */
 export async function resolveStreamV4V(
   stream: NostrLiveStream,
+  reads?: Map<string, PayeeRead>,
 ): Promise<StreamV4V> {
   async function resolveRecipients(
     candidates: LivePayee[],
-  ): Promise<{ recipients: ValueRecipient[]; trustworthy: boolean }> {
-    // Starts true and only ever goes false: one candidate we could not read
+  ): Promise<{ recipients: ValueRecipient[]; readable: boolean; trustworthy: boolean }> {
+    const held = reads ?? (await readPayees(candidates));
+    // Both start true and only ever go false: one candidate we could not read
     // makes the whole answer unsafe to state, whatever the others said.
+    let readable = true;
     let trustworthy = true;
-    const results = await Promise.all(
-      candidates.map(async ({ pubkey, relay, weight }) => {
-        const cached = storage.profile.get(pubkey);
-        let profile: ProfileMetadata | null | undefined = cached;
-        // Re-fetch when absent (undefined) OR a cached miss (null): the recipient's
-        // lud16 is what gates BOOST, and a streamer's profile can miss transiently
-        // or live on the stream's relays (zap.stream/nostr.wine) rather than a
-        // viewer's defaults — don't let one earlier miss hide BOOST for 15 min.
-        // A cached profile object (even without lud16) is trusted, so this never
-        // re-queries hosts that genuinely have no Lightning address in a hot loop.
-        if (profile === undefined || profile === null) {
-          const relays = sanitizeRelays([...(relay ? [relay] : []), ...LIVE_STREAM_RELAYS]);
-          const read = await fetchProfileDetailed(pubkey, relays);
-          if (read.profile) profile = read.profile;
-          // The ONE case where a missing address is not an answer. A read that
-          // found a kind:0 without an lud16, or that trustworthily found none
-          // at all, has told us what we asked; a degraded one has not, and the
-          // two are the same `null` without this flag.
-          else if (!read.trustworthy) trustworthy = false;
-        }
-        const address = profile?.lud16 ?? profile?.lud06;
-        if (!address) return null;
-        const recipient: ValueRecipient = {
-          name: profile?.display_name ?? profile?.name ?? pubkey.slice(0, 8),
-          type: 'lnaddress',
-          address,
-          split: weight,
-        };
-        return recipient;
-      }),
-    );
-    return { recipients: results.filter((r): r is ValueRecipient => r !== null), trustworthy };
+    const recipients: ValueRecipient[] = [];
+    for (const { pubkey, weight } of candidates) {
+      const { known, answered } = held.get(pubkey) ?? { known: null, answered: false };
+      if (!answered) trustworthy = false;
+      // The ONE case where a missing address is not an answer. A kind:0 without
+      // an lud16, or none on any relay that answered, has told us what we asked.
+      if (!answered && !known) readable = false;
+      if (!known?.address) continue;
+      recipients.push({ name: known.name ?? pubkey.slice(0, 8), type: 'lnaddress', address: known.address, split: weight });
+    }
+    return { recipients, readable, trustworthy };
   }
 
   const block = (recipients: ValueRecipient[]): ValueBlock | null =>
     recipients.length ? { type: 'lightning', method: 'lnaddress', recipients } : null;
 
   const read = await resolveRecipients(stream.payees);
-  return { value: read.trustworthy ? block(read.recipients) : null, trustworthy: read.trustworthy };
+  return { value: read.readable ? block(read.recipients) : null, trustworthy: read.trustworthy };
 }
 
 /**
@@ -660,8 +687,9 @@ export async function resolveStreamV4VRetrying(
     if (opts.cancelled?.()) return last;
     if (i > 0) await new Promise((r) => setTimeout(r, delayMs));
     last = await resolveStreamV4V(stream).catch(() => unread);
-    // Stop on an ANSWER: a block, or a trustworthy "this host has no address".
-    if (last.value || last.trustworthy) return last;
+    // Stop on an ANSWER of the relays: a block, or "this host has no address". A block from what
+    // they told this device before is the answer only when they stay silent.
+    if (last.trustworthy) return last;
   }
   return last;
 }

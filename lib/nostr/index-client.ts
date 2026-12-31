@@ -313,8 +313,8 @@ const PROFILES_PER_ASK = 100;
  * boosted or is named in a boost, and the app's own relay has none (docs/nostr.md). Who is not in
  * the answer is unknown and no miss: the index does not know everybody.
  *
- * NEVER WRITE THEM TO `storage.profile`. The index can hold an old profile, and a boost of a live
- * stream takes the Lightning address of a cached one with no read (`resolveStreamV4V`).
+ * NEVER WRITE THEM TO `storage.profile`: they fill in for relays that do not answer, and what this
+ * device has goes first (`fetchProfile`).
  */
 export async function indexProfiles(pubkeys: readonly string[]): Promise<Map<string, ProfileMetadata>> {
   const out = new Map<string, ProfileMetadata>();
