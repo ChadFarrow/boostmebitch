@@ -54,6 +54,7 @@
 import './no-public-relays.mjs';
 import {
   mayReplaceCopies,
+  claimsAfterOutage,
   claimsHeldHere,
   privateStillHere,
   splitKnownPrivate,
@@ -881,6 +882,40 @@ section('The baseline — a cycle that paints nothing claims only what is held h
   check('a song held with no known feed keeps the claim of the pair',
     claimsHeldHere({ feeds: [], items: [pair(F_UNKNOWN, I_C)] }, { groups: [], loose: [{ tag: ['i', itemId(I_C)] }] }, EMPTY_BASELINE).items,
     [pair(F_UNKNOWN, I_C)]);
+}
+
+// ---------------------------------------------------------------------------
+section('After an outage: the claims from before it, and the later ones that the list names');
+// ---------------------------------------------------------------------------
+{
+  const list = (...ids) => parseFavoritesList([['alt', LIST_ALT], ...ids]);
+  const feed = (g) => ['i', showId(g)];
+  const song = (i, f) => ['i', itemId(i), '', showId(f)];
+  const pair = (f, i) => itemClaim(itemId(i), f);
+  const claims = (feeds, items = [], privateFeeds = [], privateItems = []) => ({ feeds: feeds.map(showId), items, privateFeeds: privateFeeds.map(showId), privateItems });
+  const before = claims([F_MUSIC], [pair(F_MUSIC, I_A)]);
+  const later = claims([F_MUSIC, F_POD], [pair(F_MUSIC, I_A), pair(F_MUSIC2, I_B)]);
+  const none = list();
+  check('a later version of this device names them all: all stay',
+    claimsAfterOutage(before, later, list(feed(F_MUSIC), feed(F_POD), song(I_A, F_MUSIC), song(I_B, F_MUSIC2)), none), later);
+  check('a list from elsewhere does not name the later ones: they go, so they are added to it',
+    claimsAfterOutage(before, later, list(feed(F_MUSIC), feed(F_UNKNOWN), song(I_A, F_MUSIC)), none), before);
+  check('what it names and nobody here claimed stays another writer\'s',
+    claimsAfterOutage(before, before, list(feed(F_UNKNOWN), song(I_C, F_UNKNOWN)), none), before);
+  check('taken off in the outage: the claim from before is there, so it is taken off that list too',
+    claimsAfterOutage(before, claims([]), list(feed(F_MUSIC), song(I_A, F_MUSIC)), none), before);
+  check('the same item guid in another show is no claim',
+    claimsAfterOutage(claims([]), claims([], [pair(F_MUSIC2, I_B)]), list(song(I_B, F_UNKNOWN)), none).items, []);
+  check('...and with no show on the list the guid alone counts',
+    claimsAfterOutage(claims([]), claims([], [itemId(I_B)]), list(song(I_B, F_UNKNOWN)), none).items, [itemId(I_B)]);
+  const sealedLater = claims([], [], [F_POD], [pair(F_POD, I_C)]);
+  check('the encrypted half: by the same rule when it opened',
+    claimsAfterOutage(claims([]), sealedLater, none, list(feed(F_POD))), claims([], [], [F_POD], []));
+  check('...and all of its claims stay when it did not', claimsAfterOutage(claims([]), sealedLater, none, null), sealedLater);
+  check('...as they are: the ones from before wait for the read that opens it',
+    claimsAfterOutage(claims([], [], [F_MUSIC], [pair(F_MUSIC, I_A)]), sealedLater, none, null), sealedLater);
+  check('taken off in the outage, and that list does not name it any more: nothing is left to take off',
+    claimsAfterOutage(before, claims([]), list(feed(F_UNKNOWN)), none), claims([]));
 }
 
 // ---------------------------------------------------------------------------

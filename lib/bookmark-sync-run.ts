@@ -20,7 +20,7 @@ import { guidAnsweredMissing, resolvePodcastByGuid, warmPodcastCache } from './p
 import { rereadClipBookmarks, subscribeClipBookmarks, takeClipBookmarks } from './clip-bookmarks';
 import { bookmarkNoteText, mergeBookmarks, noBookmarks, readBookmarkNote, sameBookmarks, type BookmarkStore, type ClipBookmark } from './community/bookmark-rules';
 import {
-  BookmarksMovedError, bookmarkStrike, bookmarkSyncOn, openBookmarkList, readBookmarkList, sendBookmarkList, type BookmarkSyncState,
+  BookmarksMovedError, bookmarkStrike, bookmarkSyncOn, openBookmarkList, readBookmarkList, repairBookmarkList, sendBookmarkList, type BookmarkSyncState,
 } from './nostr/bookmark-list';
 import { SignerQuietError, signerIsThere, signerKind, signerReady } from './nostr/quiet-signer';
 import { SignStoppedError } from './nostr/publish';
@@ -214,7 +214,10 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
       return failed(npub, e);
     }
     wake(AFTER_SEND_MS);
-  } else if (notAsked) wake(60_000);
+  } else {
+    repairBookmarkList(npub, look);
+    if (notAsked) wake(60_000);
+  }
   if (still()) say({ why: notAsked ? 'index' : waiting ? 'soon' : null });
   return false;
 }

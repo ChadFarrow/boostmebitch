@@ -22,7 +22,7 @@ import { epKey, isMomentLink, isPlayableRow, playsAsTracks, syncPairOf } from '.
 import {
   HEARD_MIN_SEC, TAIL_SEC, decide, heardNow, maySend, sendDue, startOf, worthOpening, type Heard,
 } from './now-sync';
-import { nowSyncOn, openNowPlaying, readNowPlaying, sendNowPlaying, strike } from './nostr/now-playing';
+import { nowSyncOn, openNowPlaying, readNowPlaying, repairNowPlaying, sendNowPlaying, strike } from './nostr/now-playing';
 import { signerIsThere, signerReady, SignerQuietError } from './nostr/quiet-signer';
 import type { Episode, Podcast } from './types';
 
@@ -167,6 +167,7 @@ async function look(since: Since, tries = 0): Promise<void> {
     }
     if (!nowSyncOn(npub) || useApp.getState().isPlaying) return;
     const what = decide(storage.heard.get(), npub, there, nowSec());
+    if (what !== 'send') repairNowPlaying(npub, r);
     if (what === 'take') return take(npub, there!, since);
     if (what === 'keep') return;
     if (all) return send(npub, true, true, r.relays);
