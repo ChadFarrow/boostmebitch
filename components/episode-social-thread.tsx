@@ -25,6 +25,26 @@ function countNotes(notes: DiscoveredNote[]): number {
 type ThreadStatus = 'loading' | 'ready' | 'error';
 type ActionState = 'idle' | 'busy' | 'done' | 'error';
 
+// Re-attach any optimistic note the incoming array doesn't already contain
+// (matched by id, anywhere in the tree) so a fresh fetch can't drop a comment
+// the user just posted to relays we don't query.
+function withMissing(arr: DiscoveredNote[], pend: DiscoveredNote[]): DiscoveredNote[] {
+  if (!pend.length || !arr.length) return arr;
+  const have = new Set<string>();
+  const collect = (ns: DiscoveredNote[]) => {
+    for (const x of ns) {
+      have.add(x.id);
+      collect(x.replies);
+    }
+  };
+  collect(arr);
+  const missing = pend.filter((p) => !have.has(p.id));
+  if (!missing.length) return arr;
+  return arr.map((n, i) =>
+    i === 0 ? { ...n, replies: [...n.replies, ...missing] } : n,
+  );
+}
+
 export function EpisodeSocialThread({
   entries,
   feedGuid,
@@ -45,7 +65,7 @@ export function EpisodeSocialThread({
   const [draft, setDraft] = useState('');
   const [sendState, setSendState] = useState<ActionState>('idle');
   const [sendErr, setSendErr] = useState<string | null>(null);
-  /** CANCEL ends a send that the signer has not answered. */
+  /** The send of the box on screen: CANCEL ends it while the signer has not answered. The next episode's box starts with none. */
   const sendStop = useRef<AbortController | null>(null);
   /** The episode on screen, for a send that ends after the next one came. */
   const shownUri = useRef(entries[0].uri);
@@ -63,26 +83,8 @@ export function EpisodeSocialThread({
     ? `https://njump.me/${encodeURIComponent(primary.uri.slice(6))}`
     : null;
 
-  // Re-attach any optimistic note the incoming array doesn't already contain
-  // (matched by id, anywhere in the tree) so a fresh fetch can't drop a comment
-  // the user just posted to relays we don't query.
-  const applyPending = useCallback((arr: DiscoveredNote[]): DiscoveredNote[] => {
-    const pend = pendingOptimistic.current;
-    if (!pend.length || !arr.length) return arr;
-    const have = new Set<string>();
-    const collect = (ns: DiscoveredNote[]) => {
-      for (const x of ns) {
-        have.add(x.id);
-        collect(x.replies);
-      }
-    };
-    collect(arr);
-    const missing = pend.filter((p) => !have.has(p.id));
-    if (!missing.length) return arr;
-    return arr.map((n, i) =>
-      i === 0 ? { ...n, replies: [...n.replies, ...missing] } : n,
-    );
-  }, []);
+  const applyPending = useCallback(
+    (arr: DiscoveredNote[]) => withMissing(arr, pendingOptimistic.current), []);
 
   // Reset the composer whenever the episode (URI) changes — not on a manual
   // reload, so a retry doesn't wipe an in-progress draft.
@@ -92,6 +94,7 @@ export function EpisodeSocialThread({
     setSendState('idle');
     setSendErr(null);
     pendingOptimistic.current = [];
+    sendStop.current = null;
     shownUri.current = primary.uri;
   }, [primary.uri]);
 
@@ -175,29 +178,28 @@ export function EpisodeSocialThread({
     if (!identity || !rootNote || !draft.trim()) return;
     setSendState('busy');
     setSendErr(null);
-    const { signal } = (sendStop.current = new AbortController());
+    const mine = (sendStop.current = new AbortController());
     try {
       const relays = resolvePublishRelays(identity);
       const { event } = await publishReply({
         parent: rootNote.rawEvent,
         content: draft.trim(),
         relays,
-        signal,
+        signal: mine.signal,
       });
       const optimistic = noteFromEvent(event, relays, identity.profile ?? null);
-      const next = (notes ?? []).map((n, i) =>
-        i === 0 ? { ...n, replies: [...n.replies, optimistic] } : n,
-      );
-      storage.socialThread.set(primary.uri, next);
+      // Not onto the `notes` of the press: the older replies can have come while the signer took its time.
+      const kept = storage.socialThread.get(primary.uri);
+      storage.socialThread.set(primary.uri, withMissing(kept?.length ? kept : notes ?? [], [optimistic]));
       if (shownUri.current !== primary.uri) return; // posted, but another episode's thread and box are here now
       pendingOptimistic.current = [...pendingOptimistic.current, optimistic];
-      setNotes(next);
-      if (signal.aborted) return; // the box was closed, and may hold other words by now
+      setNotes((now) => now && applyPending(now));
+      if (mine.signal.aborted || sendStop.current !== mine) return; // the box was closed, and may hold other words by now
       setDraft('');
       setComposerOpen(false);
       setSendState('done');
     } catch (e) {
-      if (signal.aborted || shownUri.current !== primary.uri) return;
+      if (mine.signal.aborted || sendStop.current !== mine) return;
       setSendErr(getErrorMessage(e, 'comment failed'));
       setSendState('error');
     }

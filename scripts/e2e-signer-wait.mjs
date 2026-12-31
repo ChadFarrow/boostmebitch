@@ -12,6 +12,9 @@
 //   hearts    two hearts in the wait are both in the list.
 //   twice     two presses on LIKE are one like, and one reply cannot be sent twice.
 //   cancel    CANCEL ends a reply that waits.
+//   early     a comment sent while an episode's thread still loads does not replace the older replies.
+//   nextepisode
+//             the player goes on while a comment waits: it goes out on its own thread, and the next box is left alone.
 //   signout   a press that waits ends with a sign-out, and the next account's signer gets nothing of it.
 //   gap       the first try to reach the signer failed, and the next one is planned.
 //   never     a signer that does not come: the press says so after about 10 s, and signs nothing later.
@@ -24,7 +27,7 @@
 // Every /api/* is answered here, the keys are throwaway, and the wallet pays nobody.
 // NOT HERE: a real phone and a real signer app.
 import { randomUUID } from 'node:crypto';
-import { finalizeEvent } from 'nostr-tools';
+import { finalizeEvent, nip19 } from 'nostr-tools';
 import { MINI_BAR, PICK_WEBLN, checker, exit, launchChrome, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { TRIGGER, closeHost, item, now, openDevice, person, runWorlds, show, till } from './two-devices.mjs';
@@ -48,7 +51,8 @@ async function world(section) {
   const refs = [['i', `podcast:guid:${SHOW.podcastGuid}`], ['i', `podcast:item:guid:${EPS[0].guid}`], ['k', 'podcast:guid'], ['k', 'podcast:item:guid']];
 
   const signers = createRelay({ port: 0, log: null });
-  const relay = createRelay({ port: 0, log: null });
+  let slowReplies = 0; // ms that the relay needs for the answers under a note
+  const relay = createRelay({ port: 0, log: null, reqDelay: (filters) => (filters.some((f) => f['#e']) ? slowReplies : 0) });
   const [SIGNERS, RELAY] = await Promise.all([signers, relay].map(async (r) => `ws://127.0.0.1:${await r.ready}`));
   const put = (p, kind, tags, content = '') => { const e = finalizeEvent({ kind, created_at: now() - 100, tags, content }, p.sk); relay.events.set(e.id, e); return e; };
   const out = (p, kind) => [...relay.events.values()].filter((e) => e.pubkey === p.pk && e.kind === kind);
@@ -56,6 +60,8 @@ async function world(section) {
   const me = person(); const author = person(); const payServer = person();
   const names = [put(author, 0, [], JSON.stringify({ name: 'Author', lud16: `author@${PAY}` }))];
   const post = put(author, 1, refs, 'What did you think of it?');
+  const [root] = ['The first thread', 'The next thread'].map((words, k) => { // EPS[3] and, after it in the player, EPS[4]
+    const e = put(author, 1, [], words); EPS[3 + k].socialInteract = [{ protocol: 'nostr', uri: `nostr:${nip19.noteEncode(e.id)}` }]; return e; });
   const saved = []; // the requests that save a playlist or a clip on the site
   const invoices = [];
   let storeOn = true;
@@ -96,7 +102,8 @@ async function world(section) {
 
   const d = await openDevice(browser, { name: 'phone', width: 390, signerRelay: SIGNERS, relays: [RELAY], answer, source: `
     { const Real = window.WebSocket; window.__dead = localStorage.getItem('e2e:dead') === '1';
-      window.WebSocket = class extends Real { constructor(u, p) { super(window.__dead && String(u).startsWith('${SIGNERS}') ? 'ws://127.0.0.1:9/' : u, p); } }; }
+      const inside = localStorage.getItem('e2e:inside') === '1'; // an episode's thread is read from the public relays: here that is the local one
+      window.WebSocket = class extends Real { constructor(u, p) { super(window.__dead && String(u).startsWith('${SIGNERS}') ? 'ws://127.0.0.1:9/' : inside && /^wss:/.test(u) ? '${RELAY}' : u, p); } }; }
     ${PICK_WEBLN}
     window.__paid = [];
     window.webln = { enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getBalance'] }), getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
@@ -126,6 +133,19 @@ async function world(section) {
   const likeTile = async () => { await episode(); if (!(await until(`!!${LIKE}`, 1500))) await press(labelled('More actions')); return until(`!!${LIKE} && !${LIKE}.disabled`, 20000); };
   const CARD = `document.querySelector('[data-note-id="${post.id}"]')`;
   const card = async () => { await d.open('/'); return until(`(${CARD} ? 0 : scrollBy(0, 900), !!${CARD})`, 25000); };
+
+  const PLAYER_SEL = '[data-fullscreen-player]'; const PLAYER = `document.querySelector('${PLAYER_SEL}')`;
+  const BOX = `[...document.querySelectorAll('textarea[aria-label="Comment on this episode"]')].find((x) => x.getClientRects().length)`;
+  /** EPS[3] in the full player, with EPS[4] after it in Up Next, and a comment sent on its thread. */
+  async function thread(words) {
+    await signedIn({ extra: { 'e2e:inside': '1', [`bmb:listen_queue:${me.npub}`]: JSON.stringify([3, 4].map((k) => ({ podcast: SHOW, episode: EPS[k] }))) } }); await episode(3); await press(worded('/^▶ (PLAY|RESUME)/'));
+    await until(`document.querySelector('audio')?.currentTime > 0.5`, 15000);
+    await press(`document.querySelector('${MINI_BAR} button[aria-label^="Open fullscreen player"]')`);
+    const there = await until(`document.body.innerText.includes('The first thread') && !!${labelled('Comment')}`, 15000);
+    t.ok('the thread is there', there, (await text()).slice(-500));
+    if (!there) throw new Error('no thread to comment on');
+    await press(labelled('Comment')); await until(`!!${BOX}`, 5000); await type(BOX, words); await press(worded('/^post comment$/i', PLAYER));
+  }
 
   /** The press went out while the signer was away; it comes 1.5 s later, and one signature follows. */
   async function comes(what, kind, done) {
@@ -243,6 +263,29 @@ async function world(section) {
       await press(worded('/^cancel$/i', CARD)); await wait(300); come(); await wait(4000);
       t.equal('CANCEL ends a reply that waits: nothing is signed', [d.s.kinds, out(me, 1).length], [[], 0]);
     },
+    /** An episode's own thread. The list on screen at the press is not the list when the signer comes. */
+    async early() {
+      put(payServer, 1, [['e', root.id, '', 'root'], ['p', author.pk]], 'I was here before you');
+      slowReplies = 2500;
+      await thread('Me too');
+      const old = () => js(`document.body.innerText.includes('I was here before you')`);
+      t.equal('the press came before the older replies', await old(), false);
+      t.ok('the older reply comes in the wait', await until(`document.body.innerText.includes('I was here before you')`, 8000));
+      await comes('a comment on a thread that still loads', 1, () => out(me, 1).length === 1);
+      t.equal('...and both are on screen', [await until(`document.body.innerText.includes('Me too')`, 5000), await old()], [true, true]);
+      t.equal('...and kept', await js(`['I was here before you', 'Me too'].map((w) => Object.keys(localStorage).some((k) => k.startsWith('bmb:social:') && localStorage.getItem(k).includes(w)))`), [true, true]);
+    },
+    /** The player goes on to the next episode, whose thread has the same box. */
+    async nextepisode() {
+      await thread('For the first one');
+      await press(`[...document.querySelectorAll('${PLAYER_SEL} button')].find((b) => /^Next /.test(b.getAttribute('aria-label') ?? '') && b.getClientRects().length)`);
+      t.ok('the next thread is there', await until(`document.body.innerText.includes('The next thread')`, 15000), (await text()).slice(-500));
+      await press(labelled('Comment')); await until(`!!${BOX}`, 5000); await press(worded('/^cancel$/i', PLAYER));
+      await press(labelled('Comment')); await until(`!!${BOX}`, 5000); await type(BOX, 'For the next one');
+      await comes('a comment, and CANCEL in the box of the next episode', 1, () => out(me, 1).length === 1);
+      t.equal('...it is on the thread that it was written for', out(me, 1).map((e) => [e.content, e.tags.find((x) => x[0] === 'e')?.[1]]), [['For the first one', root.id]]);
+      t.equal('...the next thread does not show it, and keeps the new words', [await js(`document.body.innerText.includes('For the first one')`), await js(`${BOX}?.value`)], [false, 'For the next one']);
+    },
     async signout() {
       const next = person();
       await signedIn({ extra: { 'e2e:extension': next.pk } }); await likeTile(); await tap(LIKE); await wait(500);
@@ -297,7 +340,7 @@ async function world(section) {
   return t.fails;
 }
 
-const fails = await runWorlds(['never', 'late', 'comment', 'reply', 'repost', 'follow', 'zap', 'favorite', 'hearts', 'nostrlist', 'sitelist', 'clip', 'twice', 'cancel', 'signout', 'gap', 'refused', 'none'], world);
+const fails = await runWorlds(['never', 'late', 'comment', 'reply', 'repost', 'follow', 'zap', 'favorite', 'hearts', 'nostrlist', 'sitelist', 'clip', 'twice', 'cancel', 'early', 'nextepisode', 'signout', 'gap', 'refused', 'none'], world);
 console.log(fails ? `\n${fails} signer-wait check(s) FAILED.` : '\nAll signer-wait checks passed.');
 closeHost();
 await exit(fails ? 1 : 0);
