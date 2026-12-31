@@ -666,10 +666,17 @@ if (section(10, 'a sign-out while the window is open')) {
   t.ok('RETRY is there', await until(`!!${RETRY} && !${RETRY}.disabled`, 5000), await sheet());
   lnurlRefuses = false;
   await js(`${RETRY}?.click()`);
-  t.ok('it says that the boost was made with another account', await until(`/made with another account/.test(${DIALOG}?.querySelector('[role="alert"]')?.innerText ?? '')`, 5000), await sheet());
+  const said = `(${DIALOG}?.querySelector('[role="alert"]')?.innerText ?? '')`;
+  await until(`!!${said}`, 5000);
+  t.equal('it says whose boost it is, and never to boost again', await js(said), 'This boost was made with another account. Only that account can send the rest.');
   await wait(1500);
   t.equal('nothing is asked of a wallet or of an address', [paid(), lnurlAsked, await js('window.__enabled')], [...before, 0]);
+  await wait(3000); // the confetti of the 400 sats has landed
   await shot('boost-other-account', true);
+  await view(390);
+  const wide = await wait(300).then(layout);
+  t.ok('390 px: no sideways overflow', wide.card[0] <= wide.card[1] && wide.page[0] <= wide.page[1], JSON.stringify(wide));
+  if (SHOTS) console.log(`       390 px: card ${wide.card}, page ${wide.page}`);
   w.close();
 }
 

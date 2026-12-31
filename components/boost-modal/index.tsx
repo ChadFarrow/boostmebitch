@@ -1166,10 +1166,11 @@ export function BoostModal(props: Props) {
   }
 
   /** True, with a line on screen, when the account that made this boost is not here any more. A
-   *  signed-out boost has none, so a sign-in to connect a wallet does not stop its RETRY. */
+   *  signed-out boost has none, so a sign-in to connect a wallet does not stop its RETRY. The line gives
+   *  no advice to boost again: a new boost pays everyone a second time. */
   function madeByAnother(sent: SentBoost): boolean {
     if (!sent.draft.npub || sent.draft.npub === draftNpub) return false;
-    setSendErr('This boost was made with another account. Close this window, then boost again.');
+    setSendErr('This boost was made with another account. Only that account can send the rest.');
     return true;
   }
 
