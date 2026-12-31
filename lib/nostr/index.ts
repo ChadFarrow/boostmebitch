@@ -124,6 +124,7 @@ export {
 
 export {
   overOwn,
+  ownWordOnly,
   FAVORITES_KIND,
   LIST_ALT,
   showId,

@@ -28,6 +28,7 @@ import {
 import {
   baselineIsTrustworthy,
   baselineSawList,
+  claimsAfterOutage,
   knownPrivate,
   privateStillHere,
   withHeldPrivate,
@@ -318,7 +319,7 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // fail independently, and a single flag across them let a good read on one
     // clear a notice the other's failure had raised. There is one event now, so
     // a partial failure is not expressible and a single flag cannot lie.
-    onOwnRelay: (alone) => agreedBefore(identity.npub, alone),
+    onOwnRelay: (alone, read) => agreedBefore(identity.npub, alone, read),
     onSynced: (baseline) => recordFavoritesBaseline(identity, baseline),
     onMayAdd: (under) => {
       if (useApp.getState().identity?.npub === identity.npub) useApp.getState().setFavoritesMayAdd(under);
@@ -364,14 +365,16 @@ export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): v
  * now wins over it (`dateOver`, own-list.ts), and the baseline of that save would then read this
  * device's own changes as taken off elsewhere. So before the first such save (`alone`) the
  * baseline is kept beside, and it counts again at the next version that a relay of the list
- * gives: what was favorited in the outage is added to that one, and what was taken off is removed.
+ * gives (`read`): what was favorited in the outage is added to that one, and what was taken off is
+ * removed. That version can also be a later one of this device: `claimsAfterOutage`.
  */
-export function agreedBefore(npub: string, alone: boolean): void {
+export function agreedBefore(npub: string, alone: boolean, read: FavoritesRead): void {
   const kept = storage.favBefore.get(npub);
   if (alone) {
     if (!kept) storage.favBefore.set(npub, storage.favBaseline.get(npub));
   } else if (kept) {
-    storeFavoritesBaseline(npub, kept);
+    const hidden = read.privateUnreadable ? null : read.privateList;
+    storeFavoritesBaseline(npub, claimsAfterOutage(kept, storage.favBaseline.get(npub), read.list, hidden));
     storage.favBefore.set(npub, null);
   }
 }

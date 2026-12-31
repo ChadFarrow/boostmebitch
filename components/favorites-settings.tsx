@@ -13,7 +13,7 @@ import {
 } from '@/lib/favorites-audit';
 import {
   fetchFavoritesList, hydrateFavorites, localFavoriteList, publishFavoritesTags, resolvePublishRelays,
-  movePrivateToPublic, overOwn, storeFavoritesBaseline, WrongSignerError,
+  movePrivateToPublic, overOwn, ownWordOnly, storeFavoritesBaseline, WrongSignerError,
 } from '@/lib/nostr';
 import {
   EMPTY_PARSED, baselineOfList, checkRestore, claimsHeldHere, massRemoval, parseFavoritesList, repairsProblem,
@@ -612,8 +612,9 @@ function RestoreBackup() {
       // state is read before anything is offered. A degraded read means the
       // panel would have to guess, and a restore panel that guesses is worse
       // than no restore.
-      const read = await fetchFavoritesList(identity.pubkey, resolvePublishRelays(identity));
-      if (!read.trustworthy) {
+      const relays = resolvePublishRelays(identity);
+      const read = await fetchFavoritesList(identity.pubkey, relays);
+      if (!read.trustworthy || ownWordOnly(read, relays.length)) {
         setMsg({
           tone: 'no',
           text: 'The relays could not be read, so this cannot say what the restore would replace. '

@@ -43,6 +43,7 @@ import {
   type ParsedList,
   type PublishReason,
   type RemovalCount,
+  absenceConfirmed,
 } from './favorites-list';
 import {
   UnattendedDecryptRefused,
@@ -453,6 +454,11 @@ export async function publishFavoritesTags(
   return note;
 }
 
+/** Only the app's own relay gave this version, and too few of the others (`asked`) answered to say
+ *  that they hold no newer one. */
+export const ownWordOnly = (read: FavoritesRead, asked: number) =>
+  read.own.alone && !absenceConfirmed({ answered: read.answered, asked });
+
 /** The send to the app's own relay of a list that was made from `read`. `alone`: only that relay
  *  gave `read`, and then the date of the new one is right after it (`dateOver`, own-list.ts). */
 export interface OwnOver { send: OwnSend | null; alone: boolean }
@@ -481,7 +487,7 @@ export interface SyncOptions {
    * relay gave, called before `onSynced`. Else: a relay of the list gave the version, called after
    * the read and before `baseline`. See `agreedBefore`.
    */
-  onOwnRelay?: (alone: boolean) => void;
+  onOwnRelay?: (alone: boolean, read: FavoritesRead) => void;
   /** Called just before `onSynced`: may a later publish that nobody pressed for add to this
    *  list (`mayAddUnasked`)? The setting that the yes is for, or null. */
   onMayAdd?: (under: FavoritesPrivacy | null) => void;
@@ -678,7 +684,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // Signed out, or another account, while the signer held the read: `local()` is
   // somebody else's list now. `runHydrate` stops at the same place.
   if (opts.stillOurs && !opts.stillOurs()) return null;
-  if (read.exists && !read.own.alone) opts.onOwnRelay?.(false);
+  if (read.exists && !read.own.alone) opts.onOwnRelay?.(false, read);
 
   // THE LIST'S OWN ANSWER OUTRANKS THIS DEVICE'S SETTING.
   //
@@ -709,6 +715,17 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   if (opts.userChose && !opts.withdraw && mode !== stored) {
     // With `covers` the half can be open: the list turned private meanwhile.
     if (read.privateUnreadable) opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : 'private-unreadable');
+    return null;
+  }
+  // WHAT MUST LEAVE EVERY RELAY: a removal, and a switch to Private while entries stand in plain
+  // text. Neither is decided on a version that the app's own relay alone gave, and neither is done
+  // when that relay alone took it. In review (2026-12-31) a removal made from its old copy, dated
+  // now, went over a newer list on every relay that came back before the signature; and a switch
+  // in an outage closed its dialog while the others still showed the whole list.
+  const takesOff = !!opts.withdraw || (mode === 'private' && !!opts.userChose && read.tags.some((t) => t[0] === 'i'));
+  if (takesOff && ownWordOnly(read, opts.relays.length)) {
+    opts.onDegraded?.('degraded');
+    console.warn('[favorites] only the own relay gave the list, so nothing is taken off');
     return null;
   }
   // The one press that makes private entries public, by its name.
@@ -1080,15 +1097,16 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // "no": `onSynced` does not run, so the baseline still lacks the change and
     // this account's next cycle publishes it under its own key, as #785 keeps
     // a mute change.
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey, opts.withdraw ? { send: afterList(overOwn(read).send), alone: false } : overOwn(read),
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey, takesOff ? { send: afterList(overOwn(read).send), alone: false } : overOwn(read),
       async () => { if (overruled()) throw new OverruledError(); });
     // Off the app's own relay alone is not "off the relays".
-    if (opts.withdraw) assertRemoved(published, 'favorites removal');
+    if (takesOff) assertRemoved(published, opts.withdraw ? 'favorites removal' : 'favorites');
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
     opts.onMayAdd?.(mayAddUnasked({ exists: true, tags: plan.tags, mode }) ? stored : null);
-    if (read.own.alone) opts.onOwnRelay?.(true);
+    // Taken off with a relay of the list: these claims are the agreed ones, and no older ones count.
+    if (read.own.alone) opts.onOwnRelay?.(!takesOff, read);
     opts.onSynced(claims);
     // Our own write: the next load reads these exact bytes back, and must not
     // spend a signer request to learn what it just encrypted.

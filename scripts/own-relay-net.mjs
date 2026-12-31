@@ -90,11 +90,14 @@ export const beWho = (sk) => { who = sk; };
 /** What was signed for the list of this case. The settings of the site go out beside any other. */
 export let signed = 0;
 let ours = '';
-export const countFor = (e) => { ours = slot(e); signed = 0; };
+export const countFor = (e) => { ours = slot(e); signed = 0; atSign = null; };
+/** `job` runs once, while the signer has the next request for that list. */
+export const atNextSign = (job) => { atSign = job; };
+let atSign = null;
 export const box = (sk) => nip44.v2.utils.getConversationKey(sk, getPublicKey(sk));
 globalThis.nostr = {
   getPublicKey: async () => getPublicKey(who),
-  signEvent: async (e) => { if (slot({ ...e, pubkey: getPublicKey(who) }) === ours) signed += 1; said.push(`signed ${JSON.stringify(e).slice(0, 150)}`); return finalizeEvent(e, who); },
+  signEvent: async (e) => { if (slot({ ...e, pubkey: getPublicKey(who) }) === ours) { signed += 1; const job = atSign; atSign = null; await job?.(); } said.push(`signed ${JSON.stringify(e).slice(0, 150)}`); return finalizeEvent(e, who); },
   nip44: { encrypt: async (_, text) => nip44.v2.encrypt(text, box(who)), decrypt: async (_, text) => nip44.v2.decrypt(text, box(who)) },
 };
 

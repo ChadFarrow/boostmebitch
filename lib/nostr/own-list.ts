@@ -11,7 +11,9 @@
  * are never decided by this relay alone:
  *   - "there is no list". On 2026-11-18 a sign-in put 2 favorites in the place of 81, because
  *     one relay said "none". So its "none" is no answer for anybody who counts answers;
- *   - "the list is removed": a relay of the list must have taken the empty version;
+ *   - "it is off Nostr": a removal, and a switch of the favorites to Private. A relay of the list
+ *     must have taken it. For the favorites, which other apps write too, enough of them must also
+ *     have answered the read (`ownWordOnly`, favorites.ts);
  *   - what goes over ITS copy: nothing does before it answered, or when that copy is newer than
  *     the version that the new one was made from.
  *
@@ -63,7 +65,7 @@ export interface ListRead extends ListLook {
   /** How many relays OF THE LIST answered, and which. */
   answered: number;
   answeredRelays: string[];
-  /** Not one relay of the list was there. */
+  /** Not one relay of the list answered. */
   outage: boolean;
   /** Each relay of the list that was there did answer. */
   complete: boolean;
@@ -104,7 +106,7 @@ export async function readList(relays: string[], name: ListName, all: boolean, m
   const answered = answeredRelays.length;
   return {
     event, copies, own: { held, silent: !!url && (old || said === undefined), alone: !!event && !copies.some((c) => c.event.id === event.id), later },
-    answered, answeredRelays, outage: !reached,
+    answered, answeredRelays, outage: !answered,
     complete: readIsTrustworthy({ eventInHand: false, reached, answered }),
     trustworthy: readIsTrustworthy({ eventInHand: !!event, reached, answered }),
   };
