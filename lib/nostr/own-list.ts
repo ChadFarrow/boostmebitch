@@ -19,7 +19,7 @@ import type { Event } from 'nostr-tools';
 import { OWN_RELAY } from '../beta';
 import { storage } from '../storage';
 import { fetchLatestEventDetailed, newestPerRelay } from './event-queries';
-import { OWN_READ_WAIT_MS, ownRelay, sendOnce, waitBeside, type OwnSend } from './own-relay';
+import { OWN_READ_WAIT_MS, ownRelay, refused, sendOnce, waitBeside, type OwnSend } from './own-relay';
 import { withPool } from './pool';
 import { NoRelayAcceptedError, publishSignedEvent, type PublishedNote } from './publish';
 import { readIsTrustworthy, supersedes } from './read-trust';
@@ -120,7 +120,7 @@ export function sendOverOwn({ later }: OwnCopy, base: Version | null | undefined
       console.info(`[own-relay] kind ${signed.kind} does not go there:`, there ? 'it holds a newer version' : 'it did not answer');
       return false;
     }
-    return sendOnce(pool, url, signed);
+    return !refused.has(signed.id) && sendOnce(pool, url, signed);
   };
 }
 

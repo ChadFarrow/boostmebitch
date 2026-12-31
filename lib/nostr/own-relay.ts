@@ -28,17 +28,18 @@ export type OwnSend = (pool: SimplePool, signed: Event) => Promise<boolean>;
 
 /** The sends of this tab by event id, the last `MAX_SENT` of them. */
 const sent = new Map<string, Promise<boolean>>();
-/** What it will never take: "blocked" and "invalid" are its last word on an event. */
-const refused = new Set<string>();
+/** The ids that it said "blocked" or "invalid" to. For a LIST that is its last word (own-list.ts).
+ *  Not for a post: a boost note is blocked until its receipt is there. */
+export const refused = new Set<string>();
 const MAX_SENT = 200;
 
 /**
  * Send one event there, once. A second send of an id waits for the first one: nostr-tools keeps
  * ONE waiting publish per event id and relay, so two at a time leave the first with no answer.
- * It goes out again only when the first did not get there, and never after a refusal for good.
+ * It goes out again only when the first did not get there.
  */
 export function sendOnce(pool: SimplePool, url: string, e: Event): Promise<boolean> {
-  const run = (sent.get(e.id) ?? Promise.resolve(false)).then((took) => took || (!refused.has(e.id) && pool.publish([url], e)[0].then(
+  const run = (sent.get(e.id) ?? Promise.resolve(false)).then((took) => took || pool.publish([url], e)[0].then(
     () => true,
     (why: unknown) => {
       const said = why instanceof Error ? why.message : String(why);
@@ -46,7 +47,7 @@ export function sendOnce(pool: SimplePool, url: string, e: Event): Promise<boole
       console.info(`[own-relay] did not take kind ${e.kind}:`, said);
       return false;
     },
-  )));
+  ));
   sent.delete(e.id);
   sent.set(e.id, run);
   if (sent.size > MAX_SENT) sent.delete(sent.keys().next().value!);
