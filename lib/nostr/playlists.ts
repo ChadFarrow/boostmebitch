@@ -367,6 +367,9 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
   return { base: { createdAt: ev.created_at, id: ev.id } };
 }
 
+/** Nobody can say "it is not there": a relay did not answer, the app's own one included. */
+const cannotTell = (r: NostrPlaylistRead): boolean => r.state === 'unreadable' || (r.state === 'missing' && !!r.ownSilent);
+
 /** What the playlist form knows about a playlist's own entry on Nostr. */
 export type NostrEntry = 'on-nostr' | 'not-on-nostr' | 'unknown';
 
@@ -388,7 +391,7 @@ export async function playlistOnNostr(pubkey: string, d: string): Promise<NostrE
 export async function playlistEntry(pubkey: string, d: string, now?: PointerDraft):
   Promise<{ state: NostrEntry; current: boolean }> {
   const r = await readOwn(pubkey, d);
-  if (r.state !== 'found') return { state: r.state === 'unreadable' ? 'unknown' : 'not-on-nostr', current: false };
+  if (r.state !== 'found') return { state: cannotTell(r) ? 'unknown' : 'not-on-nostr', current: false };
   const image = r.event.tags.find((t) => t[0] === 'image')?.[1] ?? null;
   return { state: 'on-nostr', current: !!now && pointerIsCurrent(r.event, now) && image === now.image };
 }
@@ -417,7 +420,7 @@ export async function deleteNostrAddress(d: string, identity: NostrIdentity, sig
   const r = await readOwn(identity.pubkey, d);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes, unless told not to.
-  const unread = r.state === 'unreadable' || (r.state === 'missing' && r.ownSilent);
+  const unread = cannotTell(r);
   if (opts.onlyIfPresent && !unread && (r.state === 'missing' || r.state === 'deleted')) return 'none';
   if (opts.unread === 'skip' && unread) return 'unknown';
   const also = r.state === 'found' ? r.answered : [];

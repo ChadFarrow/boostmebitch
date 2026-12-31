@@ -27,7 +27,7 @@ export const OWN = 'wss://relay.boostmebitch.com';
 export const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
 /** More addresses that some list asks. They hold nothing and take nothing, like a relay that
  *  refuses the kind. */
-export const MORE = ['wss://relay.ditto.pub', 'wss://chadf.nostr1.com', 'wss://purplepag.es', 'wss://relay.onlyboosts.social'];
+export const MORE = ['wss://relay.ditto.pub', 'wss://chadf.nostr1.com', 'wss://purplepag.es', 'wss://relay.onlyboosts.social', 'wss://relay.zap.stream', 'wss://nostr.wine'];
 const GONE = 'ws://127.0.0.1:9';
 export const net = new Map(); // address → { url, relay, mode: 'ok' | 'gone' | 'silent' | 'late' | 'soon', got }
 for (const at of [OWN, ...FOUR, ...MORE]) {

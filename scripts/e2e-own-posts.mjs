@@ -75,6 +75,7 @@ const { fetchEpisodeLikes, publishEpisodeLike, publishEpisodeUnlike } = await im
 const { tallyLikes } = await import('../lib/nostr/like-tally.ts');
 const { fetchEpisodeNotes, fetchProfilesFor } = await import('../lib/nostr/discover.ts');
 const { fetchProfile, fetchProfileDetailed } = await import('../lib/nostr/profile.ts');
+const { resolveStreamV4V } = await import('../lib/nostr/live-streams.ts');
 const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const { besideOwn } = await import('../lib/nostr/relays.ts');
 const pl = await import('../lib/nostr/playlists.ts');
@@ -401,8 +402,9 @@ const CASES = {
     await w.send();
     await on([OWN], w.note.id);
     await network({ own: 'silent' });
-    t.equal('nobody says that it was not on Nostr', await press('skip'), 'unknown');
-    t.equal('REMOVE IT ANYWAY: the others take the removal', [await press('delete'), FOUR.every((r) => got(r, 5).length > 0)], ['sent', true]);
+    t.equal('the edit form cannot say that it is not on Nostr', await pl.playlistOnNostr(me.id.pubkey, w.d), 'unknown');
+    t.equal('...nor can its DELETE', await press('skip'), 'unknown');
+    t.equal('REMOVE IT FROM NOSTR: the others take the removal', [await press('delete'), FOUR.every((r) => got(r, 5).length > 0)], ['sent', true]);
     await network({});
     await sendRemovals(me.id.pubkey);
     t.ok('...and this relay gets it when it is back', await until(() => !w.serves(OWN)));
@@ -659,6 +661,8 @@ if (!ONLY.length || ONLY.includes('rest')) {
     t.equal('...but the read that a payment is made on does not take it', (await fetchProfileDetailed(b.id.pubkey)).profile, null);
     const all = await fetchProfilesFor([b.id.pubkey, c.id.pubkey]);
     t.equal('...also those of a feed, and never one that its key did not sign', [all.get(b.id.pubkey)?.name, all.has(c.id.pubkey)], ['bob', false]);
+    // `resolveStreamV4V` takes a cached profile with no read, so the cache must not have the index's.
+    t.equal('...and a boost of their live stream does not take the address of the index', await resolveStreamV4V({ payees: [a, b].map((p) => ({ pubkey: p.id.pubkey, weight: 50 })) }), { value: null, trustworthy: false });
     const quietOne = person();
     kind0.set(quietOne.id.pubkey, named(quietOne, 'dan'));
     const note = finalizeEvent({ kind: 1, created_at: nowSec() - 60, content: 'Great', tags: [['i', `podcast:item:guid:${ITEM}-names`], ['k', 'podcast:item:guid'], ['t', 'boostagram'], clientTag()] }, quietOne.sk);

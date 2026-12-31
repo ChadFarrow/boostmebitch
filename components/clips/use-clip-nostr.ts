@@ -233,7 +233,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       const own = new Map(r?.own ?? []); const notes = new Map(r?.notes ?? []);
       if (did.clip) own.set(id, did.clip);
       if (did.notes) notes.set(id, did.notes);
-      return { own, notes, complete: r?.complete ?? false };
+      return { ...r, own, notes, complete: r?.complete ?? false };
     });
   };
 
