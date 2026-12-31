@@ -364,6 +364,9 @@ export interface CollectResult {
   /** At least one event arrived. A false here on a multi-author batch means a
    *  network blackout, not "none of these authors has a profile". */
   gotAnyEvent: boolean;
+  /** `maxWait` ended it. `allEosed` does not say so: the close of the subscriptions makes the
+   *  library report the aggregate EOSE too. */
+  timedOut: boolean;
 }
 
 /**
@@ -413,6 +416,7 @@ export async function collectEventsByAuthors(
   const seenAuthors = new Set<string>();
   const want = new Set(expectedAuthors);
   let allEosed = false;
+  let timedOut = false;
 
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -433,7 +437,7 @@ export async function collectEventsByAuthors(
       quietTimer = setTimeout(finish, quietMs);
     };
 
-    const hardTimer = setTimeout(finish, maxWait);
+    const hardTimer = setTimeout(() => { timedOut = true; finish(); }, maxWait);
     // Defense in depth: a malformed relay URL in `relays` makes nostr-tools'
     // normalizeURL throw synchronously inside subscribeMany. Callers should
     // sanitizeRelays their hint sets, but if one slips through we resolve with
@@ -470,7 +474,7 @@ export async function collectEventsByAuthors(
     }
   });
 
-  return { events: Array.from(byId.values()), allEosed, gotAnyEvent: byId.size > 0 };
+  return { events: Array.from(byId.values()), allEosed, gotAnyEvent: byId.size > 0, timedOut };
 }
 
 /**

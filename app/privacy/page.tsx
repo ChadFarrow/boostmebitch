@@ -210,16 +210,17 @@ export default function PrivacyPage() {
           {OWN_RELAY && (
             <li>
               <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
-              when you post a boost note, your browser also sends it there, with a public record
-              of the amount, also when you post as Anonymous. Your browser also reads boost notes
-              from there, when you open a page that shows them. If you are signed in, the relay
-              also keeps a copy of what you save to Nostr: your favorites, your settings
+              when you post about a podcast to Nostr, your browser also sends the post there: a boost
+              note, a comment, an answer, a like or a playlist{IS_ALPHA && ', and also a clip or a record of streamed sats'}.
+              A boost note goes with a public record of the amount, also when you post as Anonymous.
+              Your browser also reads such posts from there, when you open a page that shows them. If
+              you are signed in, the relay also keeps a copy of what you save to Nostr: your favorites, your settings
               {IS_ALPHA && ' and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
               Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
               relay can see that your account has such a list, how big it is and when it changed.
               That is the same on every Nostr relay. Public favorites are public here too. The
               relay sees your IP address and does not store it. Your wallet backups do not go
-              there. When you remove a list from Nostr, the relay deletes it, and it is gone from
+              there. When you remove something from Nostr, the relay deletes it, and it is gone from
               our backups after 14 days at most.
             </li>
           )}

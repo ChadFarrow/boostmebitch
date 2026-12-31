@@ -1234,9 +1234,11 @@ async function fetchProfiles(
   if (onPartial && out.size) onPartial(out);
 
   let missing = toFetch.filter((p) => !out.has(p));
-  // 2b. Not one relay of the list is there: the read index knows the people who boosted. A dynamic
-  //     import, because that file takes `assembleFromBundle` from this one.
-  if (OWN_RELAY && missing.length && !anyConnected(pool, relays)) {
+  // 2b. Not one relay of the list is there, or none said a word in all that time: the read index
+  //     knows the people who boosted. A dynamic import, because that file takes
+  //     `assembleFromBundle` from this one.
+  const silent = !firstRes.gotAnyEvent && firstRes.timedOut;
+  if (OWN_RELAY && missing.length && (silent || !anyConnected(pool, relays))) {
     const { indexProfiles } = await import('./index-client');
     for (const [pubkey, profile] of await indexProfiles(missing)) out.set(pubkey, profile);
     if (onPartial && out.size) onPartial(out);

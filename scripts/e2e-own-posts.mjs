@@ -382,6 +382,15 @@ if (!ONLY.length || ONLY.includes('rest')) {
     t.equal('...but the read that a payment is made on does not take it', (await fetchProfileDetailed(b.id.pubkey)).profile, null);
     const all = await fetchProfilesFor([b.id.pubkey, c.id.pubkey]);
     t.equal('...also those of a feed, and never one that its key did not sign', [all.get(b.id.pubkey)?.name, all.has(c.id.pubkey)], ['bob', false]);
+    const quietOne = person();
+    kind0.set(quietOne.id.pubkey, named(quietOne, 'dan'));
+    const note = finalizeEvent({ kind: 1, created_at: nowSec() - 60, content: 'Great', tags: [['i', `podcast:item:guid:${ITEM}-names`], ['k', 'podcast:item:guid'], ['t', 'boostagram'], clientTag()] }, quietOne.sk);
+    if (!REAL) {
+      hold(OWN, note);
+      await network({ others: 'silent' });
+      const seen = (await fetchEpisodeNotes(`${ITEM}-names`)).find((n) => n.id === note.id);
+      t.equal('relays that connect and say nothing: the note of this relay has its name too', seen?.author?.name ?? seen?.author?.display_name ?? null, 'dan');
+    }
   }
 
   console.log('\n--- The main site and beta ---');
