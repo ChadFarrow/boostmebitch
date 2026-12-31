@@ -105,8 +105,10 @@ const song = (n, title, startTime, duration) => ({
 const SONGS = [song(1, 'Song A', 30, 60), song(2, 'Song B', 90, 60)];
 /** Its feed is in no directory: it can be private. */
 const UNKNOWN = [song(9, 'Song X', 30, 60)];
+/** Two parts of the show with a song between them, each a minute. */
+const TALK = [song(1, 'Song A', 60, 60)];
 const listed = (windows) => windows.map(({ value: _, feedMedium: __, ...w }) => w);
-const EPISODES = [item(SHOW, 0, 'Record item 0', { valueTimeSplits: listed(SONGS) }), item(SHOW, 1, 'Record item 1'), item(SHOW, 2, 'Record item 2', { valueTimeSplits: listed(UNKNOWN) })];
+const EPISODES = [item(SHOW, 0, 'Record item 0', { valueTimeSplits: listed(SONGS) }), item(SHOW, 1, 'Record item 1'), item(SHOW, 2, 'Record item 2', { valueTimeSplits: listed(UNKNOWN) }), item(SHOW, 4, 'Record item 4', { valueTimeSplits: listed(TALK) })];
 const TRACKS = [item(ALBUM, 5, 'Record song 5')];
 const ROWS = [item({ id: 901011, podcastGuid: uuid(31), value: pays(['Track', 41]) }, 7, 'Record track 7')];
 const MEMBERS = [item(SECRET, 8, 'Members item 8', { valueTimeSplits: listed(SONGS) })];
@@ -184,7 +186,7 @@ page.on(async (m) => {
     const at = [[ALBUM, TRACKS], [LIST, []], [SECRET, MEMBERS]].find(([f, items]) => is(f) || items.includes(ep)) ?? [SHOW, EPISODES];
     const answers = {
       '/api/by-guid': { podcast: SECRET }, '/api/feed': { podcast: at[0], episodes: at[1] }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/audio-probe': { status: 206 },
-      '/api/value-splits': { splits: ep === EPISODES[0] || ep === MEMBERS[0] || copy ? SONGS : ep === EPISODES[2] ? UNKNOWN : [] },
+      '/api/value-splits': { splits: ep === EPISODES[0] || ep === MEMBERS[0] || copy ? SONGS : ep === EPISODES[2] ? UNKNOWN : ep === EPISODES[3] ? TALK : [] },
       '/api/remote-item': { artist: `Artist of ${[...SONGS, ...UNKNOWN].find((s) => q.includes(s.remoteItem.itemGuid))?.title ?? 'Track'}` },
       '/api/item-value': { read: true, value: (copy ? SHOW : ep)?.value ?? null, valueTimeSplits: copy ? listed(SONGS) : ep?.valueTimeSplits },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [] },
@@ -197,6 +199,12 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   ${SEEN_WHATS_NEW}
   ${PICK_WEBLN}
   ${SOUND}
+  // Each look at the clock is a millisecond later than the one before, as on a busy phone. The
+  // engine looked twice when it opened an item, and the first record then had no session (Chad's
+  // own record of 2026-12-30). On a fast machine the two looks are mostly the same millisecond.
+  const Clock = window.Date; let last = 0;
+  const next = () => (last = Math.max(Clock.now(), last + 1));
+  window.Date = new Proxy(Clock, { get: (t, k) => (k === 'now' ? next : Reflect.get(t, k)), construct: (t, a) => (a.length ? Reflect.construct(t, a) : new t(next())), apply: () => new Clock(next()).toString() });
   const hidden = () => sessionStorage.getItem('e2e:hidden') === '1';
   Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get() { return hidden() ? 'hidden' : 'visible'; } });
   const waiting = new Map(); let n = 0;
@@ -343,6 +351,24 @@ const SECTIONS = {
     await hearAndPay(20);
     same(t, 'a track of a playlist');
     t.equal('...its own feed is paid, and the playlist comes last', of(records()[0]), `guid:${uuid(31)} item:guid:${uuid(107)} guid:${LIST.podcastGuid}`);
+  },
+  /** Per track, the talk of the show pays at its end like a song (Chad, 2026-12-30: "Talking too"). */
+  async pertrack(t) {
+    await begin(signedIn(ME, { 'bmb:stream_mode': 'track', 'bmb:stream_amount': '200' }), SHOW, 'Record item 4');
+    const from = await js('Math.floor(Date.now() / 1000)');
+    await skip(125_000);
+    await settled(0);
+    const got = records();
+    same(t, 'the talk and the song after it');
+    const [talk] = got.filter((e) => of(e) === IN(4));
+    const [a] = got.filter((e) => of(e) === `${SONG(1)} ${IN(4)}`);
+    t.equal('one record each, and no other', [!!talk, !!a, got.length], [true, true, 2]);
+    if (!talk || !a) return;
+    t.equal('the talk names the show and the episode, and no song', [talk.tags.map((x) => x[0]).join(' '), tag(talk, 'action'), tag(talk, 'amount')], ['i i k k amount action start end position session app name r alt', 'stream', '200000']);
+    const time = (e) => [Number(tag(e, 'start')) - from, Number(tag(e, 'end')) - from];
+    const near = (x, y) => Math.abs(x - y) <= 4;
+    t.ok('...from its own start to its own end', near(time(talk)[0], 0) && near(time(talk)[1], 60), String(time(talk)));
+    t.ok('the song too', near(time(a)[0], 60) && near(time(a)[1], 120), String(time(a)));
   },
   /** A record says that sats arrived, so only a wallet's yes makes one. */
   async fails(t) {

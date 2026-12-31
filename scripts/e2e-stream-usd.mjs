@@ -106,12 +106,10 @@ async function typeInto(text, { clear = true } = {}) {
   for (const ch of text) { await send('Input.insertText', { text: ch }); await wait(30); }
   await wait(150);
 }
-/** One amount on and the other one off, by their own switches; the section then types in that row. */
+/** This amount on, by its own switch, which turns the other one off; the section then types in that row. */
 async function only(u) {
-  for (const [row, want] of [[u, true], [u === 'rate' ? 'track' : 'rate', false]]) {
-    if (await js(`${part('[role="switch"]', row)}.getAttribute('aria-checked') === 'true'`) !== want) await tap(part('[role="switch"]', row));
-    await wait(200);
-  }
+  if (!await js(`${part('[role="switch"]', u)}.getAttribute('aria-checked') === 'true'`)) await tap(part('[role="switch"]', u));
+  await wait(200);
   unit = u;
 }
 const stored = () => js(`JSON.stringify(Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream')).sort().map((k) => [k, localStorage.getItem(k)])))`);

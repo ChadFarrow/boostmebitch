@@ -146,8 +146,9 @@ const TONE_ON: Record<RowTone, string> = {
 
 /** The ON/OFF box: the one look of a switch in the menus, the wallet window and the settings page.
  *  ON is pink (Chad, 2026-12-27: "have the pink like the other ones do on other tabs"), and yellow
- *  only where the switch spends sats. */
-export function OnOffBox({ on, tone = 'nostr' }: { on: boolean; tone?: RowTone }) {
+ *  only where the switch spends sats. `idleWord`: it is on, under a main switch that is off, so
+ *  nothing happens now. Then it has that word and a dashed grey border, never the look of ON. */
+export function OnOffBox({ on, tone = 'nostr', idleWord }: { on: boolean; tone?: RowTone; idleWord?: string }) {
   const page = useContext(PageRows);
   return (
     <span
@@ -155,9 +156,9 @@ export function OnOffBox({ on, tone = 'nostr' }: { on: boolean; tone?: RowTone }
       data-row-onoff
       className={`shrink-0 font-mono uppercase tracking-wider rounded border text-center ${
         page ? 'text-xs px-2 py-1 min-w-[2.75rem]' : 'text-[11px] px-1.5 py-0.5'
-      } ${on ? TONE_ON[tone] : 'border-bone/40 text-muted'}`}
+      } ${on && !idleWord ? TONE_ON[tone] : `border-bone/40 text-muted ${on ? 'border-dashed' : ''}`}`}
     >
-      {on ? 'On' : 'Off'}
+      {on ? idleWord ?? 'On' : 'Off'}
     </span>
   );
 }

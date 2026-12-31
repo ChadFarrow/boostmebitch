@@ -42,15 +42,22 @@ export interface LiveBlock {
    * Observed live: `'music'` for songs, `'chapter'` for the host's own segments
    * (promos, a PayPal link, a phone number, shared photos), `'podcast'` for the
    * show's default block. Load-bearing for per-track streaming, which pays a
-   * fixed amount per target change: on one 71-minute broadcast 10 of 17 changes
-   * were `chapter`, so paying them a song's worth sent two thirds of the money
-   * to pictures. Absent on every non-Split-Kit source, and absent must stay
+   * fixed amount per block: on one 71-minute broadcast 10 of 17 changes were
+   * `chapter`, two of them photos 16 seconds apart, so what is not `music` must
+   * have played for 30 seconds, and segments in a row that pay the same people
+   * are one block (`segmentPayees`, streaming.ts). Absent on every non-Split-Kit source, and absent must stay
    * ELIGIBLE — album valueTimeSplits carry no type and are all genuine tracks.
    */
   type?: string;
 }
 
-type Handler = (block: LiveBlock | null) => void;
+/**
+ * What a channel with no payee for us says. `default`: the show's own block plays. `nobody`: a block
+ * that names nobody to pay. `silent`: nothing that we can read, or the channel is out. The first two
+ * are answers, so what played before is over; the third is none.
+ */
+export type NoPayee = 'default' | 'nobody' | 'silent';
+type Handler = (block: LiveBlock | null, why: NoPayee) => void;
 
 /**
  * Split Kit's `split` is a percentage its own sender divides by 100, while a
@@ -122,6 +129,26 @@ export function parseLiveBlock(data: unknown): LiveBlock | null {
   };
 }
 
+/** Why a message names nobody to pay (`parseLiveBlock` is null). An empty object is Split Kit's
+ *  "back to the show's default block". */
+export function noPayee(data: unknown): NoPayee {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return 'silent';
+  return Object.keys(data).length === 0 ? 'default' : 'nobody';
+}
+
+export const LIVE_DROP_HOLD_MS = 60_000;
+
+/**
+ * The channel dropped at `droppedMs` (0 = it did not), and the feed names another block than the
+ * one that plays. A channel is back in seconds as a rule, and the feed of a show that has one can
+ * name an old song for hours: that song ended the talk and paid it, and the talk paid AGAIN once
+ * the channel was back (security review of #1142). So for a minute what plays goes on. After it
+ * the feed is all there is.
+ */
+export function dropHolds(droppedMs: number, nowMs: number, feedKey: string, playsKey: string | undefined): boolean {
+  return nowMs - droppedMs < LIVE_DROP_HOLD_MS && feedKey !== playsKey;
+}
+
 /**
  * Connect to a show's live-value channel. Returns a disposer.
  *
@@ -158,17 +185,17 @@ export function connectLiveValue(uri: string, onBlock: Handler): () => void {
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] remoteValue payload:', data);
         }
-        onBlock(parseLiveBlock(data));
+        onBlock(parseLiveBlock(data), noPayee(data));
       });
       s.on('connect_error', (e: Error) => {
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] socket connect_error:', e?.message ?? e);
         }
-        if (!disposed) onBlock(null);
+        if (!disposed) onBlock(null, 'silent');
       });
     } catch {
       // Import or connect failed — the RSS fallback owns it from here.
-      if (!disposed) onBlock(null);
+      if (!disposed) onBlock(null, 'silent');
     }
   })();
 
