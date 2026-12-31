@@ -417,6 +417,22 @@ const CASES = {
     t.equal('all answer, and it is nowhere: both say so', [await opened(), await saved()], ['This playlist was not found on the relays', 'PlaylistGoneError']);
     t.equal('...and nothing is signed', [await press('delete'), FIVE.flatMap((r) => net.get(r).got).length], ['none', 0]);
     t.ok('...nor remembered as a removal that failed', !storage.askedGone.has(`32333:${me.id.pubkey}:${w.d}`));
+
+    // Removed everywhere, then saved again in an outage: this relay alone has the new version, and is silent.
+    await w.fresh();
+    await w.send();
+    await on(FIVE, w.note.id);
+    const v1 = net.get(OWN).relay.events.get(w.note.id);
+    await w.post.remove(w);
+    await until(() => FOUR.every((r) => !w.serves(r)));
+    const v2 = finalizeEvent({ kind: v1.kind, created_at: v1.created_at + 600, content: v1.content, tags: v1.tags }, me.sk);
+    hold(OWN, v2);
+    await network({ own: 'silent' });
+    await press('skip');
+    await network({});
+    await w.shows();
+    await quiet();
+    t.equal('asked to go while this relay is silent: a look does not send its version to the others', FOUR.filter((r) => net.get(r).got.some((e) => e.id === v2.id)), []);
   },
   /** Two outages in one tab: what was saved in the second one goes to the others too. */
   async twice(w) {

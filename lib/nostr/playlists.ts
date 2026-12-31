@@ -422,7 +422,8 @@ export async function deleteNostrAddress(d: string, identity: NostrIdentity, sig
   // gets no tombstone; a read that could not finish still deletes, unless told not to.
   const unread = cannotTell(r);
   if (opts.onlyIfPresent && !unread && (r.state === 'missing' || r.state === 'deleted')) {
-    storage.askedGone.set(address, false); // it stands nowhere, so there is nothing to hold back
+    // Nobody has it, nor a removal of it, and the app's own relay answered: nothing to hold back.
+    if (r.state === 'missing' && r.at === undefined) storage.askedGone.set(address, false);
     return 'none';
   }
   if (opts.unread === 'skip' && unread) return 'unknown';
