@@ -199,6 +199,8 @@ request, because `askSignerOnce` covers only what is called before the first `aw
 - **"On its way" is a fact, not a hope** (`signerOnItsWay`, `auth.ts`): a restore runs, or its next try is
   planned. No signer, a signer that said no, a ladder that is over: the press says so at once, as before.
   `waitForListSigner()` is not enough for it: between two tries no restore runs, and it answers no there.
+  A key that this app holds and that did not open yet (a locked phone) counts too: a press waits for its
+  next read, and says after 10 s that nothing signed.
 - **A press belongs to the session that made it.** The wait ends when the person signs out, or when the
   account or the kind of signer changes. A sign-in installs its signer BEFORE `newSession()`, so the
   session number alone lets the next account's signer through: the key of the signer that came is compared
@@ -212,7 +214,8 @@ request, because `askSignerOnce` covers only what is called before the first `aw
 - A request that nobody pressed (`askSignerOnce`) waits for nothing here. Those look for the signer
   themselves, and a request after the wait would no longer be the "once" that they ask for.
 
-Pinned by `npm run e2e:signerwait`, and `e2e:outage` presses without a look for the signer.
+Pinned by `npm run e2e:signerwait`; `e2e:outage` presses without a look for the signer, and
+`e2e:lockedphone` (section 7) has the key that opens during the wait.
 
 ### A bunker that answers with an error is not a bunker that is gone
 
