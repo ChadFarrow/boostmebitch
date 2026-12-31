@@ -1,8 +1,8 @@
 import { nip19, type Event, type Filter } from 'nostr-tools';
-import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
+import { withOneUsePool, withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS, QUERY_MAX_WAIT_MS } from './pool';
 import { collectEventsByAuthors, collectEventsDetailed, newestPerAuthor, type PerAuthorRead } from './event-queries';
 import { bare } from './boost-relay';
-import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
+import { besideOwn, DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays, writeRelaysOf } from './relays';
 import { readIsTrustworthy, supersedes } from './read-trust';
 import { storage } from '../storage';
 import { fnvHash, isHlsUrl } from '../util';
@@ -583,16 +583,42 @@ interface PayeeRead {
 const PAYEES_PER_ASK = 100;
 /** Questions at once to the base relays. They keep 20 subscriptions a connection. */
 const ASKS_AT_ONCE = 4;
-/** Relays that only a show names, in one read. Anybody can publish a show that names many. */
+/** Relays that the shows name, in one read, and as many of the people's own lists. Anybody can
+ *  publish an event that names many. */
 const MAX_NAMED_RELAYS = 20;
+/** Letters of the address of such a relay. */
+const MAX_RELAY_URL = 256;
 /** Not asked, or the question failed: that somebody is not in it says nothing. */
 const UNASKED: PerAuthorRead = { newest: new Map(), reached: 1, answered: 0 };
+const saysNone = ({ reached, answered }: PerAuthorRead) => readIsTrustworthy({ eventInHand: false, reached, answered });
+
+/** The newest profiles on relays that an event names, one question to each relay about the people
+ *  it is named for. `MAX_NAMED_RELAYS` in all its calls together: the others stay `UNASKED`. */
+function namedRelays() {
+  const asked = new Set<string>();
+  return (pairs: { relay: string; pubkey: string }[]) => {
+    const groups = new Map<string, Set<string>>();
+    for (const { relay, pubkey } of pairs) {
+      if (!asked.has(relay) && asked.size >= MAX_NAMED_RELAYS) continue;
+      asked.add(relay);
+      const group = groups.get(relay) ?? new Set();
+      if (group.size < PAYEES_PER_ASK) groups.set(relay, group.add(pubkey));
+    }
+    const reads = new Map<string, Promise<PerAuthorRead>>();
+    for (const [relay, group] of groups) {
+      const read = newestPerAuthor([relay], 0, [...group], QUERY_MAX_WAIT_MS, withOneUsePool).catch(() => UNASKED);
+      for (const pubkey of group) reads.set(`${relay} ${pubkey}`, read);
+    }
+    return (relay: string, pubkey: string) => reads.get(`${relay} ${pubkey}`) ?? Promise.resolve(UNASKED);
+  };
+}
 
 /**
  * Where these people are paid: the newest kind:0 of each that the relays hold. The questions go out
  * here, for a whole list of shows together, and the answer is a function to ask for one payee. It
  * waits for the base relays and for the relay that the show names for THIS payee, so a slow relay
- * that one show names holds back that show alone.
+ * that one show names holds back that show alone. When no base relay has the profile, the relays of
+ * the person's own list (NIP-65) are asked too.
  *
  * **Never from `storage.profile`.** That cache is for names and pictures: the read index fills it
  * too, and it keeps no date. What a relay said is kept in `storage.payee`. It answers when no relay
@@ -600,54 +626,72 @@ const UNASKED: PerAuthorRead = { newest: new Map(), reached: 1, answered: 0 };
  */
 export function readPayees(payees: readonly LivePayee[]): (payee: LivePayee) => Promise<PayeeRead> {
   const base = sanitizeRelays([...LIVE_STREAM_RELAYS, ...PROFILE_RELAYS]);
-  const namedBy = ({ relay }: LivePayee) => sanitizeRelays(relay ? [bare(relay)] : []).find((r) => !base.includes(r));
-  const ask = (relays: string[], people: string[]) => newestPerAuthor(relays, 0, people).catch(() => UNASKED);
+  /** These relays without the base ones, each in one spelling. */
+  const beside = (urls: string[]) => sanitizeRelays(besideOwn(urls.filter((u) => u.length <= MAX_RELAY_URL).map(bare))).filter((r) => !base.includes(r));
+  const ask = (kind: number, people: string[]) => newestPerAuthor(base, kind, people).catch(() => UNASKED);
+
+  const askOwn = namedRelays();
+  /** What the relays of their own lists have, for those of this group whom no base relay has. */
+  const ownOf = async (group: string[], read: Promise<PerAuthorRead>) => {
+    const { newest, answered } = await read;
+    const missing = group.filter((p) => !newest.has(p));
+    const lists = missing.length && answered ? await ask(10002, missing) : UNASKED;
+    const own = new Map(missing.map((p) => [p, beside(lists.newest.has(p) ? writeRelaysOf(lists.newest.get(p)!) : [])]));
+    // The first relay of each person before the second of anybody: a long list does not take all.
+    const turns = [...own].flatMap(([pubkey, relays]) => relays.map((relay, turn) => ({ relay, pubkey, turn })));
+    const answer = askOwn(turns.sort((x, y) => x.turn - y.turn));
+    return async (pubkey: string): Promise<PerAuthorRead> => {
+      const reads = await Promise.all((own.get(pubkey) ?? []).map((relay) => answer(relay, pubkey)));
+      // No list, or one with base relays alone: as sure as that is.
+      if (!reads.length) return lists.newest.has(pubkey) ? { newest: new Map(), reached: 1, answered: 1 } : lists;
+      const found = reads.map((r) => r.newest.get(pubkey)).reduce((x, y) => (y && supersedes(y, x) ? y : x), undefined);
+      return {
+        newest: new Map(found && [[pubkey, found]]),
+        reached: reads.reduce((n, r) => n + r.reached, 0),
+        answered: reads.reduce((n, r) => n + r.answered, 0),
+      };
+    };
+  };
 
   const onBase = new Map<string, Promise<PerAuthorRead>>();
+  const onOwn = new Map<string, ReturnType<typeof ownOf>>();
   const people = [...new Set(payees.map((p) => p.pubkey))];
   const lanes: Promise<unknown>[] = Array.from({ length: ASKS_AT_ONCE }, () => Promise.resolve());
   for (let i = 0; i * PAYEES_PER_ASK < people.length; i++) {
     const group = people.slice(i * PAYEES_PER_ASK, (i + 1) * PAYEES_PER_ASK);
-    const read = lanes[i % ASKS_AT_ONCE]!.then(() => ask(base, group));
+    const read = lanes[i % ASKS_AT_ONCE]!.then(() => ask(0, group));
     lanes[i % ASKS_AT_ONCE] = read;
-    for (const pubkey of group) onBase.set(pubkey, read);
+    const own = ownOf(group, read);
+    for (const pubkey of group) { onBase.set(pubkey, read); onOwn.set(pubkey, own); }
   }
 
-  const named = new Map<string, Set<string>>();
-  for (const payee of payees) {
-    const relay = namedBy(payee);
-    if (relay) named.set(relay, (named.get(relay) ?? new Set()).add(payee.pubkey));
-  }
-  const onNamed = new Map<string, Promise<PerAuthorRead>>();
-  for (const [relay, all] of [...named].slice(0, MAX_NAMED_RELAYS)) {
-    const group = [...all].slice(0, PAYEES_PER_ASK);
-    const read = ask([relay], group);
-    for (const pubkey of group) onNamed.set(`${relay} ${pubkey}`, read);
-  }
+  const namedBy = ({ relay }: LivePayee) => beside(relay ? [relay] : [])[0];
+  const onNamed = namedRelays()(payees.flatMap((payee) => { const relay = namedBy(payee); return relay ? [{ relay, pubkey: payee.pubkey }] : []; }));
 
   return async (payee) => {
     const { pubkey } = payee;
     const relay = namedBy(payee);
-    const own = await (onBase.get(pubkey) ?? UNASKED);
-    const other = relay ? await (onNamed.get(`${relay} ${pubkey}`) ?? UNASKED) : null;
-    const [a, b] = [own.newest.get(pubkey), other?.newest.get(pubkey)];
-    const e = b && supersedes(b, a) ? b : a;
-    // An absence needs the answer of the base relays, whatever the named one says, and the named
-    // one must not be silent. A named relay over the limit was not asked: the next read asks it.
-    const answered = other !== UNASKED && (!!a || (
-      readIsTrustworthy({ eventInHand: false, reached: own.reached, answered: own.answered })
-      && (!other || !!b || other.answered >= other.reached)));
+    const first = await (onBase.get(pubkey) ?? UNASKED);
+    const a = first.newest.get(pubkey);
+    const [named, own] = await Promise.all([relay ? onNamed(relay, pubkey) : null, a ? null : onOwn.get(pubkey)?.then((of) => of(pubkey))]);
+    const [b, c] = [named?.newest.get(pubkey), own?.newest.get(pubkey)];
+    const e = [b, c].reduce((x, y) => (y && supersedes(y, x) ? y : x), a);
+    // An absence needs the base relays and the person's own ones, whatever the named one says, and
+    // that one must not be silent. Over the limit it was not asked: the next read asks it.
+    const answered = named !== UNASKED && (!!a || (
+      saysNone(first) && (!!c || saysNone(own ?? UNASKED)) && (!named || !!b || named.answered >= named.reached)));
+    // Nobody but a relay that the show names, while the others are silent, is no reason to keep it.
+    const sure = !!a || answered;
     const before = storage.payee.get(pubkey);
     if (!e || (before && before.at > e.created_at)) {
-      // The base relays are behind what this device read: that stays the newest for 7 more days.
-      if (a && before) storage.payee.set(pubkey, before);
+      // The relays are behind what this device read: that stays the newest for 7 more days.
+      if (e && before && sure) storage.payee.set(pubkey, before);
       return { known: before, answered };
     }
     const profile = parseProfileContent(e.content);
     if (profile) storage.profile.set(pubkey, profile);
     const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address: profile?.lud16 ?? profile?.lud06 };
-    // Not a version that the named relay alone gave while the others were silent.
-    if (e === a || answered) storage.payee.set(pubkey, known);
+    if (sure) storage.payee.set(pubkey, known);
     return { known, answered };
   };
 }

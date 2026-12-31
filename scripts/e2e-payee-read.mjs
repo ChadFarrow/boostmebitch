@@ -121,9 +121,49 @@ console.log('\n--- The relays do not agree ---');
   t.equal('...and is not kept', said(await thirds()), 'not read');
 
   await network({});
+  onRelays(profile(third, 'first', 60));
   net.get('wss://nos.lol').asked = 0;
   await resolveStreamV4V({ payees: [{ pubkey: third.pk, weight: 1, relay: 'wss://NOS.LOL:443/' }] });
   t.equal('another spelling of a relay is no second question', net.get('wss://nos.lol').asked, 1);
+}
+
+console.log('\n--- The profile is only on the relays of the person\'s own list ---');
+{
+  await fresh();
+  const [host, guest, nobody] = [person(), person(), person()];
+  const [MINE, SPARE] = ['wss://chadf.nostr1.com', 'wss://relay.ditto.pub'];
+  const list = (p, ...relays) => finalizeEvent({ kind: 10002, created_at: nowSec() - 60, content: '', tags: relays.map((r) => ['r', r]) }, p.sk);
+  onRelays(profile(host, 'host', 60), list(guest, 'wss://nos.lol', `${MINE}/`), list(nobody, MINE, SPARE));
+  hold(MINE, profile(guest, 'first', 30 * DAY));
+  t.equal('it is found there, and the split pays both', said(await pay(host, guest)), 'host+first');
+  hold(MINE, profile(guest, 'second', 60));
+  t.equal('...and the next read looks there again', said(await pay(host, guest)), 'host+second');
+  t.equal('somebody who has none there either names no address', said(await pay(host, nobody)), 'host');
+  await wait(200);
+  t.equal('their relays are closed after the read', [MINE, SPARE].map((at) => net.get(at).relay.sockets()), [0, 0]);
+
+  for (const mode of ['silent', 'gone']) {
+    await fresh();
+    onRelays(profile(host, 'host', 60), list(guest, MINE));
+    hold(MINE, profile(guest, 'first', 60));
+    net.get(MINE).mode = mode;
+    t.equal(`that relay is ${mode}: nobody gets the share of that person`, said(await pay(host, guest)), 'not read');
+  }
+
+  await fresh();
+  const many = Array.from({ length: 30 }, (_, i) => `wss://named${i}.e2e.invalid`);
+  for (const at of many) net.set(at, { ...net.get(MORE[0]), opened: 0 });
+  onRelays(list(nobody, ...many), list(guest, MINE));
+  hold(MINE, profile(guest, 'first', 60));
+  const reads = readPayees(show(nobody, guest).payees);
+  t.equal('a list of 30 relays leaves room for the relay of the next person', said(await resolveStreamV4V(show(guest), reads)), 'first');
+  t.equal('...and is not read to its end, so it says nothing', said(await resolveStreamV4V(show(nobody), reads)), 'not read');
+  await network({});
+  for (const at of many) net.delete(at);
+
+  const from = performance.now();
+  await resolveStreamV4V({ payees: [{ pubkey: host.pk, weight: 1, relay: `wss://a.e2e.invalid/${'/'.repeat(60_000)}x` }] });
+  t.ok('a relay address of 60,000 letters is not asked, and holds nothing up', performance.now() - from < 700, `${Math.round(performance.now() - from)} ms`);
 }
 
 console.log('\n--- No relay answers ---');

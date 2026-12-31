@@ -358,8 +358,10 @@ export async function newestPerAuthor(
   kind: number,
   authors: string[],
   maxWait = QUERY_MAX_WAIT_MS,
+  /** `withOneUsePool` for relays that a stranger's event names. */
+  inPool: typeof withPool = withPool,
 ): Promise<PerAuthorRead> {
-  return withPool(relays, async (pool) => {
+  return inPool(relays, async (pool) => {
     const want = new Set(authors);
     const newest = new Map<string, Event>();
     const { reached, answered } = await perRelayRead(pool, relays, { kinds: [kind], authors }, maxWait, FIRST_EVENT_GRACE_MS, (e) => {

@@ -211,7 +211,7 @@ export function NostrLiveStreams() {
       // Two passes can ask for one stream at once: an answer stays.
       if (!valueRef.current.get(v4vKey(stream))?.trustworthy) valueRef.current.set(v4vKey(stream), read);
       const v4v = valueRef.current.get(v4vKey(stream)) ?? null;
-      if (mountedRef.current) setResolved((rows) => rows.map((r) => (r.stream === stream ? { ...r, v4v } : r)));
+      if (mountedRef.current) setResolved((rows) => rows.map((r) => (v4vKey(r.stream) === v4vKey(stream) ? { ...r, v4v } : r)));
     }));
 
     if (!mountedRef.current) return;

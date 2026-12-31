@@ -30,7 +30,7 @@ if (problems.length) {
   explainImportFree(LEAF, problems);
   process.exit(1);
 }
-const { BOOST_NOTE_RELAY, OWNER_RELAY, BOOST_FIRST_WAIT_MS, boostRelaysBeside, sendBoostNote } = await import('../lib/nostr/boost-relay.ts');
+const { bare, BOOST_NOTE_RELAY, OWNER_RELAY, BOOST_FIRST_WAIT_MS, boostRelaysBeside, sendBoostNote } = await import('../lib/nostr/boost-relay.ts');
 
 let failures = 0;
 const fail = (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); };
@@ -39,6 +39,12 @@ const src = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
 ok('the addresses are the ones Chad named', BOOST_NOTE_RELAY === 'wss://relay.onlyboosts.social' && OWNER_RELAY === 'wss://chadf.nostr1.com');
 const BOTH = [BOOST_NOTE_RELAY, OWNER_RELAY];
+
+// ── One spelling per relay, in no time: the event of a stranger names relays too ──
+for (const [url, one] of [['wss://NOS.LOL:443/', 'wss://nos.lol'], ['wss://a.example//', 'wss://a.example'], ['wss://a.example/x//y//#1', 'wss://a.example/x//y'], ['no address/', 'no address/']]) ok(`${url} is ${one}`, bare(url) === one);
+const long = `wss://a.example/${'/'.repeat(60_000)}x`;
+const from = performance.now();
+ok('a row of 60,000 slashes stays as it is, in less than 50 ms', bare(long) === long && performance.now() - from < 50); // `/\/+$/` takes 1,300 ms
 
 // ── The rule ─────────────────────────────────────────────────────────────────
 const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];

@@ -262,7 +262,11 @@ if (section(4, 'Another key published it, with no proof: the host alone')) {
   const addr = stream(publisher, 's4', { title: 'Four no proof', tags: [hostTag(host), split(publisher, 100)] });
   await wait(150);
   t.equal('/live/<npub>: 100 to the host', await boostAt(live(host), 'Four no proof'), 'host4 100');
-  if (SHOTS) { await open(live(host)); await until(`!!(${BOOST}) && !(${BOOST}).disabled`, 20000); await shot('live-npub'); }
+  for (const [path, name] of SHOTS ? [[live(host), 'live-npub'], [addr, 'stream-naddr']] : []) {
+    await open(path);
+    await until(`!!(${BOOST}) && !(${BOOST}).disabled`, 20000);
+    await shot(name);
+  }
   t.equal('/stream/<naddr>: 100 to the host', await boostAt(addr, 'Four no proof'), 'host4 100');
 }
 
