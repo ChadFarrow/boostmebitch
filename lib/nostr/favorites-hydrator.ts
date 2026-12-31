@@ -25,7 +25,7 @@
 //      disagree about what this device is asserting.
 
 import { useApp } from '@/lib/store';
-import { IS_ALPHA, OWN_RELAY } from '@/lib/beta';
+import { IS_ALPHA } from '@/lib/beta';
 import { storage } from '@/lib/storage';
 import {
   piMaybeUp,
@@ -96,6 +96,7 @@ import {
 } from './favorites-sync';
 import { getErrorMessage, mapLimit } from '@/lib/util';
 import { closedService, itemOnClosedHost, mergeResolvedRow } from '@/lib/moved-feeds';
+import { bringOwnUpToDate } from './own-list';
 import { resolvePublishRelays } from './relays';
 import { isBunkerActive, subscribeSigner, type DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
@@ -415,7 +416,11 @@ async function runHydrate(
     console.warn('[favorites] relay read was degraded — keeping local favorites as-is');
     return;
   }
-  if (read.exists && !read.own.alone) agreedBefore(identity.npub, false, read);
+  if (read.exists) agreedBefore(identity.npub, read.own.alone, read, false);
+  // Before each refusal below, and with no measure of what is gone: that relay is a copy of the
+  // others, and its own job makes it so each hour. A list that was removed or made shorter where
+  // nothing writes to it (the main site, another app) must not stay readable there.
+  bringOwnUpToDate(read.own, read.event);
 
   // Does this account carry an encrypted half at all — the free half of the
   // question, answered here because this is the one trustworthy read of the
@@ -1082,9 +1087,8 @@ async function runHydrate(
     // ALPHA ONLY (Chad, 2026-12-25). Here, because every refusal above has
     // returned, the account is still this one, and a cycle that publishes sends its
     // own newer list to all relays. Not awaited: a ♡ must not wait for a slow relay.
-    // To the app's own relay on each site that uses it.
-    else if (IS_ALPHA || OWN_RELAY) {
-      void resendList(read, relays.length, IS_ALPHA)
+    else if (IS_ALPHA) {
+      void resendList(read, relays.length)
         .catch((e) => console.warn('[favorites] could not repair an older copy:', (e as Error)?.message ?? e));
     }
   } else {

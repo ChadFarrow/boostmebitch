@@ -3831,10 +3831,14 @@ export const storage = {
     },
   },
   /** The baseline from before the first save that only the app's own relay has (`agreedBefore`,
-   *  favorites-sync.ts). Null: no such save. */
+   *  favorites-sync.ts). Null: no such save. `sealed`: only its encrypted half waits still. */
   favBefore: {
-    get: (npub: string): FavoritesBaseline | null => readBaseline(safeGet(`${KEYS.favBeforePrefix}:${npub}`)),
-    set: (npub: string, v: FavoritesBaseline | null) => {
+    get: (npub: string): (FavoritesBaseline & { sealed: boolean }) | null => {
+      const raw = safeGet(`${KEYS.favBeforePrefix}:${npub}`);
+      const v = readBaseline(raw);
+      return v && { ...v, sealed: JSON.parse(raw!)?.sealed === true };
+    },
+    set: (npub: string, v: (FavoritesBaseline & { sealed: boolean }) | null) => {
       if (v) safeSet(`${KEYS.favBeforePrefix}:${npub}`, JSON.stringify(v));
       else safeRemove(`${KEYS.favBeforePrefix}:${npub}`);
     },

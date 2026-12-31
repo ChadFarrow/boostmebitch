@@ -43,7 +43,7 @@
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import {
-  FOUR, OWN, REAL, SITE, ahead, atNextSign, beWho, box, countFor, disk, emptyRelays, hold, inSlot, later, net, network, quiet, relayGuard,
+  FOUR, OWN, REAL, SITE, ahead, atNextSign, beWho, box, countFor, disk, emptyRelays, hold, inSlot, later, lock, net, network, quiet, relayGuard,
   said, signed, unhandled, until, who, wire,
 } from './own-relay-net.mjs';
 import { spawnSync } from 'node:child_process';
@@ -67,6 +67,7 @@ const { storage } = await import('../lib/storage.ts');
 const { useApp } = await import('../lib/store.ts');
 const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
 const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
+const { encodePrivateFavorites } = await import('../lib/nostr/favorites-list.ts');
 const { syncFavoritesNow, syncFavoritesNowDetailed, withdrawThisDevice } = await import('../lib/nostr/favorites-sync.ts');
 const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const site = await import('../lib/nostr/site-settings-run.ts');
@@ -102,7 +103,7 @@ const LISTS = {
     },
     holds: (e) => e.tags.some((x) => x[1] === `podcast:guid:${guid(99)}`), all: (e) => e.tags.filter((x) => x[0] === 'i').length === 6,
     empty: (e) => !e.tags.some((x) => x[0] === 'i'),
-    remove: async (id) => { const out = await withdrawThisDevice(id); if (out.kind === 'nothing-there') return null; if (out.kind !== 'published') throw new Error(out.kind); return out.note; },
+    remove: async (id) => { const out = await withdrawThisDevice(id); if (out.kind === 'nothing-there' || out.kind === 'unchanged') return null; if (out.kind !== 'published') throw new Error(out.kind); return out.note; },
   },
   settings: {
     kind: 30078, d: 'boostmebitch:settings', text: (n) => JSON.stringify({ favPrivacy: n > 3 ? 'private' : 'public', railPref: n > 3 ? 'spark' : 'nwc' }), on: () => {},
@@ -175,6 +176,7 @@ async function world(name) {
   }, who);
   const [v3, v5] = [version(3, 5_000), version(5, 1_000)];
   countFor(v3);
+  lock(false);
   said.length = 0;
   let isIn = false;
   const w = {
@@ -394,6 +396,94 @@ const CASES = {
     t.ok('...nor here, after the next page load', await until(() => w.empty(w.at(OWN))));
   },
   sealed: (w) => CASES.blind(w, 'a switch to Private'),
+  /** The list was removed, or made shorter, on a site that does not write here. */
+  async elsewhere(w) {
+    for (const r of [OWN, ...FOUR]) hold(r, w.v5);
+    await w.look(); await w.shows(5);
+    const [one, none] = [w.version(1, 500), w.version(0, 300)];
+    for (const [what, e] of [['a much shorter one', one], ['an empty one', none]]) {
+      for (const r of FOUR) hold(r, e);
+      await w.network({});
+      await w.look();
+      // Bookmarks are joined, so there the device makes a newer version of both, for all.
+      t.ok(`the others have ${what} from another site: a page load brings it here`, await until(() => { const h = w.at(OWN); return h.created_at >= e.created_at && w.others().every((o) => o.id === h.id); }));
+      await wait(300); // the look goes on after that, and `network` closes its sockets
+    }
+    if (w.list.d !== 'boostmebitch:bookmarks') t.equal('...and it is that one, as it was signed', w.at(OWN).id, none.id);
+  },
+  /** The same on a new device, and this relay says nothing at the page load. Then the press "Also
+   *  remove my entries" finds nothing to remove. */
+  async nothing(w) {
+    // As this app writes it, or the press has something to write after all.
+    const none = finalizeEvent({ kind: 10333, created_at: nowSec() - 300, tags: [['alt', 'PC 2.0 Favorites'], ['visibility', 'public']], content: '' }, who);
+    for (const r of FOUR) hold(r, none);
+    hold(OWN, w.v5);
+    await w.network({ own: 'gone' });
+    await w.look(); await w.shows(0);
+    await w.network({});
+    t.equal('a press with nothing left to remove: it says so', await w.remove(), null);
+    t.ok('...and the old list goes from here too', await until(() => w.at(OWN).id === none.id));
+  },
+  /** A heart of an outage in a Private list. The signer opens nothing at the first look after it. */
+  async hidden(w, twice = false) {
+    const { id } = w;
+    const [before, now] = [[1, 2, 3], [1, 2, 3, 4, 5]];
+    const secret = (ns, age) => finalizeEvent({
+      kind: 10333, created_at: nowSec() - age, tags: [['alt', 'PC 2.0 Favorites'], ['visibility', 'private']],
+      content: nip44.v2.encrypt(encodePrivateFavorites([['medium', 'podcast'], ...ns.map((n) => ['i', `podcast:guid:${guid(n)}`]), ['k', 'podcast:guid']]), box(who)),
+    }, who);
+    const [old, newer] = [secret(before, 5_000), secret(now, 1_000)];
+    const inside = (r) => [...open(w.at(r)).matchAll(/podcast:guid:0*(\d+)-/g)].map((x) => Number(x[1])).sort((a, b) => a - b).join();
+    const plain = (r) => w.at(r).tags.filter((x) => x[0] === 'i').length;
+    w.list.on = () => storage.favPrivacy.set(id.npub, 'private');
+    try {
+      hold(OWN, old);
+      for (const r of FOUR) hold(r, newer);
+      await w.network({ others: 'gone' });
+      await w.look(); await w.shows(before.length);
+      await w.change();
+      t.ok('a heart in a Private list, in an outage: it is saved here', await until(() => inside(OWN) === [...before, 99].join(), 8_000));
+      lock(true);
+      await w.network({});
+      await w.look(); await quiet();
+      t.ok('the others are back, and the signer opens nothing: the device shows the heart still', !!useApp.getState().favorites[guid(99)]);
+      lock(false);
+      if (twice) {
+        await w.network({ others: 'gone' });
+        await w.look(); await quiet();
+        t.ok('...they are gone again, and now it opens: the heart is on the device still', !!useApp.getState().favorites[guid(99)]);
+        await w.network({});
+      }
+      await w.look(); await syncFavoritesNow(id);
+      const want = [...now, 99].join();
+      t.ok('...it opens the list: the heart is on all, with the newer list', await until(() => [OWN, ...FOUR].every((r) => inside(r) === want), 8_000));
+      await quiet(); await w.look(); await quiet();
+      t.equal('...and stays, also on the device', [inside(FOUR[0]), w.says()], [want, now.length + 1]);
+      t.equal('...and nothing stands in plain text', [OWN, ...FOUR].map(plain), Array(5).fill(0));
+    } finally { w.list.on = (npub) => storage.favPrivacy.set(npub, 'public'); }
+  },
+  hidden2: (w) => CASES.hidden(w, true),
+  /** Taken off in an outage, and set again after it in the page that is still open. */
+  async anew(w) {
+    const { id } = w;
+    const names = (r) => w.at(r).tags.some((x) => x[1] === `podcast:guid:${guid(1)}`);
+    const set = async (on) => {
+      const s = useApp.getState();
+      const rest = Object.fromEntries(Object.entries(s.favorites).filter(([g]) => g !== guid(1)));
+      s.setFavorites(on ? { ...rest, [guid(1)]: { id: 7, podcastGuid: guid(1), title: 'Again', medium: 'podcast', addedAt: nowSec() } } : rest);
+      await syncFavoritesNow(id);
+    };
+    for (const r of [OWN, ...FOUR]) hold(r, w.v5);
+    await w.look(); await w.shows(5);
+    await w.network({ others: 'gone' });
+    await set(false);
+    t.ok('taken off in an outage', await until(() => !names(OWN), 8_000));
+    await w.network({});
+    await w.look();
+    t.ok('...the others are back: it is off there too', await until(() => ![OWN, ...FOUR].some(names)));
+    await set(true);
+    t.ok('...and the heart again, in the same page, is on all at once', await until(() => [OWN, ...FOUR].every(names), 1_500));
+  },
   async late(w) {
     for (const r of FOUR) hold(r, w.v3);
     hold(OWN, w.v5);
@@ -521,7 +611,7 @@ if (REAL) {
       if (ONLY.some((o) => CASES[o]) && !ONLY.includes(name)) continue;
       if (ONLY.some((o) => LISTS[o]) && !ONLY.includes(list)) continue;
       if (!LISTS[list].remove && /removed|notgone/.test(name)) continue;
-      if (['undo', 'after', 'after2', 'blind', 'sealed'].includes(name) && list !== 'favorites') continue;
+      if (['undo', 'after', 'after2', 'blind', 'sealed', 'nothing', 'hidden', 'hidden2', 'anew'].includes(name) && list !== 'favorites') continue;
       console.log(`\n--- ${name}: ${list} ---`);
       const before = t.fails;
       await run(await world(list));

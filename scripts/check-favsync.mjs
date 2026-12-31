@@ -912,6 +912,10 @@ section('After an outage: the claims from before it, and the later ones that the
   check('the encrypted half: by the same rule when it opened',
     claimsAfterOutage(claims([]), sealedLater, none, list(feed(F_POD))), claims([], [], [F_POD], []));
   check('...and all of its claims stay when it did not', claimsAfterOutage(claims([]), sealedLater, none, null), sealedLater);
+  check('...as they are: the ones from before wait for the read that opens it',
+    claimsAfterOutage(claims([], [], [F_MUSIC], [pair(F_MUSIC, I_A)]), sealedLater, none, null), sealedLater);
+  check('taken off in the outage, and that list does not name it any more: nothing is left to take off',
+    claimsAfterOutage(before, claims([]), list(feed(F_UNKNOWN)), none), claims([]));
 }
 
 // ---------------------------------------------------------------------------

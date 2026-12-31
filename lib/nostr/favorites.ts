@@ -360,17 +360,16 @@ export async function fetchFavoritesList(
  * `runHydrate`. A repair that holds back says why in the console: the person has
  * lost nothing, so it is no notice on screen.
  *
- * The app's own relay is one of them, by the same rule. Holding none, it gets the list: nothing
- * there can be lost. `toList`: also to the relays of the list, not only to that one.
+ * The app's own relay is not one of them (`bringOwnUpToDate`). When it alone holds the newest
+ * list, the others get it from there.
  *
  * Only the seven signed fields go out: a relay can add one of its own to the JSON.
  */
-export async function resendList(read: FavoritesRead, asked: number, toList: boolean): Promise<void> {
+export async function resendList(read: FavoritesRead, asked: number): Promise<void> {
   const there = await read.own.later;
-  if (there === null) bringOwnUpToDate(read.own, read.event);
   // A newer one that came late: the next read merges it.
   if (there && supersedes(there, read.event)) return;
-  const copies = there && OWN_RELAY ? [...read.copies, { relay: OWN_RELAY, event: there }] : read.copies;
+  const copies = there && OWN_RELAY && there.id === read.event?.id ? [...read.copies, { relay: OWN_RELAY, event: there }] : read.copies;
   if (new Set(copies.map((c) => c.event.id)).size < 2) return; // no older copy
   const cleared = read.answered >= asked && mayReplaceCopies(
     { tags: read.tags, privateTags: read.privateUnreadable ? null : read.privateTags },
@@ -379,10 +378,7 @@ export async function resendList(read: FavoritesRead, asked: number, toList: boo
       privateTags: content === '' ? [] : content === read.content ? read.privateTags : null,
     })),
   );
-  const { event, relays: behind } = resend(copies.map((c) => ({ ...c, cleared })));
-  if (event && behind.some((r) => r === OWN_RELAY)) bringOwnUpToDate(read.own, event);
-  const relays = toList ? behind.filter((r) => r !== OWN_RELAY) : [];
-  if (event && behind.length > 0 && relays.length === 0) return;
+  const { event, relays } = resend(copies.map((c) => ({ ...c, cleared })));
   if (!event || relays.length === 0) {
     console.info(`[favorites] a relay holds an older copy of the list, and it stays: ${read.answered < asked
       ? 'not every relay answered' : 'the newest list holds much less, or an encrypted half is not open'}`);
@@ -1026,6 +1022,9 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // to diff against and silently fails to propagate.
     opts.onMayAdd?.(mayAddUnasked({ exists: read.exists, tags: read.tags, mode }) ? stored : null);
     opts.onSynced(claims);
+    // The relays of the list hold them. The app's own one can hold an older list still, and
+    // "remove my entries" must not leave them there.
+    bringOwnUpToDate(read.own, read.event);
     return null;
   }
 

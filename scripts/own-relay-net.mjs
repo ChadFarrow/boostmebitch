@@ -94,11 +94,14 @@ export const countFor = (e) => { ours = slot(e); signed = 0; atSign = null; };
 /** `job` runs once, while the signer has the next request for that list. */
 export const atNextSign = (job) => { atSign = job; };
 let atSign = null;
+/** The signer opens nothing now, as one that a page load does not ask. */
+export const lock = (on) => { locked = on; };
+let locked = false;
 export const box = (sk) => nip44.v2.utils.getConversationKey(sk, getPublicKey(sk));
 globalThis.nostr = {
   getPublicKey: async () => getPublicKey(who),
   signEvent: async (e) => { if (slot({ ...e, pubkey: getPublicKey(who) }) === ours) { signed += 1; const job = atSign; atSign = null; await job?.(); } said.push(`signed ${JSON.stringify(e).slice(0, 150)}`); return finalizeEvent(e, who); },
-  nip44: { encrypt: async (_, text) => nip44.v2.encrypt(text, box(who)), decrypt: async (_, text) => nip44.v2.decrypt(text, box(who)) },
+  nip44: { encrypt: async (_, text) => nip44.v2.encrypt(text, box(who)), decrypt: async (_, text) => { if (locked) throw new Error('the signer is locked'); return nip44.v2.decrypt(text, box(who)); } },
 };
 
 /** The time of the page moves on by hand: a return to the app is no look for five seconds. */
