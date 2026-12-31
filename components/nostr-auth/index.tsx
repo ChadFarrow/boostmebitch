@@ -25,6 +25,7 @@ import {
   publishEncryptedMnemonic,
   fetchEncryptedNwcDetailed,
   hydrateSettings,
+  sendRemovals,
   favoritesMode,
   hydrateFavorites,
   startFavoritesReadRetry,
@@ -425,6 +426,7 @@ export function NostrAuth() {
     // With the switch "App settings" off it resolves at once, so the favorites below
     // hydrate without it.
     const settingsPromise = hydrateSettings(enriched).catch(() => {});
+    void sendRemovals(enriched.pubkey).catch(() => {});
     // NWC backup: restore the encrypted connection string if this device has
     // no NWC URI yet.
     // Not for an account whose Disconnect still owes the backup's delete
