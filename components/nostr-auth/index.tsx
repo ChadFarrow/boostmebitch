@@ -795,6 +795,7 @@ export function NostrAuth() {
     // abandoned one's wallet, with its balance in the header chip.
     if (npub) {
       storage.walletBalance.clear(npub);
+      storage.walletBalance.clear(null);
       storage.nwcBackup.clear(npub);
     }
     clearNwcUri();
@@ -847,6 +848,7 @@ export function NostrAuth() {
     // new identity's own backup restores cleanly in loadProfile (!hasNwc()).
     if (identity && identity.pubkey !== id.pubkey) {
       storage.walletBalance.clear(identity.npub);
+      storage.walletBalance.clear(null);
       sparkDisconnect();
       clearNwcUri();
       storage.nwcBackup.clear(identity.npub);
