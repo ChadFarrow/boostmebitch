@@ -4428,7 +4428,7 @@ export function lnurlErrorReason(body: string): string | undefined {
  * because it provably sent nothing), so it is the half explained.
  */
 export type PaymentErrorCode =
-  | 'engine' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
+  | 'engine' | 'wallet_changed' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
   | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
   | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'fee_cap' | 'other';
 
@@ -4482,6 +4482,10 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       whose: 'unknown',
       nothingSent: true,
     };
+  }
+  // No advice to boost again: a new boost pays everyone, also those that this one paid.
+  if (has(/the wallet changed before this was paid/i)) {
+    return { code: 'wallet_changed', cause: 'The wallet changed before this was paid.', whose: 'yours', nothingSent: true };
   }
   if (has(/no payment provider available|no nwc uri configured|webln provider not found|spark wallet not initialized/i)) {
     return {
@@ -4739,6 +4743,9 @@ export const LEG_STOPPED_MSG = 'Cancelled before it was sent — nothing was sen
 export function stoppedLeg(recipient: ValueRecipient, sats: number): BoostResult {
   return { recipient, sats, ok: false, stopped: true, error: LEG_STOPPED_MSG };
 }
+
+/** The error of a leg whose wallet was not the one of the press any more. `explainPaymentError` reads it. */
+export const WALLET_CHANGED_MSG = 'The wallet changed before this was paid — nothing was sent.';
 
 export function retryableLegs(results: readonly (BoostResult | undefined)[]): number[] {
   const out: number[] = [];

@@ -17,7 +17,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 // The budget arithmetic lives in `lib/util.ts` so `npm run check:nwcbudget`
 // can load the shipping functions under plain Node — this module imports the
 // SDK (and, through nwc-state, `../storage`) and cannot be loaded that way.
-import { answerIsForConnectedWallet, parseNwcBudget, spendableSats, unreachableWalletRelay, withoutNwcSecret, type NwcBudget } from '../util';
+import { answerIsForConnectedWallet, parseNwcBudget, spendableSats, unreachableWalletRelay, withoutNwcSecret, WALLET_CHANGED_MSG, type NwcBudget } from '../util';
 import type { LegVerdict } from './nwc-errors';
 import { createLeasePool, type Lease } from './lease';
 import {
@@ -224,12 +224,17 @@ function replaceSuspectClient(lease: Lease<nwc.NWCClient>, e: unknown): boolean 
  * never left. So `nwcPayInvoice` and `nwcKeysend` pass nothing here — they
  * discard a suspect socket so the NEXT leg dials fresh, and let the current leg
  * fail honestly. Losing a leg is recoverable; paying twice is not.
+ *
+ * `pays`: the connection of the call must still be the connected one when its string is
+ * read. The first read of a page load takes a moment, and another one can come in it.
  */
 async function withNwcClient<T>(
   fn: (c: nwc.NWCClient) => Promise<T>,
-  opts: { retry?: boolean } = {},
+  opts: { retry?: boolean; pays?: boolean } = {},
 ): Promise<T> {
+  const asked = nwcConnectionId();
   await readNwcUri();
+  if (opts.pays && nwcConnectionId() !== asked) throw new NwcNotAttemptedError(WALLET_CHANGED_MSG, 'WALLET_CHANGED');
   const lease = acquire();
   try {
     return await fn(lease.value);
@@ -312,7 +317,7 @@ export async function nwcPayInvoice(invoice: string): Promise<string> {
   try {
     // NO `retry`. A publish that landed and then failed to answer has already
     // moved the sats, and nothing here can tell that from one that never left.
-    const res = await withNwcClient((c) => c.payInvoice({ invoice }));
+    const res = await withNwcClient((c) => c.payInvoice({ invoice }), { pays: true });
     return res.preimage;
   } catch (e) {
     throw mapNwcError(e);
@@ -578,7 +583,7 @@ export async function nwcKeysend(args: {
       amount: args.amount_msat,
       preimage,
       tlv_records: args.tlv_records ?? [],
-    }));
+    }), { pays: true });
     return res.preimage ?? preimage;
   } catch (e) {
     // Zeus embedded node sometimes succeeds in sending the keysend but returns

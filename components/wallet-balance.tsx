@@ -64,8 +64,8 @@ const HEADER_GONE_MS = 5_000;
 
 /**
  * WHICH wallet of this rail is open now. The rail alone does not say it: one wallet can replace another. A Spark wallet
- * belongs to one account, and it can be open without it: before a sign-up is complete, and for a moment after a
- * sign-out (`sparkDisconnect` waits). Then it is no wallet of this account: null, and nothing reads it.
+ * belongs to one account, and it can be open without it: before a sign-up is complete. Then it is no wallet of this
+ * account: null, and nothing reads it.
  */
 const walletOf = (rail: Rail | null): string | null => {
   if (rail === 'nwc') return nwcConnectionId();
