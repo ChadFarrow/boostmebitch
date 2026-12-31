@@ -89,7 +89,8 @@ const SITE_SK_HEX = process.env.E2E_SITE_SK ?? '';
 const REQUIRE_STAMP = process.env.E2E_REQUIRE_STAMP === 'on';
 const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const runs = (n) => ONLY.length === 0 || ONLY.includes(String(n));
-const STAMP_PORT = 3418;
+/** The port in the server's SITE_STAMP_LNADDRESS. Two runs side by side need one each. */
+const STAMP_PORT = Number(process.env.E2E_STAMP_PORT ?? 3418);
 const ALPHA = process.env.ALPHA === '1';
 /** Written out: this test must not learn from the app which address is its own. */
 const OWN_RELAY = 'wss://relay.boostmebitch.com';
