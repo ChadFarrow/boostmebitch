@@ -87,7 +87,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 - **A SAVE of a playlist over a version that only this relay gave is dated one second after that version** (`ownAlone`, as `dateOver`). A newer version on a relay that was down then wins, and the edit is lost: a playlist has no merge. A clip needs no such date, because its words come from the site's own copy.
 - **A record of streamed sats that only this relay took still waits on the device**, signed, and goes to the others later. Other apps read a person's sats there.
 - **A playlist or a clip is "removed" only when a relay of the list took it** (`assertRemoved`), and this relay gets the removal after that, or at the next page load when it was down (`afterList`, `sendRemovals`), as with a list. A like is different: this app reads the removal from here, so this relay alone is enough. When this relay missed it, the device keeps it in the same way (`besideList`). **"It was not on Nostr" needs the answer of this relay too** (`ownSilent`, `noneInRead`): it can hold the only copy, saved in an outage. While it is silent, the edit form, a SAVE, an opened playlist and a DELETE say that not every relay answered (`cannotTell`), and REMOVE IT FROM NOSTR sends the removal. The POST of a clip goes on all the same: this relay never stops a post. So the row can say "Not on Nostr", and a press can post a second note, when the first one stands on this relay alone and it does not answer.
-- **Names and pictures are not on this relay.** When no relay of the list is connected, `fetchProfiles` and `fetchProfile` ask the read index (`indexProfiles`, `GET /profiles`), which knows who boosted. `fetchProfiles` asks it too when the relays are connected and not one said a word until the time ran out. **`timedOut` says that, not `allEosed`**: the close of the subscriptions makes nostr-tools report the aggregate EOSE, so that flag is true after a timeout. Each profile is checked against its signature. `fetchProfileDetailed` never does, and nothing of the index's answer goes into `storage.profile`: a boost of a live stream reads the Lightning address in both (`resolveStreamV4V`), and the index can have an old one. For the same reason a profile that this device has goes before the index's: the signed-in person's own address is the reply address of their boosts. A device that has none (a new one, or a profile older than 7 days) takes the index's in an outage, and that can be an old address of the person. **The names of a mute list never come from the index** (`index: false`): the index is our server, and a mute can be private. ⚡ zap on a note card takes the address of the profile that the card shows, so in an outage it can be the index's: signed by its owner, and perhaps an old one.
+- **Names and pictures are not on this relay.** When no relay of the list is connected, `fetchProfiles` and `fetchProfile` ask the read index (`indexProfiles`, `GET /profiles`), which knows who boosted. `fetchProfiles` asks it too when the relays are connected and not one said a word until the time ran out. **`timedOut` says that, not `allEosed`**: the close of the subscriptions makes nostr-tools report the aggregate EOSE, so that flag is true after a timeout. Each profile is checked against its signature. `fetchProfileDetailed` never does, and nothing of this answer goes into `storage.profile`. A profile that this device has goes before the index's: the signed-in person's own address is the reply address of their boosts. A device that has none (a new one, or a profile older than 7 days) takes the index's in an outage, and that can be an old address of the person. **The names of a mute list never come from the index** (`index: false`): the index is our server, and a mute can be private. ⚡ zap on a note card takes the address of the profile that the card shows, so in an outage it can be the index's: signed by its owner, and perhaps an old one.
 - **Known limits.** A comment, a reply, a quote or a like that one side missed is not sent there later. The same for a like that was taken back in an outage: it is gone here, and other apps go on showing it. A note that its author deleted while this relay was down can show again in an outage. A playlist or a clip that another app deleted by its event id only, and not by its address, goes to the others again when this relay still has it. The moderator's list comes from this relay alone in an outage of all the others: a hide that it missed does not count until they are back.
 - Pins: `check:ownrelay`, `e2e:ownposts`, and `e2e:outage` in a browser.
 
@@ -2031,12 +2031,19 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 - **There is no payee behind the host.** A host with no Lightning address takes no boosts, and BOOST says *"Stream has no value block"*. The event's author is not tried: on a platform's broadcast that is the platform's key (a zap.stream event is authored by `zap.stream` itself), and the listener boosts the show. On 2026-12-20 that was 3 of the 19 fresh live streams, each of a host with no address on a small bridge.
 - **A host who shares with guests from a platform that is not on the list** signs the event themselves, or the platform puts their proof on it. Until then the host gets the whole boost.
 
-**V4V (`resolveStreamV4V`).** A `ValueBlock` of `lnaddress` recipients, from the kind:0 `lud16`/`lud06` of each of `stream.payees`. Profiles are fetched against the **broad `LIVE_STREAM_RELAYS` set** and **re-fetched on a cached miss** — a streamer's lud16 often lives on the stream's relays, and a transient miss otherwise hid BOOST for the 15-min profile-miss TTL. `<NostrLiveStreams>` keeps each answer by the stream's address AND its payees (`v4vKey`), because a later version of an event can name others.
+**V4V (`resolveStreamV4V`).** A `ValueBlock` of `lnaddress` recipients, from the kind:0 `lud16`/`lud06` of each of `stream.payees`. **The address comes from the relays, and the newest event wins (`readPayees`)**: each time a page or the `/live` list resolves a stream, it asks the **broad `LIVE_STREAM_RELAYS` set**, the profile outbox and the relay that the event names for that payee. For a payee whom none of the first two has, it asks the relays of the person's own list too (NIP-65). A streamer's lud16 often lives on the stream's relays. `<NostrLiveStreams>` keeps each answer by the stream's address AND its payees (`v4vKey`), because a later version of an event can name others.
+
+- **`storage.profile` names no payee.** It is for names and pictures: the read index fills it too (`indexedLiveStreams`, the feeds, the zaps, the name search), so that a card has a name at once, and it keeps no date. `check:livepayees` scans for a read of it here.
+- **`storage.payee` (`bmb:payee:<pubkey>`) keeps what a relay said, with the event's date.** An older version of a relay that is behind never replaces it, and starts its 7 days again. When no relay has the profile now, it pays for 7 days, so BOOST works in an outage. That answer has `trustworthy: false` when the relays were silent: a page asks three times before it takes it, and the list takes it and asks again at its next refreshes.
+- **The whole `/live` list is one question per relay** (`newestPerAuthor`), up to 100 payees. More go out in groups of 100, because a relay sends 500 events at most and then says that this was all: a payee that was cut off would read as one with no address, and the others of the split would get that share. A payee that was not asked is not read (`UNASKED`).
+- **A relay that only a show names is asked beside the others, and holds back that show alone.** Anybody can publish a show that names many slow ones, so there are 20 in one read at most (and 20 of the people's own lists, the first of each person before the second of anybody), and each card gets its BOOST by itself. They get a pool of their own that closes after the read (`withOneUsePool`). When only such a relay has the profile and the others are silent, the answer is not `trustworthy` and not kept; when it says that it has none, that proves nothing without the others. "No address" also needs an answer from the person's own relays, when their list names some: with all of them down, the split is closed.
+- **A payee whose last known profile names no address closes the split too while no relay answers**: the person can have one since.
+- **BOOST opens a moment after the page**: 1.5 s after the last payee of the group was first seen, 4 s when a relay is silent, and up to three times that for a payee who is only on the relays of their own list. **The show starts first, and `settleStream` (`lib/nostr/settle-stream.ts`) sets the payee of the player after that**, for PLAY and the title on a card, `/live/<npub>` and `/stream/<naddr>`. It is not tied to a page: a listener who closes the player leaves the page, and the show plays on in the bar, where its BOOST would else stay closed.
 
 **A degraded kind:0 read is NOT "this host takes no boosts".** `resolveStreamV4V` returned a bare `ValueBlock | null`, so "this host publishes no Lightning address" and "no relay answered" arrived as the same `null` — and the standalone pages spent it as the first one. Measured 2026-09-11 against a live zap.stream broadcast: the host's kind:0 was on `nos.lol` and `relay.fountain.fm`, and absent from `relay.damus.io`, `relay.primal.net` and `relay.zap.stream`. Both pages already retry the kind:30311 fetch three times for exactly that reason; the V4V read went to the same relays with ONE attempt, swallowed by `.catch(() => null)`, and BOOST then rendered disabled under *"Stream has no value block"* about a show that was in fact payable. Four parts, one idea — a null must carry the reason it is null:
 
-- **`fetchProfileDetailed` returns the `trustworthy` flag `fetchProfile` already computed and threw away**, and `fetchProfile` now wraps it. The flag was never the expensive part; discarding it was.
-- **`resolveStreamV4V` returns `StreamV4V` (`{ value, trustworthy }`)**, and `trustworthy` starts true and only ever goes false: one payee we could not read makes the whole answer unsafe to state, whatever the others said. `value` is null then too, because a block without that person pays their share to the others. The `/live` list asks again for such a stream at its next refreshes, `V4V_ASKS` times in all.
+- **`readPayees` says for each payee whether the answer can be trusted, as `fetchProfileDetailed` does for one person (`readMaker`).** That one returns the `trustworthy` flag `fetchProfile` already computed and threw away, and `fetchProfile` now wraps it. The flag was never the expensive part; discarding it was.
+- **`resolveStreamV4V` returns `StreamV4V` (`{ value, trustworthy }`)**, and `trustworthy` starts true and only ever goes false: one payee we could not read makes the whole answer unsafe to state, whatever the others said. `value` is null then too when nobody can say where that person is paid, because a block without them pays their share to the others. The `/live` list asks again for such a stream at its next refreshes, `V4V_ASKS` times in all.
 - **`resolveStreamV4VRetrying` retries while the read cannot tell, gated on TRUST rather than on emptiness.** A host who genuinely publishes no address answers on the first attempt and costs nothing, which is what keeps the retry off the common path.
 - **`Episode.liveValueState` (`'pending'` / `'unread'`) carries the reason to the button.** BOOST is disabled in all three cases and only the SENTENCE differs, which is the whole point: *"Stream has no value block"* over a stream we merely failed to read is a claim about somebody's money that we had not earned. `'pending'` is the state every broadcast passes through, because the first paint happens before the read starts.
 
@@ -3229,10 +3236,9 @@ whole list on every commit costs nothing.
 
 The live-streams row asks it against `LIVE_STREAM_RELAYS` rather than the
 defaults, because that is where those particular kind:0s are — a zap.stream or
-nostr.wine host need not publish a profile to a podcast listener's relay set,
-and `resolveStreamV4V` already falls back to exactly that union one pubkey at a
-time. It costs no new sockets: the kind:30311 query that produced the rows
-opened them a moment earlier and the shared pool keeps them warm.
+nostr.wine host need not publish a profile to a podcast listener's relay set. It
+costs no new sockets: the kind:30311 query that produced the rows opened them a
+moment earlier and the shared pool keeps them warm.
 
 **The profile outbox is unioned in directly, not opened as `withExtraRelays`
 extras.** That helper closes what it opened, which is right for relay sets this
@@ -3247,13 +3253,12 @@ batch then closed the socket it had opened.
 
 
 **Four surfaces had this shape, not one.** `<NostrLiveStreams>` for its hosts,
-and then again inside the V4V stage — `resolveStreamV4V` resolves a NIP-53 `zap`
-tag's pubkey to an lnaddress through its kind:0, one at a time, and the row runs
-it across every broadcast at once, so a row where several streams carry splits
-was dozens of single-author lookups. `<LiveChat>` fired one per message author,
-and a busy room introduces people in bursts. `<MutedAccounts>` fired one per
-muted pubkey the moment the list was expanded. All four now hand their whole
-list to `fetchProfilesFor`.
+and then again inside the V4V stage, which read the kind:0 of each payee of each
+broadcast by itself, so a row where several streams carry splits was dozens of
+single-author lookups. `<LiveChat>` fired one per message author, and a busy room
+introduces people in bursts. `<MutedAccounts>` fired one per muted pubkey the
+moment the list was expanded. The V4V stage is one `readPayees` now, and the
+other three hand their whole list to `fetchProfilesFor`.
 
 The relay cap that makes the per-pubkey form wrong: nos.lol and relay.primal.net
 keep 20 subscriptions live per connection. The 21st still gets its stored events
@@ -3270,13 +3275,6 @@ for the miss TTL after any relay wobble is precisely what `fetchProfile`'s own
 health gate exists to prevent. `fetchProfiles` records a miss only off a query
 that demonstrably answered, and writes through to `storage.profile` itself, so
 neither cache write belongs at a call site.
-
-Pre-batching does not remove `resolveStreamV4V`'s per-pubkey path and is not
-meant to. That function has to work standalone for `/live/<npub>` and
-`/stream/<naddr>`, and it deliberately retries a cached MISS, because an lud16
-is what gates the BOOST button and a streamer's profile can miss transiently.
-What the batch removes is the case where it was re-asking about profiles nobody
-had asked for yet.
 
 ### Every stage needs a quiet timer, because aggregate EOSE is not a bound
 
@@ -3479,11 +3477,10 @@ nothing, because the relay fallback would have been correct. `/feed/live`
 answers 503 past five minutes, and `check-api.mjs` asserts `/feed/global` still
 answers 200 under the same staleness so the gate cannot spread.
 
-**Paint before you resolve, or the index buys nothing.** `resolveStreamV4V`
-fetches a profile per zap-split recipient and deliberately retries cached
-misses, so a row of 23 streams is dozens of relay round trips. Resolving before
-painting spent the index's whole advantage and then some — measured 7346 ms to
-first row against a 56 ms index response. The card renders from the event
+**Paint before you resolve, or the index buys nothing.** The payees of the row
+are read from the relays each time. Resolving before painting spent the index's
+whole advantage and then some — measured 7346 ms to first row against a 56 ms
+index response. The card renders from the event
 itself; the profile is a nicer name and avatar, and `value` only gates BOOST. So
 the component paints from `shapeLiveStreams` immediately, then fills profiles,
 then V4V, keeping resolved blocks in a ref so a second commit from the slower

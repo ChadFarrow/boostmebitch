@@ -340,6 +340,39 @@ export async function collectEventsDetailed(
   });
 }
 
+export interface PerAuthorRead {
+  newest: Map<string, Event>;
+  reached: number;
+  answered: number;
+}
+
+/**
+ * The newest event of `kind` of EACH of these authors, in one question per relay for all of them.
+ * It ends as `fetchLatestEventDetailed` does: a moment after the last of them was first seen, so a
+ * newer version of another relay still counts. An absence is for the caller to judge with
+ * `readIsTrustworthy`. A relay sends 500 events at most and then says that this was all, so
+ * `authors` stays well below that.
+ */
+export async function newestPerAuthor(
+  relays: string[],
+  kind: number,
+  authors: string[],
+  maxWait = QUERY_MAX_WAIT_MS,
+  /** `withOneUsePool` for relays that a stranger's event names. */
+  inPool: typeof withPool = withPool,
+): Promise<PerAuthorRead> {
+  return inPool(relays, async (pool) => {
+    const want = new Set(authors);
+    const newest = new Map<string, Event>();
+    const { reached, answered } = await perRelayRead(pool, relays, { kinds: [kind], authors }, maxWait, FIRST_EVENT_GRACE_MS, (e) => {
+      if (e.kind !== kind || !want.has(e.pubkey)) return false;
+      if (supersedes(e, newest.get(e.pubkey))) newest.set(e.pubkey, e);
+      return newest.size === want.size;
+    });
+    return { newest, reached, answered };
+  });
+}
+
 export interface CollectResult {
   /** Every matching event collected across the relay union, deduped by id. */
   events: Event[];
