@@ -182,6 +182,7 @@ export const TESTS = {
   vpsummary: { profile: 'source', none: true },
   boostreads: { profile: 'source', none: true },
   boostrelay: { profile: 'source', none: true },
+  ownlists: { profile: 'source', none: true },
   ownrelay: { profile: 'source', none: true },
   paidnotes: { profile: 'source', none: true },
 

@@ -64,6 +64,9 @@ export interface QueueRead {
   plaintext: string | null;
   /** A relay that answered returned an older event, or none. */
   behind?: boolean;
+  /** Only the app's own relay gave this event. A newer list can be on a relay that is down now, so
+   *  no change is final by it. */
+  alone?: boolean;
 }
 
 /** An add note. `plaintext` null: not opened. `openedAt`: when this device first did. */
@@ -499,11 +502,11 @@ export function plan<E extends ListEvent>({ now, pubkey, read, mark = null, stal
   if (!list) return stop('unopened', heal);
 
   // 4. Drop what is final.
-  const pending = turn === 'off' ? [] : log.filter((c) => !isFinal(c, read, now));
+  const pending = turn === 'off' ? [] : log.filter((c) => read.alone || !isFinal(c, read, now));
 
   // 5. Replay the log and the notes, but no change that is in this event already: a second
   // time it could undo what came after it. And no deletion that a later press has undone.
-  const applied = new Set(pending.filter((c) => c.sent?.some((p) => p.id === event?.id) || isOutdone(c, notes, list, pubkey)));
+  const applied = new Set(pending.filter((c) => c.sent?.some((p) => p.id === event?.id) || isFinal(c, read, now) || isOutdone(c, notes, list, pubkey)));
   const inPlayer = known(playing) ? pairKey(playing) : null;
   const { result, takes, waiting } = turn === 'off'
     ? { result: { entries: [] as Slot[], taken: list.taken, did: new Map() as Did }, takes: [] as Add[], waiting: [] as string[] }

@@ -43,7 +43,7 @@ for (const [site, flags, want] of [
 }
 
 // ── Which code uses it ───────────────────────────────────────────────────────
-/** A file that names `OWN_RELAY` or imports lib/nostr/own-relay.ts, and what for. */
+/** A file that names `OWN_RELAY` or imports lib/nostr/own-relay.ts or own-list.ts, and what for. */
 const MAY = {
   'lib/beta.ts': 'the switch',
   'lib/nostr/own-relay.ts': 'the send and the read',
@@ -53,6 +53,15 @@ const MAY = {
   'lib/nostr/boost-notes.ts': 'kind 1, a boost note',
   'lib/nostr/zap-summary-receipt.ts': 'kind 9735, the receipt of a boost note',
   'lib/nostr/discover.ts': 'the reads of boost notes and of what they quote',
+  'lib/nostr/own-list.ts': 'the read, the send and the repair of a list',
+  'lib/nostr/index.ts': 'hands `sendRemovals` to the page load',
+  'lib/nostr/favorites.ts': 'kind 10333, the favorites',
+  'lib/nostr/favorites-hydrator.ts': 'the repair of older copies of the favorites',
+  'lib/nostr/settings-backup.ts': "kind 30078, `boostmebitch:settings`, and the removal of the site's own",
+  'lib/nostr/site-settings-note.ts': 'kind 30078, `boostmebitch:settings:alpha`',
+  'lib/nostr/bookmark-list.ts': 'kind 30078, `boostmebitch:bookmarks`',
+  'lib/nostr/now-playing.ts': 'kind 30078, `boostmebitch:now-playing`',
+  'lib/nostr/queue-list.ts': 'kind 32334, Up Next',
   'app/privacy/page.tsx': 'says it',
   'app/llms.txt/route.ts': 'says it',
 };
@@ -66,7 +75,7 @@ for (const dir of ['app', 'components', 'lib', 'services/nostr-index/src']) {
 }
 const noComments = (text) => text.replace(/\/\*[\s\S]*?\*\/|(^|[^:'"`])\/\/.*$/gm, '$1');
 const code = Object.fromEntries(Object.entries(files).map(([f, text]) => [f, noComments(text)]));
-const uses = (text) => /\bOWN_RELAY\b|from '[^']*\/own-relay'|import\('[^']*\/own-relay'\)/.test(text);
+const uses = (text) => /\bOWN_RELAY\b|from '[^']*\/own-(?:relay|list)'|import\('[^']*\/own-(?:relay|list)'\)/.test(text);
 
 /** Everything that is wrong with this set of sources, as one line each. */
 function faults(src) {
@@ -81,12 +90,24 @@ function faults(src) {
     if (!/wss:\/\//.test(block ?? '')) out.push(`${name} not found`);
     else if (/OWN_RELAY/.test(block)) out.push(`${name} holds it`);
   }
-  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \([\s\S]*?The app&apos;s own Nostr relay[\s\S]*?wallet backups do not go there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
+  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
+  says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'None of it is sent to us\. '\}[\s\S]{0,200}\{OWN_RELAY && \(\s+<p>\s+When you are signed in, the app&apos;s own Nostr relay also keeps/]);
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);
   // A caller that names its relays gets those and no other, so each publish passes that on.
   const notes = src['lib/nostr/boost-notes.ts'];
   if (!/ownSend\(exact, receipt\)/.test(notes)) out.push("a person's note does not wait for its receipt");
   if (!/signer === 'site' \? ownSend\(!!opts\.relays\) : null/.test(notes)) out.push('a note of a one-time key goes there');
+  // A list: a new version goes there only over a version that the device knows (`sendOverOwn`), and
+  // REMOVE FROM NOSTR counts only when another relay took it too (`assertRemoved`).
+  for (const [f, sends, removes] of [
+    ['lib/nostr/settings-backup.ts', 1, 1], ['lib/nostr/site-settings-note.ts', 1, 0], ['lib/nostr/bookmark-list.ts', 1, 1],
+    ['lib/nostr/queue-list.ts', 1, 1], ['lib/nostr/favorites.ts', 1, 1],
+  ]) {
+    const count = (word) => (src[f].match(new RegExp(`\\b${word}\\(`, 'g')) ?? []).length;
+    if (count('sendOverOwn') < sends) out.push(`${f} sends a new version without a look at the one that is there`);
+    if (count('ownSend') > removes) out.push(`${f} sends there with no look, and that is for a removal only`);
+    if (removes && f !== 'lib/nostr/queue-list.ts' && !count('assertRemoved')) out.push(`${f} says "removed" when the other relays still have the list`);
+  }
   return out;
 }
 ok('the code uses it as the list says', faults(code).length === 0, faults(code).join('\n        '));
@@ -100,7 +121,11 @@ for (const [what, src] of [
   ['it is in DEFAULT_RELAYS', edit('lib/nostr/relays.ts', 'const DEFAULT_RELAYS = [', 'const DEFAULT_RELAYS = [OWN_RELAY!, ')],
   ['its address is in PROFILE_RELAYS', edit('lib/nostr/relays.ts', 'const PROFILE_RELAYS = [', "const PROFILE_RELAYS = ['wss://relay.boostmebitch.com', ")],
   ['the wallet backup sends there', { ...code, 'lib/nostr/wallet-backup.ts': `import { ownSend } from './own-relay';\n${code['lib/nostr/wallet-backup.ts']}` }],
-  ['the privacy page does not say it', edit('app/privacy/page.tsx', '{OWN_RELAY && (', '{false && (')],
+  ['the wallet backup reads there', { ...code, 'lib/nostr/wallet-backup.ts': `import { readList } from './own-list';\n${code['lib/nostr/wallet-backup.ts']}` }],
+  ['the bookmarks go over what is there', edit('lib/nostr/bookmark-list.ts', 'sendOverOwn(', 'ownSend(')],
+  ['"removed" with the own relay alone', edit('lib/nostr/bookmark-list.ts', 'return assertRemoved(', 'return assertPublished(')],
+  ['the privacy page says it on every site', edit('app/privacy/page.tsx', '{OWN_RELAY && (\n            <li>', '{true && (\n            <li>')],
+  ['the privacy page says "None of it is sent to us" beside it', edit('app/privacy/page.tsx', '{!OWN_RELAY && ', '{')],
   ['/llms.txt says it on every site', edit('app/llms.txt/route.ts', '${OWN_RELAY ? `', '${true ? `')],
   ['a one-time key sends there', edit('lib/nostr/boost-notes.ts', "state.signer === 'site' ? ownSend(!!opts.relays) : null", 'ownSend(!!opts.relays)')],
   ['the note does not wait for its receipt', edit('lib/nostr/boost-notes.ts', 'ownSend(exact, receipt)', 'ownSend(exact)')],
