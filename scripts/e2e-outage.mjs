@@ -232,7 +232,7 @@ async function world(section) {
       const [e] = await notes(); const id = e?.id ?? 'none';
       t.equal('...with its receipt', (await there({ kinds: [9735], ids: [tag(e, 'q') ?? '0'.repeat(64)] }).catch(() => [])).length, 1);
       const said = await phone.text(`(${DIALOG} ?? {})`);
-      t.ok('the window says no failure', !/RETRY NOTE|not posted|could not/i.test(said), said);
+      t.ok('the window says no failure', !!said.trim() && !/RETRY NOTE|not posted|could not/i.test(said), said);
       await phone.shot('boost-sent');
       await phone.open('/');
       t.ok('after a reload my home shows it, as a note', await phone.sees(id), await phone.said());
