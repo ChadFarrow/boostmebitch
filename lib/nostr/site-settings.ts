@@ -69,7 +69,7 @@ export function fieldsOf(l: Limits): Record<string, Field> {
     streamAmount: { label: 'Streaming, each track', dflt: l.amountDflt, ok: whole(l.amountMin, l.amountMax), say: sats },
     // Not 'none' (both amounts off): like the main switch, that stays on its device. So it is not
     // sent, and no value from another device goes over it: that would start payments here.
-    streamUnit: { label: 'Streaming pays', dflt: 'rate', ok: oneOf('rate', 'track', 'both'), say: (v) => ({ track: 'per track', both: 'per minute and per track' })[String(v)] ?? 'per minute' },
+    streamUnit: { label: 'Streaming pays', dflt: 'rate', ok: oneOf('rate', 'track'), say: (v) => (v === 'track' ? 'per track' : 'per minute') },
     postBoosts: { label: 'Post boosts to Nostr', dflt: true, ok: flag, say: onOff },
     postAs: { label: 'Boost posts are from', dflt: 'self', ok: oneOf('self', 'site'), say: (v) => (v === 'site' ? 'Anonymous' : 'you') },
     // After the two above: a change of those can fill this one in (`keepStreamName`).
@@ -116,7 +116,9 @@ export function readDoc(v: unknown): Doc {
     if (!NAME.test(name) || !Array.isArray(e) || e.length !== 2) continue;
     const at: unknown = e[1];
     if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || text(e[0]).length > VALUE_CAP) continue;
-    out[name] = [e[0] as unknown, Math.floor(at)];
+    // "Both at once" was a choice for some days from 29 December 2026. It is per minute here,
+    // as `readStreamMode` has it for this device's own: the same time, so it is not sent again.
+    out[name] = [name === 'streamUnit' && e[0] === 'both' ? 'rate' : e[0] as unknown, Math.floor(at)];
   }
   return cap(out);
 }

@@ -744,14 +744,14 @@ section('boostallfail', 'BOOST ALL is open, and the list cannot be read again af
   t.equal('it does not say that the episode has none, and nothing can be sent', await L.js(`[/No resolvable value blocks/.test(document.body.innerText), !!(${ALL})]`), [false, false]);
 });
 
-// A song earns its fixed amount when it ends. With both amounts on that needs the proof that it is
+// A song earns its amount when it ends. In less than 30 seconds that needs the proof that it is
 // music: the medium that the app's own server read out of the song's feed.
-for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) section(name, mode === 'both' ? 'Sats per track and per minute: the correction takes Song A away while it plays' : 'Sats per track: the correction moves Song B away while it plays', async (t) => {
+for (const name of ['pertrack', 'trackgone']) section(name, name === 'trackgone' ? 'Sats per track: the correction takes Song A away while it plays' : 'Sats per track: the correction moves Song B away while it plays', async (t) => {
   const S = makeShow();
   S.publish(FIRST);
   const L = await listener(t, S);
   await L.start();
-  await L.js(`(localStorage.setItem('bmb:stream_mode', '${mode}'), localStorage.setItem('bmb:stream_amount', '200'), localStorage.setItem('bmb:stream_rate', '60'), 1)`);
+  await L.js(`(localStorage.setItem('bmb:stream_mode', 'track'), localStorage.setItem('bmb:stream_amount', '200'), localStorage.setItem('bmb:stream_rate', '60'), 1)`);
   await L.openEpisode();
   await L.playAt(100);
   await L.sees('A');
@@ -774,16 +774,15 @@ for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) sec
   // look once more: that also shows a payment that would go out twice.
   const all = async () => Object.fromEntries(Object.entries(await L.streamed()).sort());
   const earned = async (k) => { await L.earns(k); await wait(1500); return all(); };
-  if (mode === 'both') {
+  if (name === 'trackgone') {
     await hears();
-    t.ok('nothing is owed to Song A while it plays', !(await L.streamed()).A, JSON.stringify(await L.streamed()));
+    t.equal('nothing is paid for Song A while it plays', await all(), {});
     S.correct();
     await L.later(6 * MIN);
     t.ok('Song C comes on the screen', await L.sees('C'));
     await jump(275);
     await hears(); // to 308: Song C ends at 300
-    const got = await earned('C');
-    t.ok('Song C earns its amount at its end, and the minutes that were heard as Song A go to the show', got.C === 180 && !got.A && !got.B && got.show >= 20 + 31 && got.show <= 20 + 75, JSON.stringify(got));
+    t.equal('Song C earns its amount at its end. Song A never played, so it earns nothing, and neither does the show for that time', await earned('C'), { C: 180, show: 20 });
     return;
   }
   await jump(278);

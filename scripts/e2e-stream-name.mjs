@@ -647,7 +647,7 @@ section(17, 'None: no name, no key, and "keep off Nostr", also for sats that wai
 });
 
 section(18, 'None per track, and None that only memory holds', async (t, L) => {
-  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_mode': 'both', 'bmb:stream_rate': '60', 'bmb:stream_amount': '100', 'bmb:stream_name': 'none' });
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_mode': 'track', 'bmb:stream_rate': '60', 'bmb:stream_amount': '100', 'bmb:stream_name': 'none' });
   await L.row(1);
   t.ok('the song plays', await L.plays());
   await wait(3000);

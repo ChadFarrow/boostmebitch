@@ -401,7 +401,7 @@ for (const [how, pay] of [['an invoice', () => real.nwcPayInvoice('lnbc1x')], ['
 }
 
 console.log('\n9. Streaming: another account while an item plays');
-const { startStreamingEngine, stopStreamingEngine, streamingStatus } = await load('lib/v4v/streaming.ts');
+const { startStreamingEngine, stopStreamingEngine, settlePlayedOut, streamingStatus } = await load('lib/v4v/streaming.ts');
 const item = {
   podcast: { id: 7, podcastGuid: 'feed-7', title: 'Show', value: block('x') },
   episode: { id: 70, guid: 'ep-70', feedId: 7, podcastGuid: 'feed-7', title: 'Episode', value: block('x') },
@@ -555,6 +555,63 @@ eq('this page asks that wallet for nothing', sent, ['a']);
 eq('...and what it heard waits for its own account', [ofA().reduce((n, [x]) => n + x, 0) > 1300, ofA().some(([, only]) => only), streamingStatus().lastError ?? null], [true, false, null]);
 stopStreamingEngine();
 nwc.clearNwcUri();
+
+console.log('\n10f. Streaming per track: the account changes in the middle of a song');
+const song = {
+  podcast: { id: 9, podcastGuid: 'feed-9', title: 'Album', medium: 'music', value: block('x') },
+  episode: { id: 90, guid: 'song-90', feedId: 9, podcastGuid: 'feed-9', title: 'Song', duration: 60, value: block('x') },
+};
+const nextSong = { podcast: song.podcast, episode: { ...song.episode, id: 91, guid: 'song-91', title: 'Next song' } };
+/** Sats that a wallet was asked for. */
+const paidBy = (w) => w.paid.map((i) => Number(/^lnbc(\d+)n/.exec(i)[1]) / 10);
+/** `current` plays to its end, and then the next one is in the player, as `<Player>` does it. */
+const endsAt = async (current, sec, after) => { settlePlayedOut(current, sec); useApp.setState({ current: after, positionSec: 0 }); await hear(1); await wait(30); };
+const perTrack = async () => {
+  await listen();
+  storage.streaming.setMode('track');
+  storage.streaming.setAmount(100);
+  useApp.setState({ current: song });
+};
+await fresh();
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false });
+await perTrack();
+await hear(40);
+void spark.sparkDisconnect();
+signIn(B);
+await open(B, SEED_B);
+await hear(20);
+await endsAt(song, 60, nextSong);
+eq('the one who hears it end pays it, once; the other pays nothing for it', [paidBy(wallets[0]), paidBy(wallets[1]), ofA().reduce((n, [x]) => n + x, 0)], [[], [100], 0]);
+void spark.sparkDisconnect();
+signIn(A);
+await open(A, SEED_A);
+useApp.setState({ current: song, positionSec: 0 });
+await hear(60);
+await endsAt(song, 60, nextSong);
+eq('the first account plays it whole later: one amount from its own wallet', [paidBy(wallets[0]), paidBy(wallets[1]), paidBy(wallets[2])], [[], [100], [100]]);
+stopStreamingEngine();
+
+console.log('\n10g. Streaming per track: the amount of a song stands in line while the account changes');
+await fresh();
+next = { pay: gate() };
+const songLine = next.pay;
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false });
+await perTrack();
+await hear(60);
+await endsAt(song, 60, nextSong);
+await hear(59);
+await endsAt(nextSong, 60, other);
+eq('the amount of the first song is on its way, and that of the second stands in line', paidBy(wallets[0]), [100]);
+void spark.sparkDisconnect();
+signIn(B);
+await open(B, SEED_B);
+songLine.open();
+await wait(30);
+await hear(5);
+eq('the second one waits whole for the account that heard it, and the next account pays nothing', [paidBy(wallets[0]), paidBy(wallets[1]), ofA().filter(([n]) => n > 0)], [[100], [], [[100, false]]]);
+stopStreamingEngine();
 
 console.log('\n11. The callers, read from their source');
 const source = (path) => readFileSync(new URL(path, ROOT), 'utf8');
