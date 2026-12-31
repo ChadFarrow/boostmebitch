@@ -90,6 +90,11 @@ export function sanitizeRelays(urls: string[]): string[] {
   return out;
 }
 
+/** The relays that the author of this kind:10002 writes to: marked `write`, or with no mark. */
+export function writeRelaysOf(list: { tags: string[][] }): string[] {
+  return sanitizeRelays(list.tags.filter(([name, url, mark]) => name === 'r' && url && (!mark || mark === 'write')).map((tag) => tag[1]!));
+}
+
 // NIP-65 relay list (kind:10002). We only consume the write side — we never
 // read events from arbitrary relays based on someone's read list, so the
 // parser drops it.
@@ -121,15 +126,7 @@ export async function fetchRelayList(
       }, { maxWait: QUERY_MAX_WAIT_MS });
       if (!events.length) return null;
       const newest = events.sort((a, b) => b.created_at - a.created_at)[0];
-      const write = new Set<string>();
-      for (const tag of newest.tags) {
-        if (tag[0] !== 'r' || !tag[1]) continue;
-        const url = tag[1].trim().replace(/\/$/, '');
-        if (!url) continue;
-        const marker = tag[2];
-        if (!marker || marker === 'write') write.add(url);
-      }
-      return { write: sanitizeRelays(Array.from(write)) };
+      return { write: writeRelaysOf(newest) };
     } catch {
       return null;
     }

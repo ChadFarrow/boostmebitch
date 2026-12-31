@@ -184,6 +184,7 @@ export const TESTS = {
   boostrelay: { profile: 'source', none: true },
   ownlists: { profile: 'source', none: true },
   ownposts: { profile: 'source', none: true },
+  payeeread: { profile: 'source', none: true },
   outage: { profile: 'alphafull', minutes: 8, also: [{ env: { BIG: 'silent', ONLY: 'boost,lists,first,signin' } }] }, // the big relays refuse, and then say nothing
   signerwait: { profile: 'alphafull', minutes: 10 }, // every press that signs: playlists and clips too
   ownrelay: { profile: 'source', none: true },
@@ -236,7 +237,7 @@ export const TESTS = {
  * No real payment is in them. `check:e2epick` fails on a name that the runner cannot run.
  */
 export const SETS = {
-  money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'streamboth', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
+  money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'payeeread', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'streamboth', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
   signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'sparkclose', 'favprivate', 'mutesafe'],
 };
 

@@ -4,13 +4,13 @@ import { useParams, usePathname, useRouter } from 'next/navigation';
 import { nip19 } from 'nostr-tools';
 import {
   fetchLiveStreamByAddr,
-  resolveStreamV4VRetrying,
   streamToEpisode,
   streamToPodcast,
   fetchProfile,
   streamIdOf,
 } from '@/lib/nostr';
 import { streamHostPubkey } from '@/lib/nostr/live-streams';
+import { settleStream } from '@/lib/nostr/settle-stream';
 import { useApp } from '@/lib/store';
 import { NostrAuth } from '@/components/nostr-auth';
 import { BlockedNotice } from '@/components/block-button';
@@ -89,20 +89,15 @@ export default function StreamPage() {
       // The two reads are INDEPENDENT and must not be awaited together. The
       // V4V half retries while it cannot tell (see resolveStreamV4VRetrying),
       // so a degraded relay set can hold it for seconds — and the host's name
-      // has no reason to wait behind a boost question. Painting twice is what
-      // this effect already does; `episode.id` is stable, so neither repaint
-      // restarts the video or the hls.js attachment.
-      const [profile, v4v] = await Promise.all([
-        fetchProfile(stream.pubkey).catch(() => null).then((p) => {
-          if (!cancelled && useApp.getState().current?.episode.guid === stream.id) {
-            playFromLink(streamToEpisode(stream, null), streamToPodcast(stream, p));
-          }
-          return p;
-        }),
-        resolveStreamV4VRetrying(stream, { cancelled: () => cancelled }),
-      ]);
-      if (!cancelled && useApp.getState().current?.episode.guid === stream.id) {
-        playFromLink(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
+      // has no reason to wait behind a boost question. It is not tied to this
+      // page either: the show plays on when the listener closes the player.
+      void settleStream(stream);
+      const profile = await fetchProfile(stream.pubkey).catch(() => null);
+      // The episode of the PLAYER, which can have its payee by now. Its id is the
+      // same, so this repaint restarts neither the video nor the hls.js attachment.
+      const now = useApp.getState().current;
+      if (!cancelled && now?.episode.guid === stream.id) {
+        playFromLink(now.episode, streamToPodcast(stream, profile));
       }
     })();
     return () => { cancelled = true; };

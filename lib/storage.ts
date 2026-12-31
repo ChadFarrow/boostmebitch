@@ -37,6 +37,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
+import type { PayeeAddress } from './nostr/live-payees';
 import { readWaitingRecord, type RecordAs, type WaitingRecord } from './nostr/quiet-record';
 import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
@@ -221,6 +222,7 @@ const KEYS = {
   playbackLogPrefix: 'bmb:plog',      // string[] — the last PLAYBACK_LOG_CAP lines of lib/playback-log.ts, one key (`bmb:plog:device`). DEVICE-wide. A DIAGNOSTIC, so it is the FIRST namespace EVICTABLE_PREFIXES drops: losing it costs a bug report some detail and nothing else.
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
+  payeePrefix: 'bmb:payee',           // + ':<pubkey>' — `PayeeAddress`: where a relay said a live show's payee is paid. NOT `profilePrefix`, which the read index fills too and which keeps no date.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
   mutesEditsPrefix: 'bmb:mutes_edits', // + ':<npub>' — what this device blocked and unblocked that no relay has yet, and the version `mutedPrefix` is (`MuteEdits`). A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
@@ -685,6 +687,7 @@ const EVICTABLE_PREFIXES = [
   // One feed read per followed artist to rebuild, once.
   KEYS.artistFacesPrefix,
   KEYS.profilePrefix,
+  KEYS.payeePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
   // Last: one entry per account, and dropping it costs a signer decrypt.
@@ -2727,6 +2730,21 @@ export const storage = {
       }
       return out;
     },
+  },
+
+  /**
+   * The Lightning address of a live show's payee, from the newest kind:0 that a RELAY gave this
+   * device. One reader and one writer: `readPayees` (lib/nostr/live-streams.ts). It answers when the
+   * relays do not, for as long as a cached profile lives.
+   */
+  payee: {
+    get: (pubkey: string): PayeeAddress | null => {
+      const v = getTimed<Partial<PayeeAddress>>(`${KEYS.payeePrefix}:${pubkey}`, PROFILE_TTL_MS);
+      if (!v || typeof v.at !== 'number') return null;
+      const text = (x: unknown) => (typeof x === 'string' && x ? x : undefined);
+      return { at: v.at, name: text(v.name), address: text(v.address) };
+    },
+    set: (pubkey: string, v: PayeeAddress) => setTimed(`${KEYS.payeePrefix}:${pubkey}`, v),
   },
 
   /**

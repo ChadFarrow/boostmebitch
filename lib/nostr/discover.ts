@@ -1,6 +1,6 @@
 import { nip19, type Event, type Filter, type SimplePool } from 'nostr-tools';
 import { withPool, withExtraRelays, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS, QUERY_MAX_WAIT_MS } from './pool';
-import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
+import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays, writeRelaysOf } from './relays';
 import { BOOST_NOTE_RELAY } from './boost-relay';
 import { OWN_RELAY } from '../beta';
 import { anyConnected, ownRelay, withOwnRelay } from './own-relay';
@@ -1118,21 +1118,13 @@ async function fetchAuthorWriteRelays(
     const prev = newest.get(e.pubkey);
     if (!prev || e.created_at > prev.created_at) newest.set(e.pubkey, e);
   }
-  const urls: string[] = [];
-  for (const e of newest.values()) {
-    for (const tag of e.tags) {
-      if (tag[0] !== 'r' || !tag[1]) continue;
-      const marker = tag[2];
-      if (!marker || marker === 'write') urls.push(tag[1]);
-    }
-  }
   // sanitizeRelays (not a bare startsWith('wss://') check) drops garbage r-tag
   // values — e.g. a spammer's `wss://SOLUTION TO ALL PHONE HACKING…, …` ad —
   // that merely *start* with wss:// but fail `new URL()`. Without this they
   // reach nostr-tools' normalizeURL when this set is queried, which throws
   // `Invalid URL` synchronously and aborts the whole feed load. Dedupes +
   // strips trailing slashes too.
-  return sanitizeRelays(urls);
+  return sanitizeRelays([...newest.values()].flatMap(writeRelaysOf));
 }
 
 /**

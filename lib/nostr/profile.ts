@@ -27,9 +27,9 @@ export interface ProfileRead {
  * That is fine for a name and an avatar, where a missing profile and an
  * unreachable relay both just mean "no name yet". It is NOT fine for a caller
  * that turns the same null into a claim on screen or a routing decision, which
- * is what `resolveStreamV4V` does: an absent `lud16` is the only thing gating
- * BOOST. Same rule as `fetchRawProfile` states for the write path — "no
- * event" and "no answer" are the same null without this flag.
+ * is what `readMaker` does: an absent `lud16` takes the ZAP tile away. Same
+ * rule as `fetchRawProfile` states for the write path — "no event" and "no
+ * answer" are the same null without this flag.
  */
 export async function fetchProfileDetailed(
   pubkey: string,

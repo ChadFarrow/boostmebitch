@@ -135,6 +135,14 @@ function zapSplits(e: LiveEventFields): LivePayee[] {
   return splits.length > MAX_SPLITS ? [] : splits;
 }
 
+/** What a payee's kind:0 says about where to pay them, and its date. No `address`: it names none. */
+export interface PayeeAddress {
+  /** `created_at` of that kind:0. */
+  at: number;
+  name?: string;
+  address?: string;
+}
+
 export interface LiveHosting {
   hostPubkey: string;
   hostStanding: HostStanding;

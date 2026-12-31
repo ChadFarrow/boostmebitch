@@ -99,6 +99,20 @@ export async function withPool<T>(
 }
 
 /**
+ * A pool of its own for `fn`, closed after it: for relays that the event of a stranger names. In the
+ * shared pool they stay open, and `withExtraRelays` closes one there under another read that uses it
+ * at the same moment, which then counts it as a relay that was never there.
+ */
+export async function withOneUsePool<T>(relays: string[], fn: (pool: SimplePool) => Promise<T>): Promise<T> {
+  const pool = newPool();
+  try {
+    return await fn(pool);
+  } finally {
+    try { pool.close(relays); } catch { /* one of them is gone already */ }
+  }
+}
+
+/**
  * Run `fn` with the union of `baseRelays` + `extraRelays` (deduped),
  * closing only the newly-opened extras when done. Use inside a `withPool`
  * scope when a sub-query needs extra relays beyond the outer base set. The

@@ -217,7 +217,7 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
   const kill = () => { for (const c of wss.clients) c.terminate(); wss.close(); };
   // `drop` ends the open sockets and keeps listening: a network that came back.
   const drop = () => { for (const c of wss.clients) c.terminate(); };
-  return { events, close: () => wss.close(), kill, drop, ready };
+  return { events, close: () => wss.close(), kill, drop, ready, sockets: () => wss.clients.size };
 }
 
 // --- CLI ---------------------------------------------------------------------
