@@ -21,7 +21,7 @@ import { savedSide } from '@/lib/tabs';
 import { useOnline } from '@/lib/use-online';
 import { filterFinds } from '@/lib/text-filter';
 import { ListSearch, SEARCH_ROOM } from './filter-box';
-import { earlierProgress, fillEarlier, followedShows, readEarlier, subscribeEarlier } from '@/lib/earlier-episodes';
+import { earlierProgress, fillEarlier, followedShows, readEarlier, showOfRow, subscribeEarlier } from '@/lib/earlier-episodes';
 import type { EarlierRow, Episode, FavoritePodcast, NewEpisodeMarks, Podcast } from '@/lib/types';
 import { PodcastRow, PODCAST_ROWS } from './lists';
 import { DateGroupHeading, ShowMore, useRevealed } from './lists/grouping';
@@ -83,8 +83,8 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
   const [words, setWords] = useState('');
   const keepSearch = useRef<() => void>(() => {});
   const found = useMemo(
-    () => (words ? rows.filter((r) => filterFinds(words, r.title, followed.get(r.feedId)?.title)) : rows),
-    [rows, words, followed],
+    () => (words ? rows.filter((r) => filterFinds(words, r.title, showLine((followed.get(r.feedId) ?? showOfRow(r))?.title, r, favorites))) : rows),
+    [rows, words, followed, favorites],
   );
   // Two counts, so that the list is as long as it was when the words go.
   const whole = useRevealed(rows, undefined, shownBefore.get(npub ?? ':guest'));
@@ -129,7 +129,7 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
         // two buttons beside it left one letter of the title.
         <ul className={`${PODCAST_ROWS} [&>li]:items-center max-sm:[&>li]:gap-2 [&>li>div:empty]:hidden [&>li>button.flex-1]:min-w-[7rem] [&>li>button.w-9]:my-1`}>
           {visible.map((r) => (
-            <Row key={`${r.feedId}|${epKey(r)}`} row={r} show={followed.get(r.feedId)!} now={now} cover={cover} onOpen={onOpen && ((e) => { keepSearch.current(); onOpen(e); })} />
+            <Row key={`${r.feedId}|${epKey(r)}`} row={r} show={followed.get(r.feedId) ?? showOfRow(r) ?? NO_SHOW} from={showLine(undefined, r, favorites)} now={now} cover={cover} onOpen={onOpen && ((e) => { keepSearch.current(); onOpen(e); })} />
           ))}
         </ul>
       )}
@@ -190,9 +190,26 @@ export function EpisodeWhen({ episode, show, now }: { episode: Episode; show?: F
   );
 }
 
-function Row({ row, show, now, cover, onOpen }: {
+/**
+ * `Badlands Media · from Baseless Conspiracies`: the show, and the followed
+ * playlist that brought the row, by the name the reader's favorite has.
+ */
+export function showLine(
+  title: string | undefined,
+  row: Pick<Episode, 'viaPlaylist'>,
+  favorites: Readonly<Record<string, FavoritePodcast>>,
+): string | undefined {
+  const list = row.viaPlaylist ? favorites[row.viaPlaylist]?.title : undefined;
+  return [title, list && `from ${list}`].filter(Boolean).join(' · ') || undefined;
+}
+
+/** A playlist's row from a feed that Podcast Index gave no guid for. */
+const NO_SHOW: FavoritePodcast = { id: 0, podcastGuid: '', addedAt: 0 };
+
+function Row({ row, show, from, now, cover, onOpen }: {
   row: EarlierRow;
   show: FavoritePodcast;
+  from?: string;
   now: Date;
   cover: ReturnType<typeof useCoverPlay>;
   onOpen?: (e: Episode) => void;
@@ -205,7 +222,7 @@ function Row({ row, show, now, cover, onOpen }: {
   return (
     <PodcastRow
       podcast={{
-        id: row.feedId, podcastGuid: show.podcastGuid, title: row.title, author: show.title,
+        id: row.feedId, podcastGuid: show.podcastGuid, title: row.title, author: [show.title, from].filter(Boolean).join(' · ') || undefined,
         image: row.image, artwork: show.image ?? show.artwork,
       }}
       selected={false}

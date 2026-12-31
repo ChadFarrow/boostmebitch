@@ -5,7 +5,7 @@
 // raw key strings live in exactly one file and SSR/quota guards aren't
 // duplicated across components.
 
-import type { DeviceFavorite, EarlierRecord, EarlierRow, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
+import type { DeviceFavorite, EarlierRecord, EarlierRow, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, PlaylistMark, Podcast, QueueItem, StoredBoost } from './types';
 import type { DiscoveredNote, FavoritesBaseline, FavoritesPrivacy, MuteListState, ProfileMetadata } from './nostr';
 // Value import, so it must come from the import-free leaf rather than the
 // './nostr' barrel: the barrel pulls in relays.ts, which imports this module,
@@ -3410,9 +3410,26 @@ export const storage = {
             if (rows.length >= FAV_NEW_CAP) break;
           }
         }
+        // Per entry again. A bad one is a playlist checked as if for the first
+        // time: one row at most, never the whole list.
+        const playlists: Record<string, PlaylistMark> = {};
+        const secs = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+        for (const [guid, v] of Object.entries(parsed.playlists ?? {})) {
+          const m = v as PlaylistMark | null;
+          if (!m || typeof m !== 'object' || !secs(m.at)) continue;
+          const wait = Object.entries(m.wait ?? {}).filter(([, at]) => secs(at));
+          playlists[guid] = {
+            at: m.at,
+            ...(typeof m.seen === 'string' && { seen: m.seen }),
+            ...(wait.length && { wait: Object.fromEntries(wait) }),
+            ...(secs(m.next) && { next: m.next }),
+            ...(secs(m.fails) && { fails: m.fails }),
+          };
+        }
         return {
           checkedAt: typeof parsed.checkedAt === 'number' ? parsed.checkedAt : 0,
           marks,
+          playlists,
           rows,
           uncovered: Number.isInteger(parsed.uncovered) && parsed.uncovered > 0 ? parsed.uncovered : 0,
           failed: parsed.failed === true,
@@ -3609,7 +3626,7 @@ export const storage = {
         const rows: EarlierRow[] = [];
         for (const r of Array.isArray(p?.rows) ? p.rows : []) {
           if (!r || typeof r !== 'object' || typeof r.title !== 'string') continue;
-          if (![r.guid, r.image, r.enclosureUrl, r.enclosureType].every(text)) continue;
+          if (![r.guid, r.image, r.enclosureUrl, r.enclosureType, r.viaPlaylist, r.podcastGuid, r.feedTitle].every(text)) continue;
           const row = packEarlierRow(r as EarlierRow);
           if (row) rows.push(row);
           if (rows.length >= EARLIER_CAP) break;
