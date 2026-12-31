@@ -481,6 +481,7 @@ const SECTIONS = {
     await openDialog();
     await flip('track');
     await closeDialog();
+    await skip(1500); // the engine takes a changed setting on its next tick
     const owed = await meter();
     t.ok('per minute, then per track: the minutes stay owed, and the line says that nothing more streams', /^≋ not streaming · (49|5\d) sats accrued · per track is only for music, /.test(owed), owed);
     const mark = await js(`[...document.querySelectorAll('${MINI_BAR} [title*="treaming"]')].map((e) => [e.textContent.trim(), e.title])[0] ?? null`);
