@@ -234,7 +234,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     if (disposed || !(t >= 0)) return false;
     // It plays at its place: the element seeks the plain way.
     if (landed && !el.paused && running) return false;
-    const atOnce = el.paused && played && !starts;
+    // Only an element that stood at its place: one whose jump never ended is not moved while
+    // paused, for a phone can lose that (e2e:signalwait 14). ▶ takes it there.
+    const atOnce = el.paused && played && (landed || soft) && !starts;
     if (landed) { landed = false; arm(); }
     startAt = t;
     sent = false;

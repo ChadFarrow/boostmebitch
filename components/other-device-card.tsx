@@ -7,7 +7,7 @@
 // A POP-UP IN THE MIDDLE, IN FULL YELLOW (Chad, 2027-01-01, of a card on the player bar: "it needs
 // to be a little more obvious because it blends in with the site"). It comes by itself, some
 // seconds after the app opened, so it must not take a tap or a key that was meant for the page:
-// - it opens only after `QUIET_MS` with no touch, no key and no scroll, and over no other window;
+// - it opens only after `QUIET_MS` with no touch, no key and no wheel, and over no other window;
 // - its buttons, Esc and the press beside it answer only after `ARM_MS`, and no button has focus.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -32,7 +32,7 @@ const none = () => null;
 const clear = () => document.visibilityState === 'visible'
   && !isAdminPath(location.pathname) && !/^\/settings(\/|$)/.test(location.pathname)
   && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player]), [role="menu"], dialog[open]')
-  // A message that is not sent, in the chat of a live show: PICK BACK UP would take the chat away.
+  // Text that is not sent: a message in the chat of a live show, which PICK BACK UP would take away.
   && ![...document.querySelectorAll('textarea')].some((x) => x.value.trim());
 /** How long the person must have left the page alone. */
 const rest = () => (document.activeElement && raisesKeyboard(document.activeElement) ? TYPING_MS : QUIET_MS);

@@ -2930,7 +2930,7 @@ some hours. Chad, 2027-01-01: *"it needs to be a little more obvious because …
 and *"super simple. I just kind of pops up with like the art and maybe like the show title or whatever and
 [you] just hit pick back up or [just] cancel it"*. It is a `<ModalShell>`.
 - **It opens by itself, so it must take no tap that was meant for the page.** It waits for 0.7 s with no
-  touch, key or scroll (5 s while a text field has the focus), and until no window and no menu is open and no message stands unsent in a chat. The
+  touch, key or wheel (5 s while a text field has the focus), and until no window and no menu is open and no text stands unsent in a box (a chat message). The
   full-screen player is no reason to wait, it opens over it (Chad: *"it should just be like right in the middle
   of the screen"*). It does not open on the settings and admin pages. Its buttons, Esc and the press beside it
   answer only after 0.6 s, and the focus is on the card, not on a button (`focusCard`), so an Enter or a Space
