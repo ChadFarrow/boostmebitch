@@ -264,7 +264,7 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 
 **Where the control lives.** The `≋ STREAM` button on the show header, the episode detail page and the fullscreen player all open the *same* show-scoped setting (`useStreamPanel`); the wallet modal renders the same component at **global** scope, above the streamed log. There is no per-episode setting.
 
-**Rate resolution: per-show override → global → off.** At show scope "no opinion" and "explicitly off" are different states — off means *never stream this show* and outranks a global rate raised later. Both halves are made visible: a pinned-off show says so and offers "Follow my default instead", and the global switch's off-state copy degrades to *"Off by default — but N show(s) you turned on individually still stream."*
+**Rate resolution: what the show has → global → off.** A show's switch, pick and two numbers are four settings, each by itself, and only a switch turns streaming on or off. "Use default amounts" fills both numbers in. At show scope "no opinion" and "explicitly off" are different states — off means *never stream this show* and outranks a global rate raised later. Both halves are made visible: a show with its own ON or OFF says so and offers the switch in Settings again, and the global switch's off-state copy degrades to *"Off by default — but N show(s) you turned on individually still stream."*
 
 **How it charges.**
 
