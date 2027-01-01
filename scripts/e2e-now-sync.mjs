@@ -515,6 +515,9 @@ async function world(section) {
         await key(d, 'Enter', '\r'); await key(d, ' ', ' '); await wait(900);
         t.equal(`${d.name}: an Enter and a Space meant for the page answer nothing`, [await d.asks(), await d.kept()], [3, was]);
         t.equal(`${d.name}: in the middle, over the player bar, both buttons in sight`, await look(d), good);
+        // Chad, 2027-01-01: the first one blended in, the second one was "a bit large and in your face".
+        t.equal(`${d.name}: small, dark, with a yellow line, and both buttons in one row`, await d.js(`(() => { const c = ${DIALOG}; const r = c.getBoundingClientRect(); const s = getComputedStyle(c); const [a, b] = [...c.querySelectorAll('button')].map((x) => x.getBoundingClientRect());
+          const dark = (v) => (v.match(/[0-9.]+/g) ?? []).slice(0, 3).every((n) => n < 40); return [r.height <= 270, r.width <= 400, dark(s.backgroundColor), s.borderTopWidth, s.borderTopColor === getComputedStyle(c.querySelector('[data-pick-up]')).backgroundColor, a.top === b.top]; })()`), [true, true, true, '2px', true, true]);
         await d.shot('card');
         const theme = (light) => d.js(`document.documentElement.toggleAttribute('data-theme', ${light}); ${light} && document.documentElement.setAttribute('data-theme', 'light'); 1`);
         if (SHOTS) { await theme(true); await wait(300); await d.shot('card-light'); await theme(false); await wait(300); }

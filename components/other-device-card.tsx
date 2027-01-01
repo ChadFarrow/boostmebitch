@@ -4,9 +4,10 @@
 // on another device"). The offer of `lib/now-sync-run.ts`, which makes it, drops it and acts on the
 // answer: this file decides only WHEN it opens, and shows it.
 //
-// A POP-UP IN THE MIDDLE, IN FULL YELLOW (Chad, 2027-01-01, of a card on the player bar: "it needs
-// to be a little more obvious because it blends in with the site"). It comes by itself, some
-// seconds after the app opened, so it must not take a tap or a key that was meant for the page:
+// A SMALL DARK WINDOW IN THE MIDDLE, WITH A YELLOW LINE (Chad, 2027-01-01). A card on the player bar
+// blended in with the site, and a large yellow pop-up was "a bit large and in your face". It comes
+// by itself, some seconds after the app opened, so it must not take a tap or a key that was meant
+// for the page:
 // - it opens only after `QUIET_MS` with no touch, no key and no wheel, and over no other window;
 // - its buttons, Esc and the press beside it answer only after `ARM_MS`, and no button has focus.
 
@@ -72,7 +73,6 @@ export function OtherDeviceCard() {
   const { episode, podcast } = shown.item;
   const place = shown.t > 0 ? `Left off at ${fmt(shown.t)} on another device` : 'Played on another device';
   const answer = (act: () => void) => () => { if (armed) act(); };
-  const button = 'w-full px-4 font-mono text-sm uppercase tracking-wider border-2 border-on-bolt transition active:translate-y-px focus-visible:!outline-on-bolt';
   return (
     <ModalShell
       onClose={keepMine}
@@ -80,27 +80,27 @@ export function OtherDeviceCard() {
       dismissable={armed}
       clearsPlayer={false}
       focusCard
-      className="!bg-bolt !border-bolt text-on-bolt w-full max-w-xs [@media(max-height:479px)]:max-w-lg p-5 flex flex-col !overflow-hidden shadow-2xl motion-safe:animate-pop"
+      className="!border-2 !border-bolt w-full max-w-sm p-4 flex flex-col !overflow-hidden shadow-2xl motion-safe:animate-pop"
     >
       <div data-other-device={shown.note.id} data-armed={armed} className="min-h-0 flex flex-col gap-4">
-        {/* With large text this part scrolls, and the buttons stay in sight. */}
-        <div className="min-h-0 overflow-y-auto overscroll-contain text-center [@media(max-height:479px)]:flex [@media(max-height:479px)]:items-center [@media(max-height:479px)]:gap-4 [@media(max-height:479px)]:text-left">
+        {/* With large text this part scrolls, the buttons stay in sight, and each row below wraps. */}
+        <div className="min-h-0 overflow-y-auto overscroll-contain flex flex-wrap items-center gap-3">
           <PodcastCover
             image={episode.image || podcast.image}
             artwork={podcast.artwork}
             title={podcast.title}
-            w={640}
-            className="aspect-square w-[min(100%,38dvh,calc(70dvh-13rem))] [@media(max-height:479px)]:w-[38dvh] flex-shrink-0 mx-auto [@media(max-height:479px)]:mx-0 border-2 border-on-bolt object-cover"
+            w={320}
+            className="w-[88px] h-[88px] flex-shrink-0 object-cover"
           />
-          <div className="min-w-0 mt-4 [@media(max-height:479px)]:mt-0">
-            <p className="font-display text-xl leading-tight line-clamp-2 break-words">{episode.title}</p>
-            <p className="mt-1 text-sm truncate">{podcast.title}</p>
-            <p className="mt-2 text-[0.8125rem] font-bold text-balance">{place}</p>
+          <div className="min-w-0 flex-[1_1_9rem]">
+            <p className="font-display text-lg leading-tight line-clamp-2 break-words">{episode.title}</p>
+            <p className="mt-1 text-xs text-muted truncate">{podcast.title}</p>
+            <p className="mt-1.5 text-[0.8125rem] leading-snug text-balance">{place}</p>
           </div>
         </div>
-        <div className="flex-shrink-0 flex flex-col gap-2 [@media(max-height:479px)]:flex-row">
-          <button type="button" className={`${button} min-h-[52px] bg-on-bolt text-[rgb(var(--bolt))] font-bold`} onClick={answer(pickUp)} data-pick-up>Pick back up</button>
-          <button type="button" className={`${button} min-h-[44px]`} onClick={answer(keepMine)} data-keep-mine>Cancel</button>
+        <div className="flex-shrink-0 flex flex-wrap gap-2">
+          <button type="button" className="btn-bolt min-h-[44px] flex-auto" onClick={answer(pickUp)} data-pick-up>Pick back up</button>
+          <button type="button" className="btn-ghost min-h-[44px] flex-auto" onClick={answer(keepMine)} data-keep-mine>Cancel</button>
         </div>
       </div>
     </ModalShell>

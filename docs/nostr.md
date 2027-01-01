@@ -2924,11 +2924,12 @@ the front. It asks only while nothing plays and the person has not moved the pla
 something since the read began. A note that this device sent or opened (`bmb:now_copy`), or that is
 older than its own listening, is not opened: a return with nothing new costs the signer nothing.
 
-**The pop-up.** In the middle of the screen, in full yellow, over a dimmed page: the art, the episode, the
-show, "Left off at 27:25 on another device", PICK BACK UP and CANCEL. It was a card on the player bar for
-some hours. Chad, 2027-01-01: *"it needs to be a little more obvious because … it blends in with the site"*
-and *"super simple. I just kind of pops up with like the art and maybe like the show title or whatever and
-[you] just hit pick back up or [just] cancel it"*. It is a `<ModalShell>`.
+**The pop-up.** A small dark window in the middle of the screen with a yellow line around it, over a dimmed
+page: the art (88 px) beside the episode, the show and "Left off at 27:25 on another device", and under them
+PICK BACK UP, the one yellow fill, and CANCEL. It is a `<ModalShell>`. Chad chose its weight on 2027-01-01 in
+two steps. A card on the player bar was too quiet: *"it needs to be a little more obvious because … it blends
+in with the site"*. A full yellow pop-up with large art was too loud: *"i like that but its a bit large and in
+your face"*. The middle of the screen, the dimmed page and the line make it stand out, not its size.
 - **It opens by itself, so it must take no tap that was meant for the page.** It waits for 0.7 s with no
   touch, key or wheel (5 s while a text field has the focus), and until no window and no menu is open and no text stands unsent in a box (a chat message). The
   full-screen player is no reason to wait, it opens over it (Chad: *"it should just be like right in the middle
