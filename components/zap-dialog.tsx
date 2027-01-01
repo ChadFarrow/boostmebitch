@@ -247,14 +247,17 @@ export function ZapDialog({
           <h3 className="font-display text-lg">⚡ Zap {zapTarget}</h3>
           {subtitle && <p className="text-xs text-muted mt-1 break-words">{subtitle}</p>}
         </header>
-        {!canZap && payeePending && (
-          <p className="text-sm text-muted" role="status" data-zap-payee-pending>
-            Reading the {eventId ? 'author' : 'maker'}&apos;s Lightning address from their Nostr profile…
-          </p>
-        )}
-        {!canZap && !payeePending && (
-          <p className="text-sm text-red-400">{noAddressText}</p>
-        )}
+        {/* What the read of the payee says, in ONE region that is always rendered, as the two
+            below Send are and for the same reason. Empty (0 px) with the form. */}
+        <div role="status" data-zap-payee>
+          {!canZap && (payeePending ? (
+            <p className="text-sm text-muted" data-zap-payee-pending>
+              Reading the {eventId ? 'author' : 'maker'}&apos;s Lightning address from their Nostr profile…
+            </p>
+          ) : (
+            <p className="text-sm text-red-400">{noAddressText}</p>
+          ))}
+        </div>
         {canZap && (
           <>
             <label htmlFor={amountId} className="block text-[11px] uppercase tracking-widest text-muted mb-1">amount (sats)</label>

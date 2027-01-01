@@ -320,10 +320,12 @@ async function run(size) {
   const refused = async (f, shot) => {
     const before = asked.length;
     await js(`${card(f)}.querySelector('button[aria-label=Zap]')?.click()`);
+    await until(`!!(window.__region = ${DIALOG}?.querySelector('[role="status"]'))`, 3000);
     await until(`!!(${DIALOG})?.querySelector('.text-red-400, .btn-bolt')`, 9000);
     if (shot) await shoot(shot);
     const said = await js(`${DIALOG}?.querySelector('.text-red-400')?.textContent ?? null`);
     const pay = await js(`!!${DIALOG}?.querySelector('.btn-bolt')`);
+    mine.equal('(a screen reader hears it: it stands in the region that said "Reading")', await js(`window.__region?.isConnected ? window.__region.textContent : null`), said);
     await js(`${DIALOG}?.querySelector('button[aria-label="Close"]')?.click()`);
     await until(`!(${DIALOG})`, 3000);
     return { said, pay, asked: asked.slice(before).filter((a) => a.host.endsWith(`-${size}.${DOMAIN}`)).map((a) => a.host) };

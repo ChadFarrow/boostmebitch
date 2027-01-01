@@ -1,6 +1,6 @@
 // Where the Lightning address of a live show's payee comes from: the newest kind:0 on the relays.
 // `resolveStreamV4V` (lib/nostr/live-streams.ts) is the read; WHO is a payee is `check:livepayees`.
-// `readPayee` is the same read for one person: the author of a zapped note, and the signed-in person.
+// `readOnePayee` is the same read for one person: the author of a zapped note, and the signed-in person.
 //
 // Usage: npm run e2e:payeeread
 //
@@ -22,7 +22,8 @@ globalThis.fetch = async (url) => {
   return new Response(JSON.stringify(body ?? { error: 'not here' }), { status: body ? 200 : 404 });
 };
 
-const { keptPayee, readPayee, readPayees, resolveStreamV4V, resolveStreamV4VRetrying } = await import('../lib/nostr/live-streams.ts');
+const { keptPayee, readOnePayee, readPayees, resolveStreamV4V, resolveStreamV4VRetrying } = await import('../lib/nostr/live-streams.ts');
+const { readAuthor } = await import('../components/lists/maker-read.ts');
 const { fetchProfilesFor } = await import('../lib/nostr/discover.ts');
 const { storage } = await import('../lib/storage.ts');
 const idx = await import('../lib/nostr/index-client.ts');
@@ -215,16 +216,22 @@ console.log('\n--- One person: the author of a note, the signed-in person ---');
 {
   await fresh();
   const author = person();
-  const one = async () => { const { known, answered } = await readPayee(author.pk); return [known?.address ?? null, answered]; };
+  const zap = () => readAuthor(author.pk);
   const version = (age, fields) => finalizeEvent({ kind: 0, created_at: nowSec() - age, tags: [], content: JSON.stringify({ name: 'Author', ...fields }) }, author.sk);
+  t.equal('no profile on any relay: a zap has nobody to pay', await zap(), { state: 'none' });
   onRelays(version(90, { lud16: '', lud06: ' LNURL1E2E ' }));
-  t.equal('an empty lud16 beside a lud06: the lud06', await one(), ['LNURL1E2E', true]);
-  onRelays(version(60, { lud16: ' first@example.com ', lud06: 'LNURL1E2E' }));
-  t.equal('both: the lud16, with no spaces round it', await one(), ['first@example.com', true]);
+  t.equal('an empty lud16 beside a lud06: a zap takes the lud06', await zap(), { state: 'found', lud06: 'LNURL1E2E' });
+  t.equal('...and a show does not pay it, as before', said(await pay(author)), 'no address');
   await network({ others: 'gone' });
-  t.equal('no relay answers: the one that they gave this device', [await one(), keptPayee(author.pk)?.address], [['first@example.com', false], 'first@example.com']);
+  t.equal('...also from what this device kept', [await zap(), said(await pay(author))], [{ state: 'found', lud06: 'LNURL1E2E' }, 'not read']);
+  await network({});
+  onRelays(version(60, { lud16: ' first@example.com ', lud06: 'LNURL1E2E' }));
+  t.equal('both: the lud16, with no spaces round it', await zap(), { state: 'found', lud16: 'first@example.com' });
+  await network({ others: 'gone' });
+  t.equal('no relay answers: the one that they gave this device', [await zap(), (await readOnePayee(author.pk)).answered, keptPayee(author.pk)?.address?.trim()],
+    [{ state: 'found', lud16: 'first@example.com' }, false, 'first@example.com']);
   disk.clear();
-  t.equal('...and with nothing kept, none', [await one(), keptPayee(author.pk)], [[null, false], null]);
+  t.equal('...and with nothing kept, none', [await zap(), keptPayee(author.pk)], [{ state: 'unread' }, null]);
 }
 
 console.log('\n--- A list of shows ---');

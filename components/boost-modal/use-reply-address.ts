@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import type { NostrIdentity } from '@/lib/nostr';
-import { keptPayee, readPayee } from '@/lib/nostr/live-streams';
+import { keptPayee, readOnePayee } from '@/lib/nostr/live-streams';
 import { lookupReplyTarget, replyFieldsFor, type ReplyFields } from '@/lib/v4v/boost';
 
 /** One spelling: stray whitespace or mixed case is no other address. `lud06` is not one (below). */
@@ -18,7 +18,7 @@ const clean = (address: string | undefined) => (address?.includes('@') ? address
  * client reads, and a second copy in `localStorage` would be one more place to
  * go stale.
  *
- * **The address comes from the relays** (`readPayee`, once for each boost window), because
+ * **The address comes from the relays** (`readOnePayee`, once for each boost window), because
  * `identity.profile` can be a copy that this device or the read index had. Before they answer,
  * the one that a relay gave this device counts when that profile names the same; else the boost
  * carries none yet. When no relay answers, the kept one counts.
@@ -45,7 +45,7 @@ export function useReplyAddress(identity: NostrIdentity | null | undefined): Rep
   useEffect(() => {
     if (!pubkey) return;
     let cancelled = false;
-    void readPayee(pubkey).then(({ known }) => {
+    void readOnePayee(pubkey).then(({ known }) => {
       if (!cancelled) setRead({ pubkey, address: clean(known?.address) });
     });
     return () => {

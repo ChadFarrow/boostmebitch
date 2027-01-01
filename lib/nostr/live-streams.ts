@@ -690,9 +690,7 @@ export function readPayees(payees: readonly LivePayee[]): (payee: LivePayee) => 
     }
     const profile = parseProfileContent(e.content);
     if (profile) storage.profile.set(pubkey, profile);
-    // `||`: a `lud16` can be an empty text beside a `lud06`.
-    const address = profile?.lud16?.trim() || profile?.lud06?.trim() || undefined;
-    const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address };
+    const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address: profile?.lud16 ?? profile?.lud06, lud06: profile?.lud06 };
     if (sure) storage.payee.set(pubkey, known);
     return { known, answered };
   };
@@ -700,7 +698,7 @@ export function readPayees(payees: readonly LivePayee[]): (payee: LivePayee) => 
 
 /** The same read for one person who is no payee of a show: the author of a note (⚡ zap), and the
  *  signed-in person (the reply address of a boost). It never rejects. */
-export function readPayee(pubkey: string): Promise<PayeeRead> {
+export function readOnePayee(pubkey: string): Promise<PayeeRead> {
   const payee = { pubkey, weight: 1 };
   return readPayees([payee])(payee).catch(() => ({ known: null, answered: false }));
 }

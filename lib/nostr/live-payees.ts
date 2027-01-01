@@ -141,6 +141,8 @@ export interface PayeeAddress {
   at: number;
   name?: string;
   address?: string;
+  /** Its `lud06`, beside an `address` that can be an empty text: a zap can pay it, a boost cannot. */
+  lud06?: string;
 }
 
 export interface LiveHosting {

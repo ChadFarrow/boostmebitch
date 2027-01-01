@@ -2743,7 +2743,7 @@ export const storage = {
       const v = getTimed<Partial<PayeeAddress>>(`${KEYS.payeePrefix}:${pubkey}`, PROFILE_TTL_MS);
       if (!v || typeof v.at !== 'number') return null;
       const text = (x: unknown) => (typeof x === 'string' && x ? x : undefined);
-      return { at: v.at, name: text(v.name), address: text(v.address) };
+      return { at: v.at, name: text(v.name), address: text(v.address), lud06: text(v.lud06) };
     },
     set: (pubkey: string, v: PayeeAddress) => setTimed(`${KEYS.payeePrefix}:${pubkey}`, v),
   },
