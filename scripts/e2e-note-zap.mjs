@@ -42,8 +42,10 @@
 //      the × instead, which was live before too: before 2026-12-20 it left the
 //      zap running, so a late approval paid a zap whose dialog was gone.
 //      6c closes earlier, while the address is looked up: the signer is not
-//      asked at all. 6d has no close: the reader goes to another page of the app
-//      and the dialog goes with the note card. The late signature pays nothing.
+//      asked at all. 6d has no close: another page of the app comes under the
+//      dialog, and it stays (components/pay-windows.tsx). The late signature pays,
+//      and the dialog says so. A dialog that does go with its page pays nothing:
+//      `e2e:playlistzap`, 1b.
 //   7. A zap that is paid AFTER its dialog was closed does not close the dialog
 //      that the reader opened next on the same note.
 //
@@ -439,7 +441,7 @@ console.log('--- 6c. closed while the address is looked up: the signer is not as
   t.equal('nothing asked for an invoice', callbacks.length - before, 0);
 }
 
-console.log('--- 6d. the dialog goes away with its page, and nobody pressed close ---');
+console.log('--- 6d. another page comes under the dialog, and nobody pressed close ---');
 {
   zapSign = 'hold';
   zapSignCalls.length = 0;
@@ -448,12 +450,17 @@ console.log('--- 6d. the dialog goes away with its page, and nobody pressed clos
   await js(`window.__samePage = 1; ${sendBtn}?.click()`);
   t.ok('the signer is asked', await until(() => zapSignCalls.length === 1));
   t.ok('a link of the app is on the page', await js(`(() => { const a = document.querySelector('a[href="/"]'); a?.click(); return !!a; })()`));
-  t.ok('the page changes, and the dialog goes with it', await waitFor(`location.pathname === '/' && !${zapDialog}`, 60000));
-  t.equal('...with no reload, so the zap could have gone on', await js('window.__samePage'), 1);
+  t.ok('the page changes', await waitFor(`location.pathname === '/'`, 60000));
+  t.equal('...with no reload', await js('window.__samePage'), 1);
+  await wait(1500);
+  t.ok('...and the dialog stays over it', await js(`!!${zapDialog}`));
   await releaseHeld();
-  await wait(4000);
-  t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
-  t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+  t.ok('the signature comes, and the dialog says that it zapped', await waitFor(`/zapped 100 sats/i.test(${zapDialog}?.innerText ?? '')`, 15000), await js(`${zapDialog}?.innerText`));
+  t.ok('...and closes itself', await waitFor(`!${zapDialog}`, 8000));
+  await wait(500);
+  t.equal('...with the page left where it was', await js('location.pathname'), '/');
+  t.equal('one invoice request', callbacks.length - before, 1);
+  t.equal('one payment', await js('window.__invoices.length'), 1);
   zapSign = 'sign';
 }
 

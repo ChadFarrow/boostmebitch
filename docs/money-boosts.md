@@ -588,7 +588,8 @@ The places, looked at 2026-12-31:
 - **A press that first reads a feed opens no window after its row is gone** (`history-boost-button.tsx`, `episode-list.tsx`): the person is somewhere else then.
 - **Each window has its own `<ErrorBoundary>`.** In a list an error took the list; in the layout it would take the page.
 - **Not moved, because only the person's own step takes them away:** BOOST and BOOST ALL of the episode page (`episode-detail-view.tsx`), ⚡ ZAP of a playlist and of a clip. A BOOST ALL window holds its page in place while it pays (`<ModalShell>` is a history entry).
-- Pinned by `e2e:livepayees` (13), `e2e:queue` (9), `e2e:zappayee` (5) and `e2e:boosttrack` (6), each with a wallet that is still paying, and by a scan in `check:livepayees` of the files that draw a `<BoostModal>`.
+- **A zap dialog that does go with its page (a playlist, a clip) pays nothing after that** (`stopUnpaid`): a signature that comes late has no dialog to say so. A note's dialog stays over the next page, so there the zap goes on and says so.
+- Pinned by `e2e:livepayees` (13), `e2e:queue` (9), `e2e:zappayee` (5) and `e2e:boosttrack` (6), each with a wallet that is still paying, by `e2e:notezap` (6d) and `e2e:playlistzap` (1b) with a signer that answers late, and by a scan in `check:livepayees` of the files that draw a `<BoostModal>`.
 
 ### A typed boostagram is kept until it is sent (`components/boost-modal/draft.ts`)
 
