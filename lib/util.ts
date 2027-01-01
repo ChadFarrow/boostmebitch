@@ -7603,6 +7603,12 @@ export function nextPlaybackRate(rate: number): number {
   return SPEED_CYCLE_RATES.find((r) => r > from) ?? SPEED_CYCLE_RATES[0];
 }
 
+/** Safari's engine, which is every browser on an iPhone. */
+export function isWebKit(): boolean {
+  const ua = navigator.userAgent;
+  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\//.test(ua);
+}
+
 // True when an enclosure URL is an HLS playlist (`.m3u8`). HLS needs hls.js
 // (or native Safari support) and a <video> surface — not the native <audio>
 // element the rest of the app uses. Nostr live streams (kind:30311) carry HLS
