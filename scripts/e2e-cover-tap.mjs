@@ -267,13 +267,15 @@ t.ok('it is open, with its cover', await open(STREAM));
 {
   const named = `[...document.querySelectorAll('${FULL} button')].filter((e) => /^(Play|Pause)$/.test(e.getAttribute('aria-label') ?? '') && e.offsetParent)`;
   t.equal('the picture is the one button with the name', await js(`${named}.map((e) => [e.tagName, e.hasAttribute('data-cover-tap'), e.tabIndex])`), [['BUTTON', true, 0]]);
-  const first = await js(`${named}[0]?.getAttribute('aria-label')`);
+  const first = await js(`${named}[0]?.getAttribute('aria-label') ?? 'no button'`);
   await js(`${named}[0]?.focus(), 1`);
   for (const [name, ...k] of [['Enter', 'Enter', 'Enter', 13, '\r'], ['Space', ' ', 'Space', 32, ' ']]) {
-    const was = await js(`${named}[0]?.getAttribute('aria-label')`);
+    const was = await js(`${named}[0]?.getAttribute('aria-label') ?? null`);
     await b.key(...k);
-    t.ok(`${name} presses it, once`, await until(`${named}[0]?.getAttribute('aria-label') !== '${was}'`, 3000), was);
+    const next = was === 'Play' ? 'Pause' : 'Play';
+    await until(`${named}[0]?.getAttribute('aria-label') === '${next}'`, 3000);
     await wait(300);
+    t.equal(`${name} presses it, once`, [was === null, await js(`${named}[0]?.getAttribute('aria-label')`)], [false, next]);
   }
   t.equal('...and twice is the first state', await js(`${named}[0]?.getAttribute('aria-label')`), first);
   t.ok('...with a ring around it', await js(`(() => { const s = getComputedStyle(${named}[0]); return s.outlineStyle === 'solid' && parseFloat(s.outlineWidth) >= 2; })()`));
