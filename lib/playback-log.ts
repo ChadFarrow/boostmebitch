@@ -17,7 +17,8 @@ import type { Episode } from './types';
 // listener cannot say whether the episode ended or stopped, or what the screen
 // showed. This is that evidence, written where it happens.
 //
-// WHAT IT HOLDS: event codes, readyState, whole seconds of currentTime, paused,
+// WHAT IT HOLDS: event codes, readyState, whole seconds of currentTime and of a length,
+// the parts and the megabytes of a download that is opened (`dl.read`), paused,
 // visibility, play() outcomes and their DOMException names, the KIND of
 // source (stream / local / hls), and `item`, a hash of the episode key that
 // tells one item from the next without naming it. WHAT IT NEVER HOLDS: a URL,
