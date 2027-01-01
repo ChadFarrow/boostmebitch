@@ -647,7 +647,7 @@ async function world(section) {
       const card = await mac.card();
       t.ok('"Nostr settings" says what it is, and a listener reads no name of a stage', SITE === 'www' ? /The same on every device where you sign in/.test(card) && !/WWW|ALPHA|BETA/.test(card) : card.includes(`use ${SITE.toUpperCase()}`), card);
       t.equal('the switch is on', await mac.js(`document.querySelector('[data-nostr-sync="settings"]')?.getAttribute('aria-checked')`), 'true');
-      await mac.shot('first-head');
+      await mac.js(`${CARD}?.scrollIntoView({ block: 'center' }); 1`); await wait(300); await mac.shot('first-head');
 
       me = person(); arrived = [];
       await mac.first(me, 'local', { 'bmb:theme': 'light', 'bmb:zap_default': '900', 'bmb:stream_on': '1', 'bmb:stream_rate': '500' });
