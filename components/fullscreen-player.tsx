@@ -3,6 +3,7 @@ import { clipTargetFor } from '@/lib/clips';
 import { ClipTile } from './clips/clip-tile';
 import { ClipSheet } from './clips/clip-sheet';
 import { BookmarkButton, BookmarkLine, useBookmarkTap } from './clips/bookmark-tap';
+import { OtherDeviceCard } from './other-device-card';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
 import dynamic from 'next/dynamic';
 import { CopyLinkButton } from './copy-link-button';
@@ -1915,6 +1916,7 @@ export function FullscreenPlayer({
           {/* Hangs under the BAR (the `relative` one), always in sight: the title scrolls away on a phone.
               After its button, so UNDO is the next stop of a keyboard and a screen reader. */}
           {bookmark && <BookmarkLine tap={bookmark} className="absolute top-full right-3 mt-2 max-w-[calc(100%-1.5rem)]" />}
+          {open && <OtherDeviceCard inPlayer />}
           {/* THE SEVEN SECONDARY ACTIONS, one tap away instead of on the screen.
               The now-playing screen is for the show, the transport and BOOST;
               both favorites, DOWNLOAD, the two SHAREs, STREAM and SPEED are
