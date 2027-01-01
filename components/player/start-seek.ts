@@ -107,7 +107,7 @@ export type StartSeek = (() => void) & {
  * `loadedmetadata`, `canplay`, `play` and `playing` — whichever come — and
  * re-applied while it is short. It stops for good once it has landed, after
  * `playing` (the last chance before the listener hears the wrong place), or at
- * the first `seeking` it did not cause: a scrub, a chapter tap or the
+ * the first `seeking` of a <video> that it did not cause: a scrub, a chapter tap or the
  * lost-buffer restore is somebody else's instruction, and wins — including one
  * made while the episode sits paused waiting for ▶. `startAt <= 0` (a fresh
  * play, a live item) arms nothing.

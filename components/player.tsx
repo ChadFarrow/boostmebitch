@@ -15,7 +15,7 @@ import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
 import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
-import { acceptEnd, earlyEndStep, endsEarly, heardBefore, lengthOf, useLengths, type EarlyEnd } from './player/false-end';
+import { acceptEnd, EARLY_SEC, earlyEndStep, endsEarly, heardBefore, lengthOf, useLengths, type EarlyEnd } from './player/false-end';
 import { isTrailer, useResumePosition } from './player/use-resume-position';
 import { armStartSeek, END_SEC, isSilenced, loadsAgainForSeek, silence, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
@@ -799,10 +799,11 @@ export function Player() {
   const silentLoad = useRef(false);
   /** The last `ended` that was none (`earlyEnd`). */
   const earlyEndAt = useRef<EarlyEnd | null>(null);
-  /** The line below is on screen: the next ▶ takes it away. */
-  const saysLost = useRef(false);
+  /** The item whose line below is on screen: the next ▶ takes it away. */
+  const saysLost = useRef<string | null>(null);
   const sayLost = (line: string) => {
-    saysLost.current = true;
+    const { current: now } = useApp.getState();
+    saysLost.current = now ? epKey(now.episode) : null;
     setAudioErr(line);
     setPlaying(false);
   };
@@ -2011,8 +2012,10 @@ export function Player() {
       if (isLiveRef.current) pausedLive.current = true;
       return;
     }
-    const said = saysLost.current;
-    if (said) { saysLost.current = false; setAudioErr(null); }
+    const item = useApp.getState().current;
+    const said = !!item && saysLost.current === epKey(item.episode);
+    saysLost.current = null;
+    if (said) setAudioErr(null);
     // Resuming a LIVE item can't be a plain play(). Nothing held the broadcast
     // while we were paused: the live window rolled on, so the element's stale
     // currentTime now points outside it, and whatever sits in the buffer is
@@ -2881,7 +2884,7 @@ export function Player() {
     const el = isVideoRef.current ? video.current : audio.current;
     if (!el || !current || isLiveRef.current || !endsEarly(el, current.episode.duration)) return 'done';
     const at = el.currentTime;
-    const now = { key: epKey(current.episode), at, ms: Date.now(), heard: heardBefore(el) };
+    const now = { key: epKey(current.episode), at, heard: heardBefore(el) };
     const step = earlyEndStep(earlyEndAt.current, now);
     logPlayback('end.early', { el: isVideoRef.current ? 'v' : 'a', at: Math.floor(at), len: Math.floor(lengthOf(el)), feed: Math.floor(current.episode.duration ?? 0), heard: Math.floor(now.heard), do: step });
     earlyEndAt.current = step === 'again' ? now : null;
@@ -3152,6 +3155,8 @@ export function Player() {
     if (advancedEarly.current) return;
     const t = el.currentTime;
     if (placeWaits()) return;
+    // It played on past a false end: that one is over, and a later one there is a first one.
+    if (earlyEndAt.current && t > earlyEndAt.current.at + EARLY_SEC) earlyEndAt.current = null;
     // An element that loads again after a lost signal is not at its place yet.
     if (signal.onTime(el)) return;
     // PUT IT BACK. A large jump BACKWARDS that no control asked for is

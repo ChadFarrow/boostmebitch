@@ -55,6 +55,7 @@ const IPHONE = `
     // THE FALSE END (#1172, 20:55:06): 170 ms after \`playing\`, \`pause\` and \`ended\` in the middle of
     // the file. WebKit then states the place as the length, and ▶ begins at 0. \`end 1\` = the first
     // source only, \`endat 1700\` = each source stops at 1700, as a file with a wrong length does.
+    window.__left = () => { left = undefined; }; // the next \`n\` counts from the start
     const over = new WeakMap(); const proto = (k) => Object.getOwnPropertyDescriptor(P, k);
     for (const k of ['ended', 'duration']) { const was = proto(k); Object.defineProperty(P, k, { ...was, get() { return over.has(this) ? (k === 'ended' ? true : over.get(this)) : was.get.call(this); } }); }
     const finish = (el) => { if (over.has(el) || el.paused) return; over.set(el, ct.get.call(el)); window.__ends = (window.__ends ?? 0) + 1; el.pause(); setTimeout(() => el.dispatchEvent(new Event('ended')), 10); };
@@ -331,6 +332,10 @@ async function world(section) {
       t.ok('the download is still there', k.download && before.download, JSON.stringify(k));
       t.ok('the place is kept, and it is not marked as played', k.t >= 1645 && !k.played && !k.heardEnd, JSON.stringify(k));
       t.equal('the same item plays on', /Sync item 1/.test(await js(BAR)), true);
+      // It plays on past that place, and later the phone does it there once more: again nothing is lost.
+      await js(`${AU}.playbackRate = 12; 1`); await until(`window.__real(${AU}) > 1690`, 15000); await js(`${AU}.playbackRate = 1; window.__left(); 1`);
+      await bar(1645); t.ok('a second false end there, later', await until('window.__ends === 2', 8000)); await wait(3000);
+      t.ok('it goes on, and stops with no line', (await js(`!${AU}.paused && !/Playback stopped/.test(document.body.innerText)`)) && Math.abs((await place()) - 1650) < 10, await js(BAR));
       // And it stays so when the app is closed in this moment.
       await d.open('/'); t.ok('after a reload the bar is at the place', Math.abs((await place()) - 1650) < 15, `${await place()}`);
     },

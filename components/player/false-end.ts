@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 
 /** An `ended` this far before the length is not the end. Also the play that makes an end count
  *  when a second source stops at the same place. */
-const EARLY_SEC = 30;
+export const EARLY_SEC = 30;
 const HEARD_SEC = 60;
 
 /** The length that each element said for its source BEFORE it ended. */
