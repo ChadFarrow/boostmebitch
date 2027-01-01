@@ -66,11 +66,11 @@ export const TESTS = {
   bookmarksync: { profile: 'alphafull' },
   sitesettings: {
     profile: 'alphafull', minutes: 12,
-    parts: { by: 'ONLY', found: /^ {4}async ([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue', 'firstkey,firstothers'] },
+    parts: { by: 'ONLY', found: /^ {4}async ([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue', 'firstkey,firstext,firstremote,firstamber'] },
     // The main site and Boost Me Buddy, which share one note.
     also: [
-      { profile: 'switches', env: { SITE: 'www', ONLY: 'firstkey,firstothers,change,there,here,closed,stream,money,later,shared,off,accounts,signin' } },
-      { profile: 'buddy', env: { SITE: 'www', ONLY: 'firstkey,firstothers,money' } },
+      { profile: 'switches', env: { SITE: 'www', ONLY: 'firstkey,firstext,firstremote,firstamber,change,there,here,closed,stream,money,later,shared,off,accounts,signin' } },
+      { profile: 'buddy', env: { SITE: 'www', ONLY: 'firstkey,firstext,money' } },
     ],
   },
   // The row "My playlists" is only in a build with community playlists.

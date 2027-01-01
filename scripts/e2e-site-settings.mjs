@@ -10,7 +10,7 @@
 //   ONLY=change,both runs those sections; SHOTS=<dir> also writes the pictures.
 //   SITE=www for a build with no stage flag (the main site, and Boost Me Buddy), SITE=beta for one
 //   with NEXT_PUBLIC_BETA=1. There `place` and `queue` have no switch, so their sections are alpha's.
-//   `firstkey` and `firstothers` are the first day of a site: devices that never heard of this.
+//   `firstkey`, `firstext`, `firstremote` and `firstamber` are the first day of a site: devices that never heard of this.
 //
 // It counts what each device asks of the signer; `day` is a normal day.
 // NOT HERE: a real signer app, a real relay, and what a phone does to a page it froze.
@@ -41,7 +41,7 @@ const SIGNERS = `(() => {
   const ask = (type, text) => new Promise((yes) => { const rid = String(++n); open.set(rid, yes); window.e2eSigner(JSON.stringify({ rid, type, text })); });
   window.__e2eAnswer = (rid, out) => { const yes = open.get(rid); open.delete(rid); yes?.(out); };
   if (kind === 'nip07') window.nostr = {
-    getPublicKey: () => new Promise(() => {}), signEvent: async (e) => JSON.parse(await ask('sign_event', JSON.stringify(e))),
+    getPublicKey: () => ask('get_public_key', ''), signEvent: async (e) => JSON.parse(await ask('sign_event', JSON.stringify(e))),
     nip44: { encrypt: (_, x) => ask('nip44_encrypt', x), decrypt: (_, x) => ask('nip44_decrypt', x) },
   };
   if (kind !== 'amber') return;
@@ -100,6 +100,8 @@ async function world(section) {
     d.on(async (m) => {
       if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'e2eSigner') return;
       const { rid, type, text } = JSON.parse(m.params.payload); const { s, p } = d;
+      // "Which account?" opens no box for a site that the extension knows: answered at once, not counted.
+      if (type === 'get_public_key') { await js(`window.__e2eAnswer?.(${JSON.stringify(rid)}, '${p.pk}'); 1`).catch(() => {}); return; }
       s.calls.push(type);
       if (s.delay) await time.hold(s.delay);
       let out;
@@ -152,6 +154,30 @@ async function world(section) {
   }
   const phone = await device('phone', 390);
   const mac = await device('mac', 1280);
+  /** The first day with a signer of its own: what two devices ask, and when. */
+  async function firstDay(kind, what, slow) {
+    const me = person(); arrived = [];
+    await phone.first(me, kind, { 'bmb:theme': 'light', 'bmb:zap_default': '500', 'bmb:stream_on': '1' });
+    await wait(9000); await phone.flip('spam'); await wait(9000); await phone.open(); await wait(6000);
+    t.equal(`${what}: two loads and a changed setting, and it is asked nothing`, [phone.s.calls, notes().length, await phone.asks()], [[], 0, false]);
+    phone.s.delay = slow; await phone.settings();
+    t.equal('...the screen has a button for it', [await phone.state(), await phone.js(`!!${phone.button('SYNC NOW')}`)], ['press', true]);
+    await phone.press(phone.button('SYNC NOW'));
+    t.ok('...the press sends the settings', await till(() => val(me, 'zap') === 500 && val(me, 'hideSpam') === false, 150_000), await phone.said());
+    const first = phone.s.calls.length;
+    await mac.first(me, kind, { 'bmb:zap_default': '300', 'bmb:stream_on': '1' });
+    await wait(9000);
+    t.equal('...the second device asks neither the person nor the signer', [mac.s.calls, await mac.asks(), await mac.ls('bmb:zap_default')], [[], false, '300']);
+    mac.s.delay = slow; await mac.settings(); await mac.press(mac.button('SYNC NOW')); await mac.close();
+    t.ok('...its press brings the question', await mac.meeting(150_000), await mac.said());
+    t.equal('...and nothing about money changed yet', [await mac.ls('bmb:zap_default'), await mac.ls('bmb:stream_rate')], ['300', null]);
+    const second = mac.s.calls.length;
+    await mac.press(mac.button("Use the other device's settings"));
+    t.ok('...the answer does', await till(async () => (await mac.ls('bmb:zap_default')) === '500'), await mac.said());
+    await wait(9000);
+    console.log(`   ${what}: ${first} requests for the first SYNC NOW, ${second} for the one of the second device, ${mac.s.calls.length - second} for its answer`);
+    t.ok('...at most 8, and 7 on the second device before the answer', first <= 8 && second <= 7, `${phone.s.calls} | ${mac.s.calls}`);
+  }
   /** Both joined, nothing waiting. */
   async function pair(values = { theme: 'dark' }, p = person()) {
     plant(p, values);
@@ -617,7 +643,7 @@ async function world(section) {
       t.equal('...one note, no question, and the shared note is as it was', [notes().length, await phone.asks(), held(me, SHARED)?.id], [1, false, shared.id]);
       await mac.first(me, 'local');
       t.ok('a device where nothing was ever changed takes them with no question', await till(async () => (await mac.theme()) === 'light', 20000) && (await mac.ls('bmb:zap_default')) === '500' && !(await mac.asks()), await mac.said());
-      await mac.settings();
+      await mac.settings(); await till(mac.card, 20000);
       const card = await mac.card();
       t.ok('"Nostr settings" says what it is, and a listener reads no name of a stage', SITE === 'www' ? /The same on every device where you sign in/.test(card) && !/WWW|ALPHA|BETA/.test(card) : card.includes(`use ${SITE.toUpperCase()}`), card);
       t.equal('the switch is on', await mac.js(`document.querySelector('[data-nostr-sync="settings"]')?.getAttribute('aria-checked')`), 'true');
@@ -654,32 +680,20 @@ async function world(section) {
       await mac.front();
       t.ok('the other one, which agreed on no amount but its own, follows that answer', await till(async () => (await mac.ls('bmb:stream_rate')) === '10', 15000), await mac.said());
     },
-    async firstothers() {
-      console.log('\nfirstothers: an extension, a remote signer and Amber');
-      // `slow`: a person presses for each request.
-      for (const [kind, what, slow] of [['nip07', 'an extension that answers by itself', 0], ['nip07', 'an extension that asks each time', 5300], ['bunker', 'a remote signer that answers by itself', 0], ['bunker', 'a remote signer that asks each time', 11000], ['amber', 'Amber', 3000]]) {
-        const me = person(); arrived = [];
-        await phone.first(me, kind, { 'bmb:theme': 'light', 'bmb:zap_default': '500', 'bmb:stream_on': '1' });
-        await wait(9000); await phone.flip('spam'); await wait(9000); await phone.open(); await wait(6000);
-        t.equal(`${what}: two loads and a changed setting, and it is asked nothing`, [phone.s.calls, notes().length, await phone.asks()], [[], 0, false]);
-        phone.s.delay = slow; await phone.settings();
-        t.equal('...the screen has a button for it', [await phone.state(), await phone.js(`!!${phone.button('SYNC NOW')}`)], ['press', true]);
-        await phone.press(phone.button('SYNC NOW'));
-        t.ok('...the press sends the settings', await till(() => val(me, 'zap') === 500 && val(me, 'hideSpam') === false, 150_000), await phone.said());
-        const first = phone.s.calls.length;
-        await mac.first(me, kind, { 'bmb:zap_default': '300', 'bmb:stream_on': '1' });
-        await wait(9000);
-        t.equal('...the second device asks neither the person nor the signer', [mac.s.calls, await mac.asks(), await mac.ls('bmb:zap_default')], [[], false, '300']);
-        mac.s.delay = slow; await mac.settings(); await mac.press(mac.button('SYNC NOW')); await mac.close();
-        t.ok('...its press brings the question', await mac.meeting(150_000), await mac.said());
-        t.equal('...and nothing about money changed yet', [await mac.ls('bmb:zap_default'), await mac.ls('bmb:stream_rate')], ['300', null]);
-        const second = mac.s.calls.length;
-        await mac.press(mac.button("Use the other device's settings"));
-        t.ok('...the answer does', await till(async () => (await mac.ls('bmb:zap_default')) === '500'), await mac.said());
-        await wait(9000);
-        console.log(`   ${what}: ${first} requests for the first SYNC NOW, ${second} for the one of the second device, ${mac.s.calls.length - second} for its answer`);
-        t.ok('...at most 8, and 7 on the second device before the answer', first <= 8 && second <= 7, `${phone.s.calls} | ${mac.s.calls}`);
-      }
+    // `slow`: a person presses for each request.
+    async firstext() {
+      console.log('\nfirstext: an extension on both devices');
+      await firstDay('nip07', 'an extension that answers by itself', 0);
+      await firstDay('nip07', 'an extension that asks each time', 5300);
+    },
+    async firstremote() {
+      console.log('\nfirstremote: a remote signer on both devices');
+      await firstDay('bunker', 'a remote signer that answers by itself', 0);
+      await firstDay('bunker', 'a remote signer that asks each time', 11000);
+    },
+    async firstamber() {
+      console.log('\nfirstamber: Amber on both devices');
+      await firstDay('amber', 'Amber', 3000);
     },
   };
   const from = Date.now();
@@ -693,7 +707,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'waits', 'answer', 'signin', 'queue', 'firstkey', 'firstothers'];
+const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'waits', 'answer', 'signin', 'queue', 'firstkey', 'firstext', 'firstremote', 'firstamber'];
 const fails = await runWorlds(SHOTS ? ['there', 'here', 'closed', 'asks', 'press', 'no', 'off'] : ALL, world);
 print(fails ? `\n${fails} site settings check(s) FAILED.` : '\nAll site settings checks passed.');
 closeHost();
