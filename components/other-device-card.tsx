@@ -10,7 +10,7 @@
 // - it opens only after `QUIET_MS` with no touch, no key and no scroll, and over no other window;
 // - its buttons, Esc and the press beside it answer only after `ARM_MS`, and no button has focus.
 
-import { useEffect, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { PLACE_SYNC } from '@/lib/beta';
 import { currentOffer, keepMine, openOffer, pickUp, subscribeOffer } from '@/lib/now-sync-run';
 import { useApp } from '@/lib/store';
@@ -21,16 +21,20 @@ import { ModalShell } from './modal-shell';
 import { PodcastCover } from './podcast-cover';
 
 const QUIET_MS = 700;
+/** …and with a text field in use: who stops to think goes on typing. The field of the home page has
+ *  the focus from the start, so the focus alone says nothing. */
+const TYPING_MS = 5000;
 const ARM_MS = 600;
 const BUSY = ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchmove', 'touchend', 'keydown', 'wheel', 'scroll'] as const;
 const none = () => null;
 
-/** Nothing is open that the pop-up would lie over, and nobody types. */
+/** Nothing is open that the pop-up would lie over. */
 const clear = () => document.visibilityState === 'visible'
   && !useApp.getState().playerExpanded
   && !isAdminPath(location.pathname) && !/^\/settings(\/|$)/.test(location.pathname)
-  && !document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"], dialog[open]')
-  && !(document.activeElement && raisesKeyboard(document.activeElement));
+  && !document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"], dialog[open]');
+/** How long the person must have left the page alone. */
+const rest = () => (document.activeElement && raisesKeyboard(document.activeElement) ? TYPING_MS : QUIET_MS);
 
 export function OtherDeviceCard() {
   const offer = useSyncExternalStore(subscribeOffer, currentOffer, none);
@@ -38,22 +42,23 @@ export function OtherDeviceCard() {
   const [armed, setArmed] = useState(false);
   const shown = offer && openId === offer.note.id ? offer : null;
 
+  const busyAt = useRef(-Infinity);
+  useEffect(() => {
+    if (!PLACE_SYNC) return;
+    const busy = () => { busyAt.current = performance.now(); };
+    for (const type of BUSY) window.addEventListener(type, busy, { capture: true, passive: true });
+    return () => { for (const type of BUSY) window.removeEventListener(type, busy, true); };
+  }, []);
+
   useEffect(() => {
     setOpenId(null);
     if (!offer) return;
-    let busyAt = performance.now();
-    const busy = () => { busyAt = performance.now(); };
-    const stop = () => {
-      clearInterval(timer);
-      for (const type of BUSY) window.removeEventListener(type, busy, true);
-    };
     const timer = setInterval(() => {
-      if (performance.now() - busyAt < QUIET_MS || !clear()) return;
-      stop();
+      if (performance.now() - busyAt.current < rest() || !clear()) return;
+      clearInterval(timer);
       if (openOffer()) setOpenId(offer.note.id);
     }, 100);
-    for (const type of BUSY) window.addEventListener(type, busy, { capture: true, passive: true });
-    return stop;
+    return () => clearInterval(timer);
   }, [offer]);
 
   useEffect(() => {
@@ -99,7 +104,7 @@ export function OtherDeviceCard() {
           <div className="min-w-0 mt-4 [@media(max-height:479px)]:mt-0">
             <p className="font-display text-xl leading-tight line-clamp-2 break-words">{episode.title}</p>
             <p className="mt-1 text-sm truncate">{podcast.title}</p>
-            <p className="mt-2 text-sm font-bold">{place}</p>
+            <p className="mt-2 text-[13px] font-bold text-balance">{place}</p>
           </div>
         </div>
         <div className="flex-shrink-0 flex flex-col gap-2 [@media(max-height:479px)]:flex-row">
