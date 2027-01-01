@@ -105,7 +105,7 @@ async function chrome() {
   const { page } = await launchChrome({ name: 'streamfollow', autoplay: true, args: ['--disable-gpu'] });
   const { send, js } = page;
   await send('Page.enable'); await send('Runtime.enable');
-  const size = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 2, mobile: true });
+  const size = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 2, mobile: width < 640 });
   await size(390);
   await send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE });
   return {
@@ -364,14 +364,15 @@ if (runs(5)) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 if (runs(6)) {
-  section('6. The window on a phone');
+  section('6. The window on a phone, and at a desk');
   await fresh(SEED({ [`bmb:stream_on:${g}`]: '1', [`bmb:stream_rate:${g}`]: '900' }));
   await openWindow();
-  for (const width of [390, 320]) {
+  for (const width of [1280, 390, 320]) {
     await size(width);
     await wait(500);
-    t.equal(`${width} px: no sideways scroll, and each thing to press is 44 px high`, await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, ${WINDOW}.scrollWidth - ${WINDOW}.clientWidth,
-      [${FILL}, ${BACK}, ${MAIN}, ${SWITCH('rate')}, ${SWITCH('track')}].filter((e) => { const r = e.getBoundingClientRect(); return r.height < 43.5 || r.right > innerWidth; }).length]`), [0, 0, 0]);
+    await shot(`9-on-by-itself-${width}`);
+    t.equal(`${width} px: no sideways scroll, and each thing to press is ${width < 640 ? 44 : 24} px high`, await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, ${WINDOW}.scrollWidth - ${WINDOW}.clientWidth,
+      [${FILL}, ${BACK}, ${MAIN}, ${SWITCH('rate')}, ${SWITCH('track')}].filter((e) => { const r = e.getBoundingClientRect(); return r.height < ${width < 640 ? 43.5 : 24} || r.right > innerWidth; }).length]`), [0, 0, 0]);
   }
 }
 
