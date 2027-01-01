@@ -33,8 +33,8 @@ await new Promise((r) => plain.listen(0, '127.0.0.1', r));
 const NO_RANGE = { ...item(SHOW, 3), enclosureUrl: `http://127.0.0.1:${plain.address().port}/a.wav` };
 const CARD = `[...document.querySelectorAll('[data-other-device]')].find((c) => c.checkVisibility({ visibilityProperty: true }))`;
 
-/** `e2e:lose`: `paused` = each jump of a paused element is lost; `early` = also the first one of a
- *  file that has not played yet; `n` = also the first n of an element that plays. */
+/** `e2e:lose`: `paused` = each jump of a paused element is lost; `early` = also the first one of
+ *  an element that plays; `n` = also the first n of an element that plays. */
 const IPHONE = `
   window.__heard = []; window.__lost = [];
   {
@@ -45,7 +45,7 @@ const IPHONE = `
     Object.defineProperty(P, 'currentTime', { ...ct, get() { return lie.get(this) ?? ct.get.call(this); }, set(v) {
       if (this instanceof HTMLAudioElement && mode() && Math.abs(v - ct.get.call(this)) > 1) {
         left ??= Number(/\\d+/.exec(mode())?.[0] ?? 0);
-        const why = this.paused ? 'paused' : /early/.test(mode()) && !early && !this.played.length ? 'early' : left > 0 ? 'playing' : '';
+        const why = this.paused ? 'paused' : /early/.test(mode()) && !early ? 'early' : left > 0 ? 'playing' : '';
         if (why === 'early') early = true;
         if (why === 'playing') left -= 1;
         if (why) { window.__lost.push(why + ':' + Math.round(v)); lie.set(this, v); this.dispatchEvent(new Event('seeking')); return; }
