@@ -1326,8 +1326,9 @@ function missedLines(shares: readonly MissedShare[]): MissedLine[] {
 /**
  * The shares of streamed payments that did not arrive, and one button that tries them all one time (alpha).
  *
- * One button for the whole list, and none for each line: after the press the list is empty, whatever came of it,
- * and the screen says so one time (Chad, 2027-01-01). Nothing missed and nothing to say: no box at all.
+ * One button for the whole list, and none for each line: after the press they are off the list, whatever came of
+ * it, and the screen says so one time (Chad, 2027-01-01). Only what the wallet has too few sats for stays.
+ * Nothing missed and nothing to say: no box at all.
  */
 export function MissedRow({ npub }: { npub?: string | null }) {
   const [shares, setShares] = useState<MissedShare[]>([]);
@@ -1375,7 +1376,7 @@ export function MissedRow({ npub }: { npub?: string | null }) {
               <button type="button" className="btn-bolt min-h-11 disabled:opacity-40" disabled={trying} onClick={() => tryMissedAgain(npub ?? null)}>Try all again once</button>
               <button type="button" className="btn-ghost min-h-11 disabled:opacity-40" disabled={trying} onClick={clear}>Clear</button>
             </div>
-            <p className="mt-2 text-[11px] text-muted">Each one is tried one time. After that the list is empty, also when it fails again.</p>
+            <p className="mt-2 text-[11px] text-muted">Each one is tried one time, and then it is off the list, also when it fails again. If your wallet has too few sats or too little budget for one, it stays.</p>
           </>
         )}
       </UnderRow>
