@@ -21,17 +21,18 @@
 //      safe-area insets, and 1280 x 800.
 //   8. An old `/?podcast=` link: the landing moves to the tab route and the
 //      note still opens; closing it leaves the page where it is.
+//   9. A device that closed the entry before the newest: it gets the newest, once, with its own words.
 //
 // Signed out the whole way; nothing is published. Chrome resolves no host but
 // this machine, so no relay or feed host is reached from the page (the dev
 // server's own API routes still read Podcast Index for section 8).
 //
-// NOT DRIVEN: a new entry over an older KNOWN id (check:whatsnew pins the
-// rule; the shipped list has one entry); a real phone's safe area.
+// NOT DRIVEN: a real phone's safe area.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { WHATS_NEW } from '../lib/whats-new.ts';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOTS = process.env.SHOTS ?? '';
@@ -202,6 +203,25 @@ await page.tap(gotIt);
 await wait(800);
 t.ok('closed', !(await noteShown()));
 t.equal('closing leaves the show page in place', await js('location.pathname'), landed);
+
+console.log('9. a device that closed the entry before this one');
+const [latest, before] = WHATS_NEW;
+await phone();
+await fresh('/', [PAST, [KEY, before.id]]);
+t.ok('the new entry opens', await until(`!!document.querySelector('${NOTE}')`, 6000));
+await wait(400);
+const words = await js(`document.querySelector('${NOTE}').textContent`);
+t.ok('with its title and every line', [latest.title, ...latest.lines].every((x) => words.includes(x)), words);
+t.ok('…and none of the older one', !before.lines.some((x) => words.includes(x)));
+await shot('whats-new-after-last');
+await page.tap(gotIt);
+await wait(500);
+t.ok('Got it stores the new id', (await stored()) === latest.id, await stored());
+for (const path of ['/', '/music']) {
+  await go(path);
+  await wait(3500);
+  t.ok(`not again on ${path}`, !(await noteShown()));
+}
 
 t.equal('no uncaught page errors', pageErrors, []);
 console.log(`\n${t.count - t.fails}/${t.count} checks passed`);

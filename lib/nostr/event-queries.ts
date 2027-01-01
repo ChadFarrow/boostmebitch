@@ -43,6 +43,8 @@ export interface DetailedRead {
   trustworthy: boolean;
   /** The newest accepted event of each relay that sent one, `event` included. */
   copies: { relay: string; event: Event }[];
+  /** The relays behind `answered`. */
+  answeredRelays: string[];
 }
 
 /**
@@ -90,7 +92,7 @@ export async function fetchLatestEventDetailed(
   return withPool(relays, async (pool) => {
     let best: Event | null = null;
     const byRelay = new Map<string, Event>();
-    const { reached, answered } = await perRelayRead(
+    const { reached, answered, answeredRelays } = await perRelayRead(
       pool,
       relays,
       filter,
@@ -115,6 +117,7 @@ export async function fetchLatestEventDetailed(
       answered,
       trustworthy: readIsTrustworthy({ eventInHand: best !== null, reached, answered }),
       copies: Array.from(byRelay, ([relay, event]) => ({ relay, event })),
+      answeredRelays,
     };
   });
 }
@@ -337,6 +340,39 @@ export async function collectEventsDetailed(
   });
 }
 
+export interface PerAuthorRead {
+  newest: Map<string, Event>;
+  reached: number;
+  answered: number;
+}
+
+/**
+ * The newest event of `kind` of EACH of these authors, in one question per relay for all of them.
+ * It ends as `fetchLatestEventDetailed` does: a moment after the last of them was first seen, so a
+ * newer version of another relay still counts. An absence is for the caller to judge with
+ * `readIsTrustworthy`. A relay sends 500 events at most and then says that this was all, so
+ * `authors` stays well below that.
+ */
+export async function newestPerAuthor(
+  relays: string[],
+  kind: number,
+  authors: string[],
+  maxWait = QUERY_MAX_WAIT_MS,
+  /** `withOneUsePool` for relays that a stranger's event names. */
+  inPool: typeof withPool = withPool,
+): Promise<PerAuthorRead> {
+  return inPool(relays, async (pool) => {
+    const want = new Set(authors);
+    const newest = new Map<string, Event>();
+    const { reached, answered } = await perRelayRead(pool, relays, { kinds: [kind], authors }, maxWait, FIRST_EVENT_GRACE_MS, (e) => {
+      if (e.kind !== kind || !want.has(e.pubkey)) return false;
+      if (supersedes(e, newest.get(e.pubkey))) newest.set(e.pubkey, e);
+      return newest.size === want.size;
+    });
+    return { newest, reached, answered };
+  });
+}
+
 export interface CollectResult {
   /** Every matching event collected across the relay union, deduped by id. */
   events: Event[];
@@ -361,6 +397,9 @@ export interface CollectResult {
   /** At least one event arrived. A false here on a multi-author batch means a
    *  network blackout, not "none of these authors has a profile". */
   gotAnyEvent: boolean;
+  /** `maxWait` ended it. `allEosed` does not say so: the close of the subscriptions makes the
+   *  library report the aggregate EOSE too. */
+  timedOut: boolean;
 }
 
 /**
@@ -410,6 +449,7 @@ export async function collectEventsByAuthors(
   const seenAuthors = new Set<string>();
   const want = new Set(expectedAuthors);
   let allEosed = false;
+  let timedOut = false;
 
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -430,7 +470,7 @@ export async function collectEventsByAuthors(
       quietTimer = setTimeout(finish, quietMs);
     };
 
-    const hardTimer = setTimeout(finish, maxWait);
+    const hardTimer = setTimeout(() => { timedOut = true; finish(); }, maxWait);
     // Defense in depth: a malformed relay URL in `relays` makes nostr-tools'
     // normalizeURL throw synchronously inside subscribeMany. Callers should
     // sanitizeRelays their hint sets, but if one slips through we resolve with
@@ -467,7 +507,7 @@ export async function collectEventsByAuthors(
     }
   });
 
-  return { events: Array.from(byId.values()), allEosed, gotAnyEvent: byId.size > 0 };
+  return { events: Array.from(byId.values()), allEosed, gotAnyEvent: byId.size > 0, timedOut };
 }
 
 /**
@@ -480,7 +520,7 @@ export async function newestPerRelay(
   filter: Filter,
   expect: ReadExpectation,
   maxWait = FEED_QUERY_MAX_WAIT_MS,
-): Promise<{ held: Map<string, Event>; answeredRelays: string[]; complete: boolean }> {
+): Promise<{ held: Map<string, Event>; reached: number; answeredRelays: string[]; complete: boolean }> {
   return withPool(relays, async (pool) => {
     const held = new Map<string, Event>();
     const { reached, answered, answeredRelays } = await perRelayRead(pool, relays, filter, maxWait, 0, (e, url) => {
@@ -488,6 +528,6 @@ export async function newestPerRelay(
       if (supersedes(e, held.get(url))) held.set(url, e);
       return true;
     });
-    return { held, answeredRelays, complete: readIsTrustworthy({ eventInHand: false, reached, answered }) };
+    return { held, reached, answeredRelays, complete: readIsTrustworthy({ eventInHand: false, reached, answered }) };
   });
 }

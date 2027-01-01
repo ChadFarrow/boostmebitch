@@ -7,7 +7,7 @@ import { storage } from '@/lib/storage';
 import { Avatar } from '../avatar';
 
 // Muted accounts (the NIP-51 kind:10000 mute list, plus the people muted on
-// this device with no account): the account menu's "Muted accounts" screen, and
+// this device with no account): on Settings › General, and
 // the footer's window for a visitor who is not signed in (`<BlockHost>`). The
 // menu shows the row only when at least one pubkey is muted, so it stays
 // compact for users who haven't used the feature; this screen says so when the
@@ -52,7 +52,8 @@ export function MutedAccountsSection() {
       // batch records a miss only when the query that failed to find it was
       // demonstrably healthy, and it writes through to `storage.profile`
       // itself, so neither cache write belongs here any more.
-      const found = await fetchProfilesFor(unresolved).catch(
+      // `index: false`: a mute can be private, so its key goes to no server of ours.
+      const found = await fetchProfilesFor(unresolved, undefined, { index: false }).catch(
         () => new Map<string, ProfileMetadata>(),
       );
       if (cancelled) return;

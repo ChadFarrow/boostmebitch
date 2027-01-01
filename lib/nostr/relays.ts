@@ -1,6 +1,7 @@
 import { withPool, QUERY_MAX_WAIT_MS } from './pool';
 import { storage } from '../storage';
 import type { NostrIdentity } from './auth';
+import { OWN_RELAY } from '../beta';
 
 // Every read query in the app fans out to these, and `SimplePool.querySync` /
 // `collectEventsByAuthors` resolve on AGGREGATE eose — so a relay that connects
@@ -24,6 +25,7 @@ import type { NostrIdentity } from './auth';
 // NOT `relay.onlyboosts.social` or `chadf.nostr1.com`: they get boost notes only, and the
 // first one the queue too (boost-relay.ts, pinned by `check:boostrelay`), and the boost reads ask the first one
 // by themselves (`askBoostRelay`, discover.ts).
+// NOT `OWN_RELAY` (lib/beta.ts): it stands beside this list too (own-relay.ts, `check:ownrelay`).
 export const DEFAULT_RELAYS = [
   'wss://relay.damus.io',
   'wss://relay.primal.net',
@@ -88,6 +90,11 @@ export function sanitizeRelays(urls: string[]): string[] {
   return out;
 }
 
+/** The relays that the author of this kind:10002 writes to: marked `write`, or with no mark. */
+export function writeRelaysOf(list: { tags: string[][] }): string[] {
+  return sanitizeRelays(list.tags.filter(([name, url, mark]) => name === 'r' && url && (!mark || mark === 'write')).map((tag) => tag[1]!));
+}
+
 // NIP-65 relay list (kind:10002). We only consume the write side — we never
 // read events from arbitrary relays based on someone's read list, so the
 // parser drops it.
@@ -119,20 +126,17 @@ export async function fetchRelayList(
       }, { maxWait: QUERY_MAX_WAIT_MS });
       if (!events.length) return null;
       const newest = events.sort((a, b) => b.created_at - a.created_at)[0];
-      const write = new Set<string>();
-      for (const tag of newest.tags) {
-        if (tag[0] !== 'r' || !tag[1]) continue;
-        const url = tag[1].trim().replace(/\/$/, '');
-        if (!url) continue;
-        const marker = tag[2];
-        if (!marker || marker === 'write') write.add(url);
-      }
-      return { write: sanitizeRelays(Array.from(write)) };
+      return { write: writeRelaysOf(newest) };
     } catch {
       return null;
     }
   });
 }
+
+/** A list with no `OWN_RELAY` in it: a link or a person's own list can name it, and then its "none"
+ *  or its old copy would count as the answer of a relay of the list. */
+export const besideOwn = (relays: string[]): string[] => (OWN_RELAY ? relays.filter((r) => hostOf(r) !== hostOf(OWN_RELAY!)) : relays);
+const hostOf = (url: string): string => { try { return new URL(url).host.replace(/\.(?=:|$)/, ''); } catch { return url; } };
 
 /**
  * Effective relay set for publishing the user's events.
@@ -174,6 +178,10 @@ export async function fetchRelayList(
  * observed disappearance — see docs/nostr.md, which used to claim the latter.
  * The cache is written by `loadProfile` once the real kind:10002 lands; an
  * account that has never resolved one reads `[]` here and behaves as before.
+ *
+ * `OWN_RELAY` is left out of a person's NIP-65 list: it gets its events beside this
+ * list, in its own order (own-relay.ts), and two sends of one event to one relay leave
+ * the first with no answer. An override that names it stays as it is.
  */
 export function resolvePublishRelays(identity: NostrIdentity | null): string[] {
   const override = storage.relays.get();
@@ -185,7 +193,7 @@ export function resolvePublishRelays(identity: NostrIdentity | null): string[] {
   // a malformed entry. If sanitizing empties the list, fall back to defaults.
   const chosen = override
     ? sanitizeRelays(override)
-    : sanitizeRelays([...write, ...DEFAULT_RELAYS]);
+    : besideOwn(sanitizeRelays([...write, ...DEFAULT_RELAYS]));
   return (chosen.length ? chosen : DEFAULT_RELAYS).slice(0, 20);
 }
 

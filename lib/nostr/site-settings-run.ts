@@ -18,7 +18,7 @@ import { SETTINGS_SITE } from '../beta';
 import { createObservable } from '../pubsub';
 import { PLAYBACK_RATES } from '../util';
 import { DEFAULT_STREAM_AMOUNT_PER_TRACK, DEFAULT_STREAM_RATE_PER_MIN, STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN } from '../v4v/stream-ledger';
-import { quietly, storage, watchSettingWrites, type FavView, type RailPref, type ShareNostrAs, type StreamMode, type ThemeMode } from '../storage';
+import { quietly, storage, watchSettingWrites, type FavView, type RailPref, type ShareNostrAs, type ThemeMode } from '../storage';
 import { resolvePlaybackRate, useApp } from '../store';
 import { streamingStatus } from '../v4v/streaming';
 import { applyTheme } from '../theme';
@@ -31,8 +31,9 @@ import {
   begin, changed, fieldFinder, fieldsOf, freed, freshRecord, joinRecord, meet, same, sentRecord, unsettled, valueOf,
   type Differs, type Doc, type Here, type Limits, type SiteRecord, type Value,
 } from './site-settings';
-import { keepSignerFact, openSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
-import type { StreamName } from '../v4v/stream-ledger';
+import { keepSignerFact, openSiteNote, repairSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
+import type { SettingsLook } from './settings-backup';
+import type { StreamMode, StreamName } from '../v4v/stream-ledger';
 import type { NostrIdentity } from './auth';
 
 /** The least amount a boost surface opens with (`MIN_BOOST_SATS`; `check:sitesettings` holds them equal). */
@@ -92,7 +93,6 @@ function read(name: string, npub: string): Value {
     case 'postAs': return storage.shareNostrAs.get();
     case 'streamName': return storage.streamName.get();
     case 'sendPlaylists': return storage.nostrSend.get('playlists', npub);
-    case 'postClipVideos': return storage.nostrSend.get('clipvideos', npub);
     case 'hideSpam': return !storage.spamFold.get();
     case 'newCount': return !storage.newBadgeOff.get();
     case 'favView': return view(storage.favView.get());
@@ -125,7 +125,6 @@ function write(name: string, v: Value, npub: string): void {
     case 'postAs': storage.shareNostrAs.set(v as ShareNostrAs); break;
     case 'streamName': storage.streamName.set(v as StreamName); break;
     case 'sendPlaylists': storage.nostrSend.set('playlists', npub, v as boolean); break;
-    case 'postClipVideos': storage.nostrSend.set('clipvideos', npub, v as boolean); break;
     case 'hideSpam': useApp.getState().setHideSpam(v as boolean); break;
     case 'newCount': useApp.getState().setNewBadge(v as boolean); break;
     case 'favView': {
@@ -145,11 +144,11 @@ function write(name: string, v: Value, npub: string): void {
  * number, which is the one that is paid, and say what waits (`waitsHere`).
  */
 const WAITS: Record<string, string> = { streamRate: 'amount', streamAmount: 'amount', streamUnit: 'amount', streamName: 'name', rail: 'wallet' };
-/** "Anonymous" never waits: the engine reads the name at each payment, and less is shown at once. */
-const waitsForEngine = (name: string, v: Value | undefined) => name in WAITS && !(name === 'streamName' && v === 'anonymous');
+/** "Anonymous" and "None" never wait: the engine reads the name at each payment, and less is shown at once. */
+const waitsForEngine = (name: string, v: Value | undefined) => name in WAITS && !(name === 'streamName' && (v === 'anonymous' || v === 'none'));
 /** `'amount name wallet'`, or less of it, in that order. */
 const kinds = (names: string[]) => ['amount', 'name', 'wallet'].filter((k) => names.some((n) => WAITS[n] === k)).join(' ');
-/** The number and the unit that a device pays by. One that streams keeps its own, also a default,
+/** What a device pays by. One that streams keeps its own, also a default,
  *  until the person agreed on one here: `settled` in the record. */
 const AMOUNTS = ['streamRate', 'streamAmount', 'streamUnit'];
 const firm = () => (storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0 ? AMOUNTS : []);
@@ -190,11 +189,14 @@ export function waitsHere(npub: string): string {
   const { joined, doc } = storage.siteSettings.get(npub);
   if (!joined || !siteOn(npub)) return '';
   const asks = openAmounts(npub);
-  return kinds(Object.keys(WAITS).filter((n) => { const v = valueOf(doc, n, find); return v !== undefined && !same(v, read(n, npub)) && !asks.some((d) => d.name === n); }));
+  return kinds(Object.keys(WAITS).filter((n) => { const v = valueOf(doc, n, find); const here = read(n, npub); return v !== undefined && !same(v, here) && !staysHere(n, here) && !asks.some((d) => d.name === n); }));
 }
 /** What of the other device would wait like that after an answer in the window. */
 export const wouldWait = (): string => (!state.question || !engineBusy() ? ''
   : kinds(state.question.differs.map((d) => d.name).filter((n) => waitsForEngine(n, asked ? valueOf(asked.note, n, find) : undefined))));
+/** Chosen here, and not a value that the note can hold (a very long name, both amounts off): it
+ *  stays here, and nothing comes over it. */
+const staysHere = (name: string, here: Value) => here !== null && !find(name)?.ok(here);
 const settle = (r: SiteRecord, names: string[]): SiteRecord => ({ ...r, settled: [...new Set([...r.settled, ...names.filter((n) => AMOUNTS.includes(n))])] });
 
 /** A speed came while an item played: it starts at the pause. */
@@ -214,8 +216,7 @@ function apply(npub: string): void {
       const amount = AMOUNTS.includes(name);
       const here = read(name, npub);
       if (same(v, here)) { if (amount) settled.add(name); continue; }
-      // Chosen here, and not a value that the note can hold (a very long name): it stays here.
-      if (here !== null && !find(name)?.ok(here)) continue;
+      if (staysHere(name, here)) continue;
       if (name === 'rail' && dialogOpen()) continue;
       if (busy && waitsForEngine(name, v)) {
         // It is not on the screen yet. Streaming that goes on here now goes on with the old one.
@@ -260,14 +261,14 @@ function onWrite(key: string, stays: boolean): void {
 
 /** Keep a change of `name`, and send it soon, unless it `stays` (`boostWrites`). */
 function record(npub: string, name: string, v: Value, stays = false): void {
-  const f = find(name);
+  const goes = !!find(name)?.ok(v);
   const r = storage.siteSettings.get(npub);
   // Before the first meeting everything here counts as it stands. What another account left on
   // this device does not, so there the changes are kept one by one.
-  if (!f?.ok(v) || (!r.joined && !r.foreign)) return;
-  storage.siteSettings.set(npub, settle(changed(r, name, v, Date.now(), stays), [name]));
+  if (!r.joined && !r.foreign) return;
+  if (goes) storage.siteSettings.set(npub, settle(changed(r, name, v, Date.now(), stays), [name]));
   if (amounts) askAmounts(npub, openAmounts(npub));
-  if (!stays) soon(npub);
+  if (goes && !stays) soon(npub);
 }
 
 function soon(npub: string, ms = SEND_AFTER_MS): void {
@@ -315,7 +316,8 @@ async function look(npub: string, press: boolean, tries = 0): Promise<void> {
 
 async function lookOnce(identity: NostrIdentity, press: boolean, tries: number): Promise<void> {
   const { npub } = identity;
-  const { event, targets } = await readSiteNote(identity).catch(() => ({ event: null, targets: null }));
+  const seen = await readSiteNote(identity).catch(() => null);
+  const { event, targets } = seen ?? { event: null, targets: null };
   if (!siteOn(npub)) return;
   // A relay that stayed silent is not "no settings": nothing starts and nothing goes out.
   if (!targets) {
@@ -366,14 +368,15 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
   if (targets) refill = null;
   apply(npub);
   say({ trouble: !targets && r.wait.length ? 'relays' : null });
-  if (r.wait.length && targets) await send(identity, targets, press, Math.max(event?.created_at ?? 0, r.copy?.created_at ?? 0));
+  if (r.wait.length && targets) await send(identity, seen!, targets, press, event && (!r.copy || supersedes(event, r.copy)) ? event : r.copy);
+  else if (seen) repairSiteNote(seen, r.copy);
 }
 
-async function send(identity: NostrIdentity, targets: string[], press: boolean, after: number): Promise<void> {
+async function send(identity: NostrIdentity, seen: SettingsLook, targets: string[], press: boolean, over: SiteRecord['copy']): Promise<void> {
   const { npub } = identity;
   if (!press && !siteQuiet(npub)) return;
   const { doc } = storage.siteSettings.get(npub);
-  const copy = await sendSiteNote(identity, doc, after, targets, press);
+  const copy = await sendSiteNote(identity, doc, over, seen, targets, press);
   const r = sentRecord(storage.siteSettings.get(npub), doc, copy, Date.now());
   storage.siteSettings.set(npub, r);
   if (r.wait.length) soon(npub);
@@ -446,7 +449,7 @@ export function answerMeeting(use: 'there' | 'here' | null): void {
   if (a) {
     if (!siteOn(a.npub)) return;
     let r = storage.siteSettings.get(a.npub);
-    if (use === 'here') for (const name of a.names) r = changed(r, name, read(name, a.npub), Date.now());
+    if (use === 'here') for (const name of a.names) { const v = read(name, a.npub); if (!staysHere(name, v)) r = changed(r, name, v, Date.now()); }
     storage.siteSettings.set(a.npub, settle(r, a.names));
     apply(a.npub);
     return sendAnswer(a.npub);

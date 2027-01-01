@@ -30,13 +30,23 @@ export interface WhatsNewEntry {
 /** NEWEST FIRST. Add a new entry above the others. */
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    id: '2027-01-01-minute-or-track',
+    title: 'Streaming sats: per minute or per track',
+    lines: [
+      'You stream sats per minute or per track now, not both. If you had both on, it is per minute.',
+      '"Per track" is for shows that play music.',
+      'It now also pays for the talk between the songs, the same amount for each part.',
+      'If "Per track" is on for you, that starts by itself. You can change it in Settings, Wallet and payments.',
+    ],
+  },
+  {
     id: '2026-12-12-new-tabs',
     title: 'A new look',
     lines: [
       'New tabs at the bottom: Home, Music, Podcasts, Live and Up Next.',
       'Music and Podcasts each have Following, Top and Library.',
       'Following shows what is new from the artists, albums and shows you follow.',
-      'We build this in the open. Find a problem? Report a bug in the account menu.',
+      'We build this in the open. Find a problem? Report a bug in the top right menu.',
     ],
   },
 ];

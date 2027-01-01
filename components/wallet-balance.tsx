@@ -26,14 +26,16 @@
 // balance there advertised nine million spendable sats over a budget that
 // would refuse the next boost.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Rail } from '@/lib/v4v/boost';
 import {
   hasSpark,
   sparkGetInfo,
+  sparkOwner,
+  sparkTurn,
   subscribeSparkEvents,
 } from '@/lib/v4v/spark';
-import { hasNwc } from '@/lib/v4v/nwc-state';
+import { hasNwc, noteNwcPush, nwcConnectionId, nwcPushes } from '@/lib/v4v/nwc-state';
 import type { NwcBudget } from '@/lib/util';
 import {
   isWeblnChosen,
@@ -53,6 +55,24 @@ import { useWalletChange } from '@/lib/use-wallet-change';
  * stay below so those still land as three separate reads.
  */
 const BALANCE_DEBOUNCE_MS = 1200;
+
+/** How long a reading answers for the next page's header without a new read (`onShown` in `useWalletBalance`). */
+const FRESH_MS = 60_000;
+
+/** The header's reading outlives the header for this long: long enough for the next page to bring its own. */
+const HEADER_GONE_MS = 5_000;
+
+/**
+ * WHICH wallet of this rail is open now. The rail alone does not say it: one wallet can replace another. A Spark wallet
+ * belongs to one account, and it can be open without it: before a sign-up is complete. Then it is no wallet of this
+ * account: null, and nothing reads it.
+ */
+const walletOf = (rail: Rail | null): string | null => {
+  if (rail === 'nwc') return nwcConnectionId();
+  if (rail !== 'spark') return null;
+  const owner = sparkOwner();
+  return owner !== null && owner === useApp.getState().identity?.pubkey ? String(sparkTurn()) : null;
+};
 
 /**
  * Stands in for a budget we know applies but haven't re-read yet — the cached
@@ -86,15 +106,20 @@ const PLACEHOLDER_BUDGET: NwcBudget = { usedSats: 0, totalSats: 0, remainingSats
  * `nwcReadSpendable`). `recheck` runs the read again. The cached balance still
  * comes back beside it; a surface that shows `unreachable` shows it INSTEAD of
  * that number, which otherwise reads as a live, working wallet.
+ *
+ * `idle`: no surface shows this reading now, so ask the wallet nothing (<HeaderBalanceProvider>).
  */
 export function useWalletBalance(
   railOverride?: Rail | null,
+  { idle = false }: { idle?: boolean } = {},
 ): {
   balance: number | null;
   rail: Rail | null;
   budget: NwcBudget | null;
   unreachable: string | null;
   recheck: () => void;
+  /** A surface that shows this reading came on the screen: reads again unless the reading is fresh. */
+  onShown: () => void;
 } {
   const npub = useApp((s) => s.identity?.npub) ?? null;
   const [sparkReady, setSparkReady] = useState(hasSpark());
@@ -114,7 +139,7 @@ export function useWalletBalance(
   // under its own name, and the next load painted it there. `balance` and
   // `budget` are now derived, and a reading from another rail is no reading.
   // Pinned by `npm run e2e:walletrail`.
-  const [reading, setReading] = useState<{ rail: Rail; sats: number; budget: NwcBudget | null } | null>(null);
+  const [reading, setReading] = useState<{ rail: Rail; wallet: string | null; sats: number; budget: NwcBudget | null; at: number } | null>(null);
   const [unreachable, setUnreachable] = useState<string | null>(null);
   // Bumped by `recheck`. It re-runs the whole effect, so the read asks the shared
   // client again. A failed dial is recovered inside that read (`withNwcClient`,
@@ -157,25 +182,49 @@ export function useWalletBalance(
     rail = null;
   }
 
-  const live = reading !== null && reading.rail === rail ? reading : null;
+  // Read in the render, as `railPref` is: each wallet change (`setPrefTick`) and each new account (`npub`) renders this
+  // hook. A wallet that replaces
+  // another of its rail (a restored backup, another tab, Spark's two wallets at the load) is read at once.
+  const wallet = walletOf(rail);
+  const live = reading !== null && reading.rail === rail && reading.wallet === wallet ? reading : null;
   const balance = live?.sats ?? null;
   const budget = live?.budget ?? null;
+
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const refreshRef = useRef<(() => void) | null>(null);
+  // A payment reaches a fresh reading by itself: Spark and WebLN say so (the events below), and so does an NWC
+  // wallet that pushes. One that does not push, or of which we do not know it, is asked each time, as before.
+  const onShown = useCallback(() => {
+    const r = liveRef.current;
+    if (r && Date.now() - r.at < FRESH_MS && (r.rail !== 'nwc' || nwcPushes())) return;
+    refreshRef.current?.();
+  }, []);
 
   useEffect(() => {
     setReading(null);
     setUnreachable(null);
-    if (rail === null) return;
+    if (rail === null || idle || (rail === 'spark' && wallet === null)) return;
     // A const for the closures below, so each reading names the rail it came
     // from even if `rail` has moved on by the time it lands.
     const from: Rail = rail;
     let cancelled = false;
     const cleanups: Array<() => void> = [];
 
+    // The number goes on disk HERE, under the account of this moment and the rail that gave it, and never because the
+    // account changed: this hook outlives a sign-out (<HeaderBalanceProvider>), and an effect on `npub` wrote the
+    // leaving account's balance under the next one's key. An answer of a wallet that is gone is dropped.
+    const land = (sats: number, budget: NwcBudget | null) => {
+      if (walletOf(from) !== wallet) return;
+      setReading({ rail: from, wallet, sats, budget, at: Date.now() });
+      storage.walletBalance.set(useApp.getState().identity?.npub ?? null, from, sats, budget !== null);
+    };
+
     const refresh = async () => {
       if (cancelled) return;
       if (rail === 'spark') {
         const info = await sparkGetInfo();
-        if (!cancelled && info) setReading({ rail: from, sats: info.balanceSats, budget: null });
+        if (!cancelled && info) land(info.balanceSats, null);
       } else if (rail === 'nwc') {
         // The SDK half, loaded on first use: this chip is in the header of
         // every route, and a static import put the NIP-47 client in the first
@@ -192,13 +241,19 @@ export function useWalletBalance(
           // connection with a 100k budget over a 5k wallet is showing 5k for
           // the ordinary reason, and calling that a budget would explain it
           // wrongly.
-          setReading({ rail: from, sats: spendable.sats, budget: spendable.budgetLimited ? spendable.budget : null });
+          land(spendable.sats, spendable.budgetLimited ? spendable.budget : null);
         }
       } else {
         const sats = await weblnGetBalance();
-        if (!cancelled && sats !== null) setReading({ rail: from, sats, budget: null });
+        if (cancelled) return;
+        if (sats !== null) land(sats, null);
+        // Refused: no number shows, also not the one from before (docs/wallets.md, "A WebLN read can be a box").
+        else if (!weblnMayReadBalance()) { setReading(null); setWeblnLive(false); }
       }
     };
+
+    refreshRef.current = () => { void refresh(); };
+    cleanups.push(() => { refreshRef.current = null; });
 
     // Event-driven refreshes are debounced; the first read of each rail stays
     // immediate so the chip paints without a delay.
@@ -248,6 +303,7 @@ export function useWalletBalance(
       refresh();
       import('@/lib/v4v/nwc').then((m) => m.subscribeNwcNotifications((e) => {
         if (e.notification_type === 'payment_received' || e.notification_type === 'payment_sent') {
+          if (e.notification_type === 'payment_sent') noteNwcPush(wallet);
           scheduleRefresh();
         }
       })).then((fn) => {
@@ -285,22 +341,15 @@ export function useWalletBalance(
       cancelled = true;
       cleanups.forEach((fn) => fn());
     };
-  }, [rail, checkTick]);
+  }, [rail, wallet, idle, checkTick]);
 
   // Cache successful fetches per-npub so the next page load can paint the
   // chip instantly while the SDK / NWC client reconnects in the background.
   // The Breez Spark restore alone (relay query for kind:30078 → NIP-44
   // decrypt → WASM load → SDK connect → initial sync) routinely takes 5-10 s
   // on cold load, which leaves the chip blank for far too long otherwise.
+  // `land` above writes it.
   //
-  // It writes the rail the READING names, never the current `rail`: in the
-  // commit where the rail moves, the reading is still the old rail's.
-  useEffect(() => {
-    if (reading !== null) {
-      storage.walletBalance.set(npub, reading.rail, reading.sats, reading.budget !== null);
-    }
-  }, [reading, npub]);
-
   // Fall back to the cached value while the live balance hasn't landed yet.
   // Two cases we honor the cache:
   //   1. Cold load (rail === null) — we don't yet know which rail will come
@@ -310,12 +359,9 @@ export function useWalletBalance(
   // We never pair the cached balance with a *different* live rail (e.g.
   // showing a stale Spark balance after the user just disconnected Spark
   // and only NWC remains) — that would be actively misleading.
-  const cached = useMemo(() => {
-    const c = storage.walletBalance.get(npub);
-    if (!c) return null;
-    if (railOverride && c.rail !== railOverride) return null;
-    return c;
-  }, [npub, railOverride]);
+  // Read when it is needed, not once at mount: the header's hook now lives as long as the page is open.
+  const kept = balance === null ? storage.walletBalance.get(npub) : null;
+  const cached = kept && railOverride && kept.rail !== railOverride ? null : kept;
 
   let displayBalance: number | null = null;
   let displayRail: Rail | null = null;
@@ -349,7 +395,46 @@ export function useWalletBalance(
     budget: displayBudget,
     unreachable: rail === 'nwc' ? unreachable : null,
     recheck,
+    onShown,
   };
+}
+
+type Shown = ReturnType<typeof useWalletBalance>;
+
+/** Two contexts, so that a new number does not run the chip's `hold` effect again. */
+const HeaderBalance = createContext<Shown | null>(null);
+const HoldHeaderBalance = createContext<(() => () => void) | null>(null);
+
+/**
+ * The header's balance, held in the root layout (docs/wallets.md, "A tab change asks the wallet nothing").
+ *
+ * Each page brings its own <AppHeader>, so with the hook inside the chip each tab of the dock asked the wallet
+ * again (5 tab changes, 5 `get_balance`, measured 2026-12-31) and let go of its payment events. Here
+ * the reading and its subscriptions stay while pages change; the chip only shows them.
+ *
+ * It asks only while a header is on the screen (`HEADER_GONE_MS` bridges two pages): /npub, /stream and the admin
+ * page have none, and each mounted reader is one more read for each payment.
+ */
+export function HeaderBalanceProvider({ children }: { children: React.ReactNode }) {
+  const [idle, setIdle] = useState(true);
+  const shown = useWalletBalance(undefined, { idle });
+  const { onShown } = shown;
+  const chips = useRef(0);
+  const gone = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hold = useCallback(() => {
+    chips.current++;
+    if (gone.current) { clearTimeout(gone.current); gone.current = null; }
+    setIdle(false);
+    onShown();
+    return () => {
+      if (--chips.current === 0) gone.current = setTimeout(() => setIdle(true), HEADER_GONE_MS);
+    };
+  }, [onShown]);
+  return (
+    <HoldHeaderBalance.Provider value={hold}>
+      <HeaderBalance.Provider value={shown}>{children}</HeaderBalance.Provider>
+    </HoldHeaderBalance.Provider>
+  );
 }
 
 
@@ -378,8 +463,11 @@ export function budgetTitle(budget: NwcBudget): string {
  * the wrong thing — the figure is exact, it is the ceiling that is the news.
  */
 export function WalletBalanceChip() {
-  const { balance, rail, budget } = useWalletBalance();
-  if (rail === null || balance === null) return null;
+  const shown = useContext(HeaderBalance);
+  const hold = useContext(HoldHeaderBalance);
+  useEffect(() => hold?.(), [hold]);
+  if (!shown || shown.rail === null || shown.balance === null) return null;
+  const { balance, rail, budget } = shown;
   const formatted = balance.toLocaleString();
   const railName = rail === 'nwc' ? 'NWC' : rail === 'webln' ? 'WebLN' : 'Spark';
   const title = budget

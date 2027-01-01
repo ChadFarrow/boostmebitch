@@ -69,7 +69,9 @@ export interface ValueTimeSplit {
    * lookup missed, failed or was never made. Not `remoteItem.medium`, which is what
    * the HOST declared and which streaming labels read; see `withFeedMediums`. A
    * track favorite falls back to it only when the host declared none
-   * (`trackFavoriteMedium`). **Nothing may pay by it.**
+   * (`trackFavoriteMedium`). **It never picks who is paid.** It is one proof that a
+   * window is a song, which picks between the listener's own two streaming amounts
+   * (`isProvenSong`).
    */
   feedMedium?: string;
   /**
@@ -296,6 +298,13 @@ export interface Episode {
    */
   unresolved?: 'not-found' | 'could-not-ask';
   /**
+   * The album and the artist of a playlist's track, for the SEARCH BOX of the list and for nothing
+   * else: never shown, never a name in a payment or a note. They come from the StableKraft
+   * database (`lib/playlist-db-map.ts`), a crawl that can be months old. `feedTitle` is what a
+   * payment and the player read, and those rows leave it empty.
+   */
+  searchText?: string;
+  /**
    * The `<podcast:txt purpose="episode">` caption this row sat under in a
    * playlist, when the feed published one. A HEADING, not an identifier: it is
    * free text the playlist author wrote, it is not unique, and nothing may key
@@ -320,6 +329,12 @@ export interface Episode {
    * is a comparison with the previous row.
    */
   playlistPlays?: number;
+  /**
+   * NEW EPISODES only: the guid of the favorited podcast playlist that brought
+   * this row. Its show is then often not a favorite, so this is what keeps the
+   * row on the list (`pruneNewRows`) and what the row's line names.
+   */
+  viaPlaylist?: string;
   /** Podcast 2.0 <podcast:liveItem> status. Set on items returned by PI's
    *  /episodes/live endpoint. We filter out 'ended' upstream, so only
    *  'live' and 'pending' should ever reach the client. */
@@ -439,8 +454,8 @@ export interface Boostagram {
   /**
    * EXPERIMENTAL. What the person chose about posting this payment to Nostr, so that a receiver
    * can respect it. `true`: the choice on the screen was to post ("My feed" and "Anonymous", or
-   * the ticked box of somebody signed out). `false`: "Don't post", or the empty box. Absent: no
-   * such choice was on the screen. It records a choice and proves nothing, because nobody signs
+   * the ticked box of somebody signed out). `false`: "Don't post", or the empty box, or "None"
+   * for streamed payments. Absent: no such choice was on the screen. It records a choice and proves nothing, because nobody signs
    * it, and most apps never send it, so a payment without it is treated as always.
    *
    * Not optional, so each record that this app builds has to answer; `undefined` goes on no
@@ -622,6 +637,8 @@ export interface FavoritePodcast {
 export type EarlierRow = Pick<
   Episode,
   'id' | 'guid' | 'feedId' | 'title' | 'datePublished' | 'duration' | 'image' | 'enclosureUrl' | 'enclosureType'
+  // The last two only beside `viaPlaylist`: its show is often not a favorite.
+  | 'viaPlaylist' | 'podcastGuid' | 'feedTitle'
 > & {
   /** It stood in NEW EPISODES on this device, so the per-show limit never drops it. */
   own?: true;
@@ -703,6 +720,29 @@ export interface NewEpisodeMarks {
    * so a re-favorited show is asked again. Absent reads as `{}`.
    */
   seeded?: Record<string, number>;
+  /** podcastGuid -> what this device knows of a favorite read as a PLAYLIST. */
+  playlists?: Record<string, PlaylistMark>;
+  /** Playlists that the last pass had no place for. Absent reads as 0. */
+  listsLeft?: number;
+}
+
+/**
+ * The mark of a podcast playlist. Its feed is a list of references with no
+ * date, so "new" is "not in `seen`", never "after a date".
+ */
+export interface PlaylistMark {
+  /** Unix seconds of the last ask, answered or not. The stalest is asked first. */
+  at: number;
+  /** The references already dealt with: `playlistRefKey`s joined with a dot.
+   *  Absent: this feed has never been read as a podcast playlist. */
+  seen?: string;
+  /** Reference -> when Podcast Index first did not hold it, unix seconds. */
+  wait?: Record<string, number>;
+  /** Do not ask the feed's host before this, unix seconds: the feed is no
+   *  podcast playlist, or a feed never read as one does not answer. */
+  next?: number;
+  /** Reads that failed since the last answer, for a feed never read as one. */
+  fails?: number;
 }
 
 /**

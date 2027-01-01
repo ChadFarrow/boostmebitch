@@ -48,6 +48,49 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 - **`OWNER_RELAY` (`wss://chadf.nostr1.com`) is the second one, with the same rules** (Chad, 2026-12-19: "I would like everything sent there as well", and not in the default list, "since that's a personal relay"). It gets the note with the person's relays, and nothing waits for its answer. It takes whitelisted keys only, so a listener's own note is refused there and a one-time key's too: that is normal. A new site key goes on its whitelist, which Chad edits. The browser still connects there, and the owner runs that relay, so the privacy page names it. No zap receipt goes there.
 - Pins: `check:boostrelay`, `e2e:boostrelay`, `e2e:boostreads` for the reads, and `e2e:sitestamp` for the two modals. **No test may reach the real relay: Reed counts what arrives.**
 
+**The app's own relay is `OWN_RELAY` (`lib/beta.ts`), `wss://relay.boostmebitch.com`** (Chad, 2026-12-31: "I want a relay so I do t have to rely on primal and others."). The app still sends everything to the relays above. This one is there so that the app goes on working when Primal, Damus, nos.lol and Fountain are all down. Its code is `lib/nostr/own-relay.ts`; its rules are in the repo chadf-server (`server/relay/policy.py`).
+
+- **`OWN_RELAY_SITES` in `lib/beta.ts` is the one switch: alpha only.** Beta and www follow after the outage test passed on alpha. Boost Me Buddy counts as `'www'`, and its privacy page would then name an address of the other brand: look at those words first. The privacy page and `/llms.txt` name the relay only where the switch is on.
+- **Its socket is the first one that a page opens, and a connect to it may take 7 s** (`openOwnFirst`, `pool.ts`). Chrome holds each new socket of a tab back by up to 5 s when many of its sockets failed: after 16 failed ones the next opened after 1.7 to 4.8 s (2026-12-31). In an outage the other relays fail at each read, and nostr-tools gives up after 4.4 s. So the one relay that worked was late: a page showed no boost and no like, and a like was not sent. Against the real rules of the relay all 4 full runs of `e2e:outage` were red, and none before had shown it, because the clock of that test ran ten times too fast for Chrome's own. **The socket of a remote signer is held back in the same way**: in an outage it can take 8 s after a page load until the signer is there. A press before that waits for it (`lateSigner`, [`signers.md`](signers.md), "A press waits for a signer that is on its way").
+- **It stands BESIDE the list of relays, never in it.** It takes podcast events of this app only, so in `DEFAULT_RELAYS` it would refuse most of what the app sends, and each refusal would count as a relay that failed. A caller that names its relays and a `bmb:relays` override send it nothing and ask it nothing (`ownRelay`). A NIP-65 list or a link that names it adds no second copy, and its "none" is no answer there either (`besideOwn`, relays.ts).
+- **What goes there: boost notes and their receipts, a person's lists, and what a person posts about a podcast** (the next two sections). Each kind comes by a line of its own at its publish, and `check:ownrelay` holds the list of the files that may do it. **No wallet backup goes there** (Chad, 2026-12-31: "Yes exclude the wallets for now"); the relay refuses them too.
+- **The receipt goes first, and the note waits for its OK** (`ownSend(exact, receipt)`). The relay takes a person's boost note only when it holds the 9735 that the note quotes, signed by this site's key. A receipt that did not get there goes out again right before the note. The relays of the list wait for none of this.
+- **Two notes never go there: a person's note with no receipt, and the note of a one-time key.** The relay refuses both, always. They are on the other relays, as before.
+- **It never slows or fails a send.** Nobody waits for it while a relay of the list took the event: "Published to N/M" counts the list only, and a refusal is one `[own-relay]` console line. When NO relay of the list took the event, its answer is waited for (`OWN_ONLY_WAIT_MS`, 5 s at most), the note counts as posted, and it is the one relay in `acceptedRelays` and in the link. Else it is in neither: the number would depend on which relay was faster. This differs from `BOOST_NOTE_RELAY` on purpose: this app's pages read their boosts from here, so "posted" is true.
+- **The boost reads ask it beside the main read** (`withOwnRelay`: the five boost reads and the events that they quote). It is a full source and not an accelerator, so a read waits for it: one second at most, and after a slow answer not at all for a minute. A read in that minute starts it again only when it lasted its full second and this relay still had not answered. With no relay of the list connected, the read waits until this one is done.
+- **A post that it missed while it was down is not sent there later.** The other relays have it.
+- Pins: `check:ownrelay`, `e2e:ownrelay` (against a stand-in, or against its real rules in Docker), and `e2e:sitestamp` with `ALPHA=1` for the two modals. **No test may reach the real relay.**
+
+**A person's lists on the app's own relay** (`lib/nostr/own-list.ts`; Chad, 2026-12-31: "But shouldn't we be saving all of the users data?"): the favorites (10333), the settings (30078 `boostmebitch:settings`, and the site's own on alpha), and on alpha the place in an episode, the bookmarks and the queue. `readList` is the ONE read of all of them. Two groups that do not wait for each other: the relays of the list, and this one.
+
+- **The newest version of both groups wins, in each read.** A save goes to both at once and counts as saved when one relay took it, this one included: in an outage it is the only one.
+- **"There is no list" from this relay alone is no answer.** It is never counted in `answered`, so it never starts a new list. On 2026-11-18 a sign-in put 2 favorites in the place of 81, because one relay said "none".
+- **A save over a version that only this relay gave is dated one second after THAT version, not now** (`dateOver`, `own.alone`). The main site and other apps do not write here, so an old version here is normal, and a device that is new cannot tell. In the first build, one ♡ in an outage over a list of 3 went out with the date of now and beat the newer list of 5 on every relay that came back (found in review, before a merge). Now the newer list wins, and the device adds its change to it: the favorites keep the baseline from before the outage beside (`agreedBefore`, `bmb:fav_before`) and join it to the later claims at the next version that a relay of the list gives (`claimsAfterOutage`; the claims of an encrypted half wait for the read that opens it, or a heart of the outage is lost in a Private list), the shared settings keep their change waiting, and no change of the queue is final by such a version (`alone` in `QueueRead`). The bookmarks and the site's settings carry a time per entry and need no more. The place is one value with the time of the listening.
+- **An old copy of this relay never wins over a version that this device saw.** `bmb:list_seen` keeps the date of the newest version that this device saw. An older one from this relay reads as "no answer" (`own.silent`), and the newest version goes there again.
+- **Nothing goes over its copy before it answered, or when that copy is newer than the version that the new one was made from** (`sendOverOwn`). A read before a save always gives it its second, also in the pause after a slow answer: after an outage it can hold the only copy of the last change.
+- **A relay that is behind gets the newest version again, the same signed event** (`bringUpToDate`), so the signer is not asked. This is new for the big relays too: one that was down at a save kept its old version for good. When this relay alone gave the newest version, each one is first asked for a deletion of that address (`sendAgain`): a list that was deleted in another app must not come back from here. On sites without this relay nothing changes. **The favorites send only to this relay so**: on the others an older copy can be the last good list, and `mayReplaceCopies` decides that.
+- **This relay is a copy of the others, with no measure of what is gone** (`bringOwnUpToDate`; at each page load before any refusal, and at a press that has nothing to publish). A list that was removed or made shorter on the main site or in another app, which do not write here, must not stay readable here: `/privacy` promises that. Its own job does the same each hour from Damus, Primal, nos.lol and Ditto, also when nobody opens the app again (`job.py catchup`, chadf-server). So an old copy here is never the last good list for long: that is in the nightly backups, for 7 days.
+- **"Remove from Nostr" writes the empty newer version there too, and is done only when a relay of the LIST took it** (`assertRemoved`). This relay gets it after that (`afterList`): with the empty version here alone, the next press said "There is no copy on Nostr" while every other relay held the list. Down at that moment, it gets the removal at the next page load on the same device (`bmb:own_removals`, `sendRemovals`): after a removal the app reads that list no more, so no look would bring it there, and the favorites offer no second press. The relay deletes what an empty version replaces; its backups keep it 14 days at most. Such a removal is dated now, also over a version that only this relay gave.
+- **The favorites are shared with other apps, so to take entries off them asks for more** (`ownWordOnly`): a removal, a switch to Private and a RESTORE are refused when only this relay gave the list and too few of the others answered. In review, a removal made from an old copy here went over a newer list on relays that came back before the signature. A switch to Private is also done only when a relay of the list took it, like a removal: else the dialog closed while the list still stood there in plain text.
+- **Known limits.** A change that only this relay took is lost when the device that made it never opens the app again, and a newer list stands on a relay that was down, or another device saved while this relay answered later than its second. A new device in an outage can get an old copy that says Public from a person who chose Private on the main site: a ♡ then stands here in plain text until the outage is over, and in the nightly backups of this relay for 14 days at most. This ends when every site writes here. After an outage, "A change made here is not on Nostr yet" can stand at the settings until the next change, with a signer that a page load does not ask: nothing is lost. A list that another app deleted by its address, and that only this relay still has, shows for that one load: it goes to no relay again, and the deletion comes here in the same load or from the relay's hourly job. A deletion that names the event id alone is not found by that question (`sendAgain`); a relay that has it refuses the list itself.
+- **No wallet backup**: `wallet-backup.ts` has a read and a send of its own, `check:ownrelay` keeps it so, and `e2e:ownlists` sends both backups and looks.
+- Pins: `check:ownrelay`, `e2e:ownlists`.
+
+**A person's posts on the app's own relay**: a comment, a reply and a quote (kind 1), the like of an episode (17), a playlist (32333) and the moderator's list (30078), a clip and its note (35333, 1), the record of streamed sats (3369), and the kind 5 that removes one. Each goes there with `own: ownSend()` at its publish. A repost (6), a summary (33369), a live chat line, a profile, a follow list and a mute list do not: the relay refuses them.
+
+- **A reply or a quote goes there only when it names a podcast** (`ownSendPost`). The relay takes an answer to any event that it holds; an answer to any other note is not its business.
+- **The reads that must know "every relay answered" use `collectBesideOwn`**: likes, playlists, clips. It adds this relay's events, and `complete`, `reached` and `answered` go on speaking of the list alone. So an outage shows a like count as `N+`, a playlist that only a big relay has as "could not ask", and a clip note as "unsure", never as "there is none". **"None" from this relay is never an answer.**
+- **A playlist or a clip that only this relay has goes to the others at the next look**, as it was signed: it was saved in an outage. The other way round too: when this relay alone holds a version that is older or removed, it gets the newest one, or the kind 5. (When a relay of the list still has the same old version, this one keeps it until its hourly job.) That also when the read is not whole, because this relay is a copy of the others: a playlist that was removed on the main site must not stay here because one relay is silent. For a playlist only then: a visitor's browser would else send it the playlists of strangers, and it takes 10 new keys a day from one address. The note of a clip goes too, for 7 days.
+- **A post that its author deleted in another app is not shown because this relay still has it.** Notes ask for deletions by the note's id anyway. A like that this relay alone holds costs one more question, by its id (`fetchEpisodeLikes`): the read by episode does not find a deletion that names no episode, and the other relays dropped the like itself. The relay's own job takes the deletion each hour.
+- **The site is asked before a clip goes to the others, and a clip that stands here alone is removed here alone** (`passOn`, `removeClipEvent`, clips.ts). The maker can hide their name on it, or delete it, before the others are back. In review (2026-12-31) the next look then sent the clip to every relay, with the key that "Hide name" hides; and a removal names that key too. A read before a removal passes nothing on, for a playlist also. "Here alone" needs a yes or a no from each relay of `DEFAULT_RELAYS`: with one of them down the removal goes to all.
+- **A removal that failed is remembered** (`bmb:asked_gone`): "Still on Nostr" was the answer in an outage, so the next look must not hand the clip or the playlist to the others. A new SEND, SAVE or removal ends it, and so does a removal that finds it nowhere, with the answer of this relay in it. This device only: another one does not know of the press.
+- **A SAVE of a playlist over a version that only this relay gave is dated one second after that version** (`ownAlone`, as `dateOver`). A newer version on a relay that was down then wins, and the edit is lost: a playlist has no merge. A clip needs no such date, because its words come from the site's own copy.
+- **A record of streamed sats that only this relay took still waits on the device**, signed, and goes to the others later. Other apps read a person's sats there.
+- **A playlist or a clip is "removed" only when a relay of the list took it** (`assertRemoved`), and this relay gets the removal after that, or at the next page load when it was down (`afterList`, `sendRemovals`), as with a list. A like is different: this app reads the removal from here, so this relay alone is enough. When this relay missed it, the device keeps it in the same way (`besideList`). **"It was not on Nostr" needs the answer of this relay too** (`ownSilent`, `noneInRead`): it can hold the only copy, saved in an outage. While it is silent, the edit form, a SAVE, an opened playlist and a DELETE say that not every relay answered (`cannotTell`), and REMOVE IT FROM NOSTR sends the removal. The POST of a clip goes on all the same: this relay never stops a post. So the row can say "Not on Nostr", and a press can post a second note, when the first one stands on this relay alone and it does not answer.
+- **Names and pictures are not on this relay.** When no relay of the list is connected, `fetchProfiles` and `fetchProfile` ask the read index (`indexProfiles`, `GET /profiles`), which knows who boosted. `fetchProfiles` asks it too when the relays are connected and not one said a word until the time ran out. **`timedOut` says that, not `allEosed`**: the close of the subscriptions makes nostr-tools report the aggregate EOSE, so that flag is true after a timeout. Each profile is checked against its signature. `fetchProfileDetailed` never does, and nothing of this answer goes into `storage.profile`. A profile that this device has goes before the index's: the signed-in person's own address is the reply address of their boosts. A device that has none (a new one, or a profile older than 7 days) takes the index's in an outage, and that can be an old address of the person. **The names of a mute list never come from the index** (`index: false`): the index is our server, and a mute can be private. ⚡ zap on a note card takes the name from that profile, never the address (docs/money-boosts.md, "⚡ zap on a note").
+- **Known limits.** A comment, a reply, a quote or a like that one side missed is not sent there later. The same for a like that was taken back in an outage: it is gone here, and other apps go on showing it. A note that its author deleted while this relay was down can show again in an outage. A playlist or a clip that another app deleted by its event id only, and not by its address, goes to the others again when this relay still has it. The moderator's list comes from this relay alone in an outage of all the others: a hide that it missed does not count until they are back.
+- Pins: `check:ownrelay`, `e2e:ownposts`, and `e2e:outage` in a browser.
+
 **`backupReadRelays(identity)`** (same module) is the READ-side set for an encrypted-to-self kind:30078 backup — the union of `resolvePublishRelays` *and* `DEFAULT_RELAYS`, deduped, capped at 20. The union rather than just the publish set covers a specific race: on a fresh sign-in via Amber on Android, NIP-65 hydrates *in parallel* with everything else inside `loadProfile`, so a user who taps "Restore from Nostr" before that resolves has `identity.writeRelays` still undefined and `resolvePublishRelays` falling back to `DEFAULT_RELAYS`. If the backup was originally published from a session that *did* have write relays, it may live only on the user's outbox — and a narrowed read would miss it. Querying both sides covers either case without weakening the publish path, which still targets only the user's intended write relays.
 
 **This matters more than a normal read because of how the failure presents: a backup read that silently narrows its relay set doesn't error, it reports "no backup exists"** — which is the one answer a restore path must never get wrong, and downstream of it sits a *replaceable* event that a backfill may then overwrite. Shared rather than per-module because it was duplicated byte-for-byte in `wallet-backup.ts` and `settings-backup.ts`, and the second copy's own comment already said so ("Mirrors wallet-backup.ts:readRelays"). See [`signers.md`](signers.md) for the decrypt half of the same path.
@@ -299,7 +342,7 @@ entry this device holds then feeds the PUBLIC merge, and only the private
 baseline claims these, so the merge reads them as new local favorites. An
 ordinary cycle would publish them as plaintext `i` tags, which relays index and
 nobody can take back. So **"restore them" is not offered** (the notice says the
-list is public now and points at Private in "Your favorites"; a cycle that
+list is public now and points at Private in "Settings, Favorites"; a cycle that
 settles on public ignores `restorePrivate`), **"remove them here" takes the
 claimed entries off this device first**, with their private claims
 (`dropPrivateClaimsHere`), before the cycle runs, **and no `removalConfirmed`
@@ -1537,8 +1580,8 @@ sound**, so where something plays the text says who (MUTE MAKER, UNMUTE HOST, th
   the store always had. **It keeps working after a sign-in, and is never merged into the account's
   list**, because that list is PUBLISHED and the visitor never asked for that. `blockedPubkeys`
   (`lib/store.ts`) is the union; an unblock takes the person off both, and publishes only when the
-  account's own list held them. "Muted accounts" is in the account menu, and in the footer for a
-  visitor who is not signed in (with a wallet connected there is no menu at all).
+  account's own list held them. "Muted accounts" is on Settings › General, and in the footer for a
+  visitor who is not signed in.
 - **A playlist is somebody's only when that is a fact** (`playlistAuthor`): our store's row or the
   author of a kind:32333. A third-party feed names any key it likes in `<podcast:txt>`, so MUTE is
   not offered on one. The curated list still HIDES a feed that names a blocked key.
@@ -1988,12 +2031,19 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 - **There is no payee behind the host.** A host with no Lightning address takes no boosts, and BOOST says *"Stream has no value block"*. The event's author is not tried: on a platform's broadcast that is the platform's key (a zap.stream event is authored by `zap.stream` itself), and the listener boosts the show. On 2026-12-20 that was 3 of the 19 fresh live streams, each of a host with no address on a small bridge.
 - **A host who shares with guests from a platform that is not on the list** signs the event themselves, or the platform puts their proof on it. Until then the host gets the whole boost.
 
-**V4V (`resolveStreamV4V`).** A `ValueBlock` of `lnaddress` recipients, from the kind:0 `lud16`/`lud06` of each of `stream.payees`. Profiles are fetched against the **broad `LIVE_STREAM_RELAYS` set** and **re-fetched on a cached miss** — a streamer's lud16 often lives on the stream's relays, and a transient miss otherwise hid BOOST for the 15-min profile-miss TTL. `<NostrLiveStreams>` keeps each answer by the stream's address AND its payees (`v4vKey`), because a later version of an event can name others.
+**V4V (`resolveStreamV4V`).** A `ValueBlock` of `lnaddress` recipients, from the kind:0 `lud16`/`lud06` of each of `stream.payees`. **The address comes from the relays, and the newest event wins (`readPayees`)**: each time a page or the `/live` list resolves a stream, it asks the **broad `LIVE_STREAM_RELAYS` set**, the profile outbox and the relay that the event names for that payee. For a payee whom none of the first two has, it asks the relays of the person's own list too (NIP-65). A streamer's lud16 often lives on the stream's relays. `<NostrLiveStreams>` keeps each answer by the stream's address AND its payees (`v4vKey`), because a later version of an event can name others.
+
+- **`storage.profile` names no payee.** It is for names and pictures: the read index fills it too (`indexedLiveStreams`, the feeds, the zaps, the name search), so that a card has a name at once, and it keeps no date. `check:livepayees` scans for a read of it here.
+- **`storage.payee` (`bmb:payee:<pubkey>`) keeps what a relay said, with the event's date.** An older version of a relay that is behind never replaces it, and starts its 7 days again. When no relay has the profile now, it pays for 7 days, so BOOST works in an outage. That answer has `trustworthy: false` when the relays were silent: a page asks three times before it takes it, and the list takes it and asks again at its next refreshes.
+- **The whole `/live` list is one question per relay** (`newestPerAuthor`), up to 100 payees. More go out in groups of 100, because a relay sends 500 events at most and then says that this was all: a payee that was cut off would read as one with no address, and the others of the split would get that share. A payee that was not asked is not read (`UNASKED`).
+- **A relay that only a show names is asked beside the others, and holds back that show alone.** Anybody can publish a show that names many slow ones, so there are 20 in one read at most, the shows on the air before the planned ones, and among them the first person of each show before the second of any, so that one show with many people does not take them all (`readShowPayees`; and 20 of the people's own lists, the first of each person before the second of anybody), and each card gets its BOOST by itself. They get a pool of their own that closes after the read (`withOneUsePool`). When only such a relay has the profile and the others are silent, the answer is not `trustworthy` and not kept; when it says that it has none, that proves nothing without the others. "No address" also needs an answer from the person's own relays, when their list names some: with all of them down, the split is closed.
+- **A payee whose last known profile names no address closes the split too while no relay answers**: the person can have one since.
+- **BOOST opens a moment after the page**: 1.5 s after the last payee of the group was first seen, 4 s when a relay is silent, and up to three times that for a payee who is only on the relays of their own list. **The show starts first, and `settleStream` (`lib/nostr/settle-stream.ts`) sets the payee of the player after that**, for PLAY and the title on a card, `/live/<npub>` and `/stream/<naddr>`. It is not tied to a page: a listener who closes the player leaves the page, and the show plays on in the bar, where its BOOST would else stay closed.
 
 **A degraded kind:0 read is NOT "this host takes no boosts".** `resolveStreamV4V` returned a bare `ValueBlock | null`, so "this host publishes no Lightning address" and "no relay answered" arrived as the same `null` — and the standalone pages spent it as the first one. Measured 2026-09-11 against a live zap.stream broadcast: the host's kind:0 was on `nos.lol` and `relay.fountain.fm`, and absent from `relay.damus.io`, `relay.primal.net` and `relay.zap.stream`. Both pages already retry the kind:30311 fetch three times for exactly that reason; the V4V read went to the same relays with ONE attempt, swallowed by `.catch(() => null)`, and BOOST then rendered disabled under *"Stream has no value block"* about a show that was in fact payable. Four parts, one idea — a null must carry the reason it is null:
 
-- **`fetchProfileDetailed` returns the `trustworthy` flag `fetchProfile` already computed and threw away**, and `fetchProfile` now wraps it. The flag was never the expensive part; discarding it was.
-- **`resolveStreamV4V` returns `StreamV4V` (`{ value, trustworthy }`)**, and `trustworthy` starts true and only ever goes false: one payee we could not read makes the whole answer unsafe to state, whatever the others said. `value` is null then too, because a block without that person pays their share to the others. The `/live` list asks again for such a stream at its next refreshes, `V4V_ASKS` times in all.
+- **`readPayees` says for each payee whether the answer can be trusted, as `fetchProfileDetailed` does for one person (`readMaker`).** That one returns the `trustworthy` flag `fetchProfile` already computed and threw away, and `fetchProfile` now wraps it. The flag was never the expensive part; discarding it was. `readOnePayee` is the read of `readPayees` for one person who is no payee of a show: the author of a zapped note, and the signed-in person for the reply address of a boost.
+- **`resolveStreamV4V` returns `StreamV4V` (`{ value, trustworthy }`)**, and `trustworthy` starts true and only ever goes false: one payee we could not read makes the whole answer unsafe to state, whatever the others said. `value` is null then too when nobody can say where that person is paid, because a block without them pays their share to the others. The `/live` list asks again for such a stream at its next refreshes, `V4V_ASKS` times in all.
 - **`resolveStreamV4VRetrying` retries while the read cannot tell, gated on TRUST rather than on emptiness.** A host who genuinely publishes no address answers on the first attempt and costs nothing, which is what keeps the retry off the common path.
 - **`Episode.liveValueState` (`'pending'` / `'unread'`) carries the reason to the button.** BOOST is disabled in all three cases and only the SENTENCE differs, which is the whole point: *"Stream has no value block"* over a stream we merely failed to read is a claim about somebody's money that we had not earned. `'pending'` is the state every broadcast passes through, because the first paint happens before the read starts.
 
@@ -2225,52 +2275,29 @@ short. Measure under CDP device emulation; `--window-size` lays out at desktop
 width and crops.
 
 
-## Value playback receipts (kind:3369)
+## The quiet record of a streamed payment (kind:3369)
 
-Spec and reasoning: [`docs/value-playback.md`](value-playback.md) and
-[`docs/streaming.md`](streaming.md). What belongs here is the tag contract, so
-it sits beside the boost note's.
+Design: [`docs/value-playback.md`](value-playback.md). The form is PC20-Nostr's
+`nip-value-playback-events.md`, which other apps read, so a change is a PR there first. What belongs
+here is how it sits beside the boost note.
 
-`buildValuePlaybackReceipt()` in `lib/nostr/value-playback.ts` builds a kind:3369
-with the **same NIP-73 `i`/`k` pair SHAPE, in the same order and the same
-pairing**, that `buildBoostNoteTemplate` emits — that is the point of it. Drift
-the tag shape and nothing can read the two under one filter.
+`quietRecord()` (`lib/nostr/quiet-record.ts`) has the boost note's layout: one NIP-73 identifier in
+each `i` tag, this site's page at position 2, one `k` for each kind, an `r` tag, and the note's
+sentence as `alt` (`streamSentence`, which shares its end with `boostSentence`). So one `#i` filter
+finds notes and records together. Three differences, each on purpose:
 
-**The shape matching does not mean the VALUES match.** `buildBoostNoteTemplate`
-always tags the SHOW and the EPISODE first, while `paymentIds` for a track
-bucket returns the track's own album feed guid and item guid. A manual boost of
-a song whose track leg SETTLED now carries the track's pair too, after the
-show's and the episode's (`PublishArgs.track`, below), so it meets that
-streaming receipt under an `#i` query on the track. A boost whose track leg
-failed does not, and neither does a note built before this — so an `#i` query
-on a track still misses some boosts of it. Do not "fix" that by making the
-receipt tag the show: the receipt names who was actually paid, which is the
-artist, and that is the more useful of the two. Widen the query instead — the
-album-page track union below is the pattern.
+- **The FIRST pair is what was PAID, and what follows is where it was heard.** A note names the show
+  and the episode first and a song's pair after them. A reader that sums must take the first pair of
+  a record only.
+- **No `p` tag, ever** (Chad, 2026-12-30: *"I don't want these pinging the artist"*). Also no `t`, no
+  `q`, no picture and no message: readers find boost notes by those.
+- **`amount` is what settled**, and `alt` says it in whole sats, rounded down. A note says what the
+  person chose. `action`, `start`, `end`, `position`, `session`, `app` and `name` have no
+  counterpart in a note.
 
-Then `amount` (millisats that SETTLED), `action` (`auto`), `start`/`end` (the
-wall-clock interval), `position` (playback seconds), `session`, `app`, and a
-NIP-31 `alt`. `content` is the empty string: the field exists in the spec for a
-boostagram message and an unattended payment has none.
-
-Two tags the spec allows and this app deliberately omits:
-
-- **No `name`.** The event's author pubkey IS the sender, so a display name is a
-  second answer to a question the signature has already settled — and a
-  user-editable one, which is the shape that drifts.
-- **No `p`.** Streaming pays value-block recipients by node pubkey or lnaddress;
-  this app learns no Nostr identity for them, and inventing one from a feed's
-  `<podcast:txt purpose="nostr">` would `p`-tag the show's artist for a payment
-  that may have gone to a different track's.
-
-`alt` is not optional dressing. No client renders this kind — that is the design
-— so without it a general-purpose client shows an empty box.
-
-**No `assertPublished`.** That guard exists for callers that record durable
-state on the strength of a publish, because recording success is exactly what
-stops the next attempt retrying. Nothing is recorded here, so an event that
-reached no relay costs one missing receipt and nothing else. The accepted-relay
-count is logged instead, so "why are there no receipts?" stays answerable.
+**No `assertPublished`.** A record that no relay took waits on the device with its signature, and
+the same event is sent later (`sent`, `lib/nostr/quiet-record-run.ts`). The count of relays that took
+it is logged, so "why are there no records?" stays answerable.
 
 ## Episode likes (NIP-25 kind:17)
 
@@ -2575,9 +2602,9 @@ really know what pop-ups I'm getting"*. A signer set to allow all, and the key t
 the device (`LocalSigner`, no popup at all), sign every request with no question, so **our own
 screen is the only "yes" the person sees**. The rule since then: **nothing public goes to Nostr
 under the person's key unless a screen said so before the press, or the person turned it on**. A
-save on this site never posts by itself: a type it could send has a box "Also send to Nostr" ("Post to Nostr" for a clip),
+save on this site never posts by itself: a type it could send has a box "Also send to Nostr",
 OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
-"Nostr settings" in the account menu lists all of it, and turns most of it off (below).
+"Nostr settings" (the Nostr group of the settings page) lists all of it, and turns most of it off (below).
 
 `e2e:nostrconsent` proves the rows marked ✓ in a real browser with a fake signer that logs each
 call and can refuse one kind: the NIP-07 extension, a remote signer (a NIP-46 stub on the local
@@ -2594,8 +2621,8 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
 | ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
 | PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
-| A clip saved with "Post to Nostr" on, SEND TO NOSTR, SEND AGAIN, POST IT (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | Blossom auth, kind 24242, for the upload server only, when the clip's video can be made; then the clip, kind 35333, and one note under the episode, kind 1, both public, with the link and the video; DELETE and "Hide name" remove what is out (an empty 35333 and a kind 5; the file stays on its server) | yes, once per event | the box in the clip sheet (the switch "Clips" on "Nostr settings" is the same value), the button; the words name the upload and its size | nothing posted. After a refused upload the link alone is a press of its own |
-| ALPHA ONLY. POST under a made clip video (SAVE VIDEO on `/clip/<id>`) | the same events for the maker's own clip; for anybody else's the upload and one note, kind 1 | yes, two or three | the panel: the words of the note, and that both are public | nothing posted; after a refused note the file stays on the upload server, and the next try in that tab does not upload it again |
+| ALPHA ONLY (`NEXT_PUBLIC_CLIP_EVENTS`). POST under a made clip video (the "Clip saved" window, `/clip/<id>`, My clips) | Blossom auth, kind 24242, for the upload server only; then for the maker's own clip the saved clip, kind 35333, and one note under the episode, kind 1, both public, with the link and the video. For anybody else's clip the upload and the note. DELETE and "Hide name" remove what is out (an empty 35333 and a kind 5; the file stays on its server) | yes, two or three | the panel: the words of the note, the size of the upload, and that both are public | nothing posted, also after a refused upload. After a refused note the file stays on the upload server, and the next try in that tab does not upload it again |
+| ALPHA ONLY. POST THE LINK, NO VIDEO (no video can go out); SEND AGAIN on My clips (the clip changed) | the same with no upload and no video; SEND AGAIN: the saved clip, kind 35333, only | yes, once per event | the button, which says that there is no video | nothing posted |
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
@@ -2608,7 +2635,9 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
 | ✓ Create account (Google) with "Post a starter Nostr profile" ticked, its default | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the box, and both answers under it | a console line |
 | ✓ The same, not ticked | nothing, then or at a later load: it also turns "Spark wallet backup" off for that account | — | the same | — |
-| Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Nostr settings" | the receipt is dropped |
+| ✓ **ALPHA ONLY.** A streamed payment that settled, with "Streamed sats" on Anonymous (Settings › Nostr; None until the person chooses) | nothing: the SITE's key signs a record, kind 3369, public, with no name and no key of the person (`/api/nostr/stream-record-sign`) | no | the choice, whose text says what is public before the press | it waits, or it is dropped when the site refuses it |
+| ✓ **ALPHA ONLY.** The same, on My feed | a record of that payment, kind 3369, public ([`value-playback.md`](value-playback.md)) | once per payment. The key that this app keeps: at once. An extension: with the app on the screen, until it once answers by itself. A remote signer: only with the app on the screen. Amber: never | the same choice | all that wait are dropped, and nothing more is asked in this session; the row says so |
+| The running totals (parked, offered on no deploy) | kind 33369, public | yes | their own switch | nothing sent |
 | LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
 
@@ -2616,13 +2645,49 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
-| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
+| ✓ **ALPHA ONLY.** A clip bookmark made or removed, while the switch "Sync my bookmarks" is on (off until the person turns it on) | the bookmarks, kind 30078 `boostmebitch:bookmarks`, NIP-44 encrypted ("Clip bookmarks on your other devices" below) | no: only a signer that answers by itself can turn it on. Two requests 10 s after the last change, one for each list that another device wrote | the switch, with one line that says what goes out | the change waits on the device and My clips says so; two in a row stop the switch |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR, under "Copies on Nostr", offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "My queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
+
+### One choice for all posts
+
+Chad, 2026-12-30: *"maybe a global setting with the 3 options so it's easier for people and then they
+can fine tune it if they want"*, and "Perfect" to the picture. Settings › Nostr, "Public posts":
+**"What I post to Nostr"** (My feed, Anonymous, None) sets boosts, streamed sats and playlists at once,
+and **"Fine tune"** under it opens a table with the same three for each. Rules and words:
+`lib/nostr-posts.ts` (no imports; `check:nostrposts`). The rows and their keys:
+`lib/use-nostr-posts.ts`. The page: `<PostChoice>` (`e2e:nostrposts`).
+
+- **The top holds no value.** It is read from the rows (`topOf`) and a press writes the rows
+  (`rowUnder`), so the two cannot disagree. Never give it a key: the code that posts reads
+  `bmb:share_nostr`/`_as`, `bmb:stream_record_as` and `bmb:nostr_send`, and nothing else.
+- **Nothing new is posted before the person picks.** Somebody who never answered for a kind has None
+  there. With only boosts going out no button is pressed, and the text says "Not picked yet" and what
+  goes out now. A kind that cannot do what the top says is on None: a playlist cannot be anonymous, and
+  with Amber streamed sats cannot go out in the person's name.
+- **The text names every kind before the press, in every state** (`postsSay`), because the press is a
+  yes for each. **A kind that is added later starts on None, also for somebody whose top choice is My
+  feed**: their yes was for what the words said. No button is pressed then.
+- **The text says what goes out, not what is chosen**, when "Name on streamed payments" makes it less
+  (`goes`, as `recordAs` and `recordBy` have it, from the STORED choice), and the line below says why
+  (`useStreamRecords`): at the row while the table is open, else under the text. With Amber a stored My
+  feed goes out as Anonymous when the payments are Anonymous, so the row shows that.
+- **The words speak of the post, never of the payment.** A streamed payment has its own name setting, and
+  its default is the person's name and key. So "with no name and no key of yours" is said of posts only,
+  and while the records are Anonymous and the payments are not, a line says that the people who are paid
+  still see the name.
+- **A press on what is pressed counts**: it asks a signer again after its no. A write that did not
+  reach the disk says "This visit only". An "on" whose "Anonymous" found no room stays off the disk with
+  it (`setBoostShare`): after a reload it would be My feed.
+- **Where boosts are the only kind (www, Buddy, beta) the row "When I boost" stays** (`ONE_CHOICE`).
+  Signed out there is one kind too, on alpha: the row "When I stream sats" (`<GuestStreamChoice>`).
+- Favorites, mutes and the backups are no posts, and stay rows of their own.
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 
-Chad, 2026-12-20, asked for a more granular Nostr settings menu; the screen is in docs/ui.md ("The
-account menu"). Two switches stop what the app sends AND reads by itself, each per account on one device
+Chad, 2026-12-20, asked for a more granular Nostr settings menu; it is Settings › Nostr (docs/ui.md, "The
+settings page"). Two switches stop what the app sends AND reads by itself, each per account on one device
 (`storage.nostrSync`, unset = ON): **Mute list** (kind 10000) and **App settings** (kind 30078,
 `boostmebitch:settings`). Another device has its own, so the screen says "for this device".
 
@@ -2688,11 +2753,16 @@ account menu"). Two switches stop what the app sends AND reads by itself, each p
 
 **A third switch, "Spark wallet backup", stops the sends only** (`docs/wallets.md`, "The backup
 switch"): the sign-in still reads the backup, because it opens the wallet. The three switches are
-per account on one device, and the screen says so: in its first line, and on a site with its own settings
-note beside each switch ("this switch: this device only").
+per account on one device. The page says so under "More about what is sent"; Streaming sats, on Wallet and
+payments, says it beside its switch. **The Spark switch shows on every account, also with an NWC wallet
+connected**: a Spark wallet that is opened next sends its encrypted seed by itself, so the "no" must be
+possible before (security review of #1110).
 
-"Open my private lists by themselves" on the same screen is `storage.listUnlock` (docs/signers.md),
-and "ask me again instead" under Keys & private lists is the same value.
+"Open private lists without asking" is `storage.listUnlock` (docs/signers.md), on Settings › Account
+and key.
+
+**Every REMOVE FROM NOSTR of this group is behind one row, "Copies on Nostr"** (2026-12-27): a switch
+that is on says there to turn it off first.
 
 **The site key never signs in place of a refused signature** (✓ for a refused playlist entry and
 a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
@@ -2732,7 +2802,7 @@ the shared list, and it needs a signer test with another kind of event. A press 
 
 **The first meeting.** A device with nothing changed takes the note with no question. Where a value that was CHOSEN
 here stands against another one there, one window asks: the other device's settings, or this one's. It lists every
-difference. **A device that streams sats, for all shows or for one, is also asked about another amount or unit when
+difference. **A device that streams sats, for all shows or for one, is also asked about another amount, or another choice of the two amounts, when
 its own is the default** (`firm`): 10 sats a minute with the switch on is a choice about money, and the other
 number would be paid at the next press on play. Nothing is applied or sent before the answer; closed, it asks again at the next load, and CHOOSE on
 "Nostr settings" opens it. A setting that only one side has goes to the other with either answer. With no note yet,
@@ -2741,13 +2811,19 @@ the device sends all it holds, so the next one has something to differ from; one
 **An amount that nobody agreed on here is asked about later too** (`unsettled`, `SiteRecord.settled`). A device can
 join before a note names an amount, or start to stream after it joined, and its own default stands nowhere in `doc`:
 the first note with 500 then won with no question (review of #1062). So a device that streams takes a rate, a
-per-track amount or a unit from the note only when it agreed on one before: a press here, an answer, or the same
+per-track amount or `streamUnit` (which of the two is on) from the note only when it agreed on one before: a press here, an answer, or the same
 value. Otherwise the same window asks, for the amounts alone, and the other settings go on. An account that leaves this
 device leaves its agreement too, so a sign-in on a device that streams by another amount asks. While an item is open
 the answer starts at the next load, as every amount from another device: the window says so before the press, and
 "Nostr settings" and the streaming window after it (`waitsHere`). After that a later change
 of the amount comes in, as for every setting, and the streaming window says so. The default that `setOn` writes at the
 press on the switch is no choice of an amount.
+
+**Both amounts off (`bmb:stream_mode` = `none`, since 2026-12-29) stays on its device**, like the main switch, because
+it is one: sent, a press here would stop the payments of another device, and a value from there over it would start
+payments here with no press. So `none` is no value of `streamUnit`, no question is asked about it, and `staysHere` keeps
+what stands here. `both` was a value on 2026-12-29 and 30, and a note or an older build can still say it: `readDoc` reads it as `rate`,
+with the same time, so it is no change, asks nothing of a device that streams per minute, and is not sent again.
 
 **A read that is not complete.** A relay that stayed silent is not "no settings": no first meeting and no send,
 and two more tries. A newer note that did come is taken, because each setting has its own time.
@@ -2756,8 +2832,8 @@ and two more tries. A newer note that did come is taken, because each setting ha
 while the streaming engine of this tab has an item (`engineBusy`; another tab of the same browser is not seen, and the
 wallet and the name are read from the disk at each payment): a change is that engine's sign to settle and to try a failed
 payment again, and both need a press on this device. Until then the screen shows the old number, which is
-the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" on
-streamed sats does not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
+the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" and
+"None" on streamed sats do not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
 waits while another window is open, because a zap takes it at the press. Streaming on or off is no field.
 
 **What a boost with "Don't post" writes stays here** (`boostWrites`, `SiteRecord.held`): the wallet that paid and
@@ -2874,6 +2950,59 @@ reload does, and the payment code is not touched (`check:nowsync` refuses an imp
 **Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
 the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
 listening is written for nobody (`heardForeign`).
+
+### Clip bookmarks on your other devices (ALPHA ONLY)
+
+Chad, 2026-12-29, of the bookmarks for a clip (docs/ui.md, "Bookmarks for a clip"): "Sinking would be
+nice" (syncing), and "Yes" to one encrypted list on his own relays with a switch that is off until he
+turns it on; "That works" to kind 30078 with a label of its own. The switch is "Sync my bookmarks" on
+Settings › Nostr, per account and per device. Behind `IS_ALPHA`: elsewhere nothing shows, reads, writes
+or signs.
+
+`lib/community/bookmark-rules.ts` holds the merge and the text (`check:bookmarksync`),
+`lib/nostr/bookmark-list.ts` the note, `lib/bookmark-sync-run.ts` the reads and sends. The signer goes
+by the rules of "Now playing on another device" above (`quiet-signer.ts`): only one that answers by
+itself, never Amber, two failures in a row stop the switch. `e2e:bookmarksync` runs two devices.
+
+**The note.** Kind 30078, d `boostmebitch:bookmarks` at the user's pubkey (not per brand), NIP-44 to the
+person's own key: `{ v: 1, app, shows: [[feed guid, title]], marks: [[id, at, back, t, index in shows,
+item guid, length, 'main' | 'alternate' | '', title]], gone: [[id, at]] }`. It goes to
+`resolvePublishRelays`: the person's write relays and the app's default ones. **Others cannot read it, but they can see that the account saved something, and when.** The
+row says so.
+- **No address is in it**: an enclosure or picture address can hold the key of a private feed. The device
+  that reads finds the file, the video (the note says which one) and the cover through the two guids.
+- **A show that Podcast Index does not know stays on the device**, as it can be a private feed. My clips
+  counts those. One that is in the list already stays in it.
+- **40,960 bytes at most, counted with each `?` escaped: what a remote signer can sign** ("Size" above).
+  Rows are arrays and each show stands once, so 200 bookmarks fit. The oldest removals and the titles of the
+  oldest rows go first; if it is still too big, nothing is sent and My clips says so. What a relay gives is bounded too (400 rows, the length of each field), and a note that cannot
+  be read, or one with a later `v`, is never written over.
+
+**The merge** (`mergeBookmarks`): for each id the LAST act wins, made, removed or put back; at the same
+moment removed wins. So one added here and one removed there are both kept. A removal is told for 180 days
+(150 at most, 50 when the list is full), **and always when the list that is replaced still has the row**: the
+device that sent it does not know, and would send it again without end. An old one gets the date of now then, or
+a third device that writes next leaves it out before the first one has read it. An act is dated after the one it answers, so a wrong clock cannot hold a bookmark. Never
+drop a row for a date in the future: the other device would send it again, without end.
+
+**When.** At the start, when the app comes to the front, when My clips opens, and 10 s after the last
+change (at once when the app goes to the back), so a signer is asked once for some taps. **The newest list is read before each write, and a read
+that proves nothing writes nothing.** After a send it looks again in 20 s: two devices that wrote at the
+same moment both hold all of theirs. `sameBookmarks` compares the rows, not the titles, the removals or the app's
+name: how many of those fit differs between devices, and they would send to each other for ever.
+`check:bookmarksync` plays 300 rounds of devices that were away and wants silence at the end. 30 sends an hour
+at most. `bmb:bookmark_copy` keeps the last opened note, so nothing new costs the signer nothing.
+
+**Whose list.** With the switch off, bookmarks belong to the DEVICE (`bmb:clip_bookmarks`), signed in or
+out. **Turning it on moves them into the account's list on this device** (`bmb:clip_bookmarks:<npub>`),
+also those made while signed out; turning it off moves the list back to the device. So a signed-out
+person, and another account, see only those of the device (`owner` in `lib/clip-bookmarks.ts`) **while the
+switch is on**; off again, everybody who uses that browser sees them, and the row says so. A switch that
+stopped, and one with Amber since, has TURN SYNC OFF. The
+account's list stays on the disk at a sign-out, as its queue does.
+
+**REMOVE FROM NOSTR** (while the switch is off) writes an empty note. A device that knew a list with
+content then turns its switch off and keeps its bookmarks; one that turns it on later starts a new list.
 
 ### The queue on your other devices (ALPHA ONLY)
 
@@ -3107,10 +3236,9 @@ whole list on every commit costs nothing.
 
 The live-streams row asks it against `LIVE_STREAM_RELAYS` rather than the
 defaults, because that is where those particular kind:0s are — a zap.stream or
-nostr.wine host need not publish a profile to a podcast listener's relay set,
-and `resolveStreamV4V` already falls back to exactly that union one pubkey at a
-time. It costs no new sockets: the kind:30311 query that produced the rows
-opened them a moment earlier and the shared pool keeps them warm.
+nostr.wine host need not publish a profile to a podcast listener's relay set. It
+costs no new sockets: the kind:30311 query that produced the rows opened them a
+moment earlier and the shared pool keeps them warm.
 
 **The profile outbox is unioned in directly, not opened as `withExtraRelays`
 extras.** That helper closes what it opened, which is right for relay sets this
@@ -3125,13 +3253,12 @@ batch then closed the socket it had opened.
 
 
 **Four surfaces had this shape, not one.** `<NostrLiveStreams>` for its hosts,
-and then again inside the V4V stage — `resolveStreamV4V` resolves a NIP-53 `zap`
-tag's pubkey to an lnaddress through its kind:0, one at a time, and the row runs
-it across every broadcast at once, so a row where several streams carry splits
-was dozens of single-author lookups. `<LiveChat>` fired one per message author,
-and a busy room introduces people in bursts. `<MutedAccounts>` fired one per
-muted pubkey the moment the list was expanded. All four now hand their whole
-list to `fetchProfilesFor`.
+and then again inside the V4V stage, which read the kind:0 of each payee of each
+broadcast by itself, so a row where several streams carry splits was dozens of
+single-author lookups. `<LiveChat>` fired one per message author, and a busy room
+introduces people in bursts. `<MutedAccounts>` fired one per muted pubkey the
+moment the list was expanded. The V4V stage is one `readPayees` now, and the
+other three hand their whole list to `fetchProfilesFor`.
 
 The relay cap that makes the per-pubkey form wrong: nos.lol and relay.primal.net
 keep 20 subscriptions live per connection. The 21st still gets its stored events
@@ -3148,13 +3275,6 @@ for the miss TTL after any relay wobble is precisely what `fetchProfile`'s own
 health gate exists to prevent. `fetchProfiles` records a miss only off a query
 that demonstrably answered, and writes through to `storage.profile` itself, so
 neither cache write belongs at a call site.
-
-Pre-batching does not remove `resolveStreamV4V`'s per-pubkey path and is not
-meant to. That function has to work standalone for `/live/<npub>` and
-`/stream/<naddr>`, and it deliberately retries a cached MISS, because an lud16
-is what gates the BOOST button and a streamer's profile can miss transiently.
-What the batch removes is the case where it was re-asking about profiles nobody
-had asked for yet.
 
 ### Every stage needs a quiet timer, because aggregate EOSE is not a bound
 
@@ -3201,8 +3321,8 @@ How it runs, and why each part is shaped the way it is:
 **On 2026-11-26 the signed-out home page showed 159 reply cards, and 53 were crypto "airdrop" spam.** The relay forest under the home page's notes held 67 spam replies out of 118. Of 32 keys measured, 20 had posted their first note less than a day earlier, and the keys follow each other (4 to 24 followers each). So a mute list is always behind, a follower count proves nothing, and a signed-out visitor has no mute list at all. Chad chose the rule ("A plus D, with a fold and SHOW button"); the measurement is in the header of `lib/nostr/reply-spam.ts`.
 
 - **`spamReplyIds` (`lib/nostr/reply-spam.ts`, pinned by `check:replyspam`) marks a reply on two signals, never on its text.** The spam rotates about ten templates and swaps letters for Cyrillic, Greek, Cherokee and Armenian look-alikes, so an exact text match caught 0 of 67. (1) **The link**: a host that `HOST_SPREAD_MIN` (4) different keys link in one feed's replies, or that look-alike replies from `SEED_KEYS_MIN` (2) different keys link, marks every reply linking it — two, so one look-alike reply that links a video site cannot fold every real reply to it. A link to a media file does not count, and the two deploys' own hosts are exempt. (2) **The look-alikes**: `MIXED_WORDS_MIN` (2) words that mix ASCII letters with look-alike letters. Together: 67 of 67 spam, 0 of 51 real replies.
-- **What happens to a marked reply is the viewer's switch: "Hide likely spam" in the top-right menu, ON by default (Chad, 2026-11-29).** ON, `<NoteCard>` renders nothing for it — no card, no fold box, and no empty reply column under a thread whose replies are all marked. OFF, it renders "N replies hidden as likely spam · SHOW" under the thread, and SHOW renders them dimmed; a false hit then costs a tap. The replies under a marked reply go with it either way. **Why the default flipped:** a network-wide airdrop wave (Fountain's home feed showed it too) put the fold under 72 of 97 home-page posts on 2026-11-29, and 85 of the 85 replies folded that day linked `ai.evmnest.cc` or `ai.solhub.cc`; Chad did not want to see even the box. The cost is that a wrong hit is now invisible until the viewer turns the switch off, so **a rule that widens `spamReplyIds` must be measured against real replies first**, as the two in place were.
-- **The switch is read in ONE place, a `useApp((s) => s.hideSpam)` selector inside `<NoteCard>`**, so every surface that renders a card follows it with no prop to forget (the card is memoized). It lives in BOTH top-right menus, the signed-out sign-in dropdown and `<AccountMenu>` (`<SpamMenuRow>`, `components/spam-toggle.tsx`), for the theme control's reason: the feed works signed out. Not in the `overlay` form, as the theme is not. The one header state with no menu — a wallet connected and no Nostr identity — has no switch and keeps the default. Stored device-wide as `bmb:spam_fold` (`'1'` = OFF, absent = ON; [`storage.md`](storage.md)); not in the Nostr settings backup, like the theme.
+- **What happens to a marked reply is the viewer's switch: "Hide likely spam" on Settings › General, ON by default (Chad, 2026-11-29).** ON, `<NoteCard>` renders nothing for it — no card, no fold box, and no empty reply column under a thread whose replies are all marked. OFF, it renders "N replies hidden as likely spam · SHOW" under the thread, and SHOW renders them dimmed; a false hit then costs a tap. The replies under a marked reply go with it either way. **Why the default flipped:** a network-wide airdrop wave (Fountain's home feed showed it too) put the fold under 72 of 97 home-page posts on 2026-11-29, and 85 of the 85 replies folded that day linked `ai.evmnest.cc` or `ai.solhub.cc`; Chad did not want to see even the box. The cost is that a wrong hit is now invisible until the viewer turns the switch off, so **a rule that widens `spamReplyIds` must be measured against real replies first**, as the two in place were.
+- **The switch is read in ONE place, a `useApp((s) => s.hideSpam)` selector inside `<NoteCard>`**, so every surface that renders a card follows it with no prop to forget (the card is memoized). The control is on Settings › General (`<SpamRow>`, `components/spam-toggle.tsx`), signed in and signed out: the feed works signed out. Stored device-wide as `bmb:spam_fold` (`'1'` = OFF, absent = ON; [`storage.md`](storage.md)); not in the Nostr settings backup, like the theme.
 - **There is no list, no job and no stored verdict, so there is nothing to "run again".** `spamReplyIds` runs in the browser over the replies a feed holds, every time it renders, so a new key or a new host is judged on the next page load. A daily job would add nothing to the two signals; what they miss (below) needs a different signal, not a fresher run.
 - **The count runs over the WHOLE FEED, not one thread** — the spam spreads one or two replies over many threads. A surface that renders a list of cards provides the set through `SpamReplies` (`useSpamReplyIds`, `lib/nostr/use-feed.ts`): the global, podcast and episode feeds, the npub explorer and the social thread. Where no surface provides it, a top-level `<NoteCard>` counts over its own thread and hands the answer down, so a new surface is weaker without it, never unprotected.
 - **What it does not catch**: AI reply bots on old keys that post no link (a diet account and a stoic account the same day). A key mute still hides them. **What it can fold wrongly** (none occurred in the measured data): 4 people linking one page host in one feed's replies; look-alike spam from 2 keys that links a popular host; a writer who mixes scripts inside two words.
@@ -3357,11 +3477,10 @@ nothing, because the relay fallback would have been correct. `/feed/live`
 answers 503 past five minutes, and `check-api.mjs` asserts `/feed/global` still
 answers 200 under the same staleness so the gate cannot spread.
 
-**Paint before you resolve, or the index buys nothing.** `resolveStreamV4V`
-fetches a profile per zap-split recipient and deliberately retries cached
-misses, so a row of 23 streams is dozens of relay round trips. Resolving before
-painting spent the index's whole advantage and then some — measured 7346 ms to
-first row against a 56 ms index response. The card renders from the event
+**Paint before you resolve, or the index buys nothing.** The payees of the row
+are read from the relays each time. Resolving before painting spent the index's
+whole advantage and then some — measured 7346 ms to first row against a 56 ms
+index response. The card renders from the event
 itself; the profile is a nicer name and avatar, and `value` only gates BOOST. So
 the component paints from `shapeLiveStreams` immediately, then fills profiles,
 then V4V, keeping resolved blocks in a ref so a second commit from the slower
@@ -3395,8 +3514,7 @@ correct, must not have the page moved out from under them; this is the same rule
 `onResults` already follows by refusing to navigate when results arrive.
 
 Nobody has their own npub to hand, so "my boosts" is **not** in that box — it
-sits beside "edit profile" in `<AccountMenu>`, where the rest of the user's
-identity already is.
+is on Settings › Wallet and payments. "Edit profile" is on Settings › Nostr.
 
 ### Latency
 

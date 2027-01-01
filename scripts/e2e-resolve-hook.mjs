@@ -15,26 +15,29 @@
 //   import { register } from 'node:module';
 //   register('./e2e-resolve-hook.mjs', import.meta.url);
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path, { dirname } from 'node:path';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const EXTS = ['.ts', '.tsx', '.mjs', '.js', '/index.ts', '/index.tsx'];
 
 export async function resolve(specifier, context, next) {
-  let spec = specifier;
+  // `./pool.ts?2` is a second copy of that module, as a second page load has.
+  const [name, again] = specifier.split('?');
+  const copy = (url) => (again ? `${url}?${again}` : url);
+  let spec = name;
   if (spec.startsWith('@/')) spec = pathToFileURL(path.join(ROOT, spec.slice(2))).href;
   const isRel = spec.startsWith('./') || spec.startsWith('../');
   if (isRel || spec.startsWith('file:')) {
     const base = isRel
       ? path.resolve(path.dirname(fileURLToPath(context.parentURL)), spec)
       : fileURLToPath(spec);
-    if (!existsSync(base) || base.endsWith(path.sep)) {
+    if (!statSync(base, { throwIfNoEntry: false })?.isFile()) { // a folder too: its index
       for (const ext of EXTS) {
-        if (existsSync(base + ext)) return next(pathToFileURL(base + ext).href, context);
+        if (existsSync(base + ext)) return next(copy(pathToFileURL(base + ext).href), context);
       }
     }
-    return next(pathToFileURL(base).href, context);
+    return next(copy(pathToFileURL(base).href), context);
   }
   // Next ships this entry with no `exports` map, so Node wants the file's own name.
   if (specifier === 'next/server') return next('next/server.js', context);

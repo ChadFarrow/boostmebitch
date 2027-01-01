@@ -163,10 +163,14 @@ page.on(async (m) => {
 
 // The signer: whichever key `cur` names, behind a NIP-07 `window.nostr`.
 let cur = viewer;
+/** While true, the signature of a zap waits in `held`, as a phone signer's approval does. */
+let holdZap = false;
+const held = [];
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
   const { rid, fn, args } = JSON.parse(m.params.payload);
+  if (holdZap && fn === 'signEvent' && args[0]?.kind === 9734) { held.push({ rid, tmpl: args[0] }); return; }
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = cur.pk;
@@ -443,6 +447,28 @@ t.equal('the server LNURL fallback was never used', lnurlProxyHits.length, 0);
 t.equal('nothing was published to a relay', [...relay.events.values()].filter((e) => e.kind !== 0).map((e) => e.kind), []);
 
 // ---- 2. the provider does not support zaps -------------------------------------
+console.log('--- 1b. the dialog goes away with its page, and nobody pressed close ---');
+{
+  // The playlist's header draws this dialog, so it goes with the page. A signature that comes
+  // after that may pay nothing: nothing on screen would say so (`stopUnpaid`, zap-dialog.tsx).
+  callbacks.length = 0;
+  const paid = await js(`window.__paid.length`);
+  holdZap = true;
+  t.ok('the dialog opens again', (await clickTile()) && await waitFor(zapDialog, 8000));
+  await js(`window.__samePage = 1`);
+  t.ok('a press on the armed Send', await pressSendArmed());
+  for (let i = 0; i < 80 && !held.length; i++) await wait(100);
+  t.equal('the signer is asked once', held.length, 1);
+  t.ok('a link of the app is on the page', await js(`(() => { const a = [...document.querySelectorAll('nav a[href^="/"]')].find((x) => x.pathname !== location.pathname); a?.click(); return !!a; })()`));
+  t.ok('the page changes, and the dialog goes with it', await waitFor(`location.pathname !== '/' && !${zapDialog}`, 60000));
+  t.equal('...with no reload, so the zap could have gone on', await js(`window.__samePage`), 1);
+  holdZap = false;
+  for (const { rid, tmpl } of held.splice(0)) await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out: finalizeEvent(tmpl, viewer.sk), err: null })})`);
+  await wait(4000);
+  t.equal('the late signature asked for no invoice', callbacks.length, 0);
+  t.equal('...and nothing more reached the wallet', await js(`window.__paid.length`), paid);
+}
+
 console.log('--- 2. a provider without allowsNostr: refused before any invoice ---');
 callbacks.length = 0;
 await setup({ as: viewer });

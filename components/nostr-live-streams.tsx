@@ -1,9 +1,9 @@
 'use client';
-import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   fetchNostrLiveEvents,
+  readShowPayees,
   resolveStreamV4V,
   shapeLiveStreams,
   streamAddrOf,
@@ -19,19 +19,10 @@ import {
 import { fetchProfilesFor, indexedLiveStreams, LIVE_STREAM_RELAYS, shortNpub } from '@/lib/nostr';
 import { keepNewestVersions } from '@/lib/nostr/live-versions';
 import { nip19, type Event } from 'nostr-tools';
-import { FEED_FANOUT, hasValueRecipients, mapLimit } from '@/lib/util';
+import { hasValueRecipients } from '@/lib/util';
 import { storage } from '@/lib/storage';
+import { settleStream } from '@/lib/nostr/settle-stream';
 import { useApp } from '@/lib/store';
-import type { Episode, Podcast } from '@/lib/types';
-// DEFERRED. It is already rendered conditionally at the site below, so its code
-// was in the bundle for a modal most readers never open — `dynamic()` makes the
-// download match that condition. `.then((m) => m.BoostModal)` because it is a
-// NAMED export and a `dynamic()` resolving the wrong shape renders nothing and
-// throws no error.
-const BoostModal = dynamic(
-  () => import('./boost-modal').then((m) => m.BoostModal),
-  { ssr: false },
-);
 import { BlockButton } from './block-button';
 import { LiveCard, LiveTabCount, LIVE_ACTION, LIVE_GRID, LIVE_PLAY, LIVE_TAB, LIVE_TABS } from './live-card';
 import { CopyLinkButton } from './copy-link-button';
@@ -77,7 +68,7 @@ export function NostrLiveStreams() {
   // Said out loud: a failed relay pass and "nobody is live" rendered the same
   // nothing, with no way to retry. Every peer surface offers ↻ RETRY.
   const [failed, setFailed] = useState(false);
-  const [boostTarget, setBoostTarget] = useState<{ episode: Episode; podcast: Podcast } | null>(null);
+  const openPayWindow = useApp((s) => s.openPayWindow);
   const play = useApp((s) => s.play);
   const router = useRouter();
   const mountedRef = useRef(true);
@@ -97,10 +88,13 @@ export function NostrLiveStreams() {
   // thing that can take it off the screen — and only if it is in this map when
   // the newest version is chosen (`keepNewestVersions`).
   const seenRef = useRef<Map<string, Event>>(new Map());
-  // V4V blocks already resolved, by `v4vKey`. `resolveStreamV4V` costs a
-  // relay round trip per payee, so re-running it on every commit
-  // would pay the whole bill again — and the early paint below would blank a
-  // boost button that was working a moment ago.
+  // `seenRef`, shaped: written each time a pass puts versions into it, and there
+  // alone. A shape can check a signature per show, so a paint never makes one.
+  const shapedRef = useRef<NostrLiveStream[]>([]);
+  // V4V blocks already resolved, by `v4vKey`. The payees are read from the
+  // relays, so re-running that on every commit would pay the whole bill again —
+  // and the early paint below would blank a boost button that was working a
+  // moment ago.
   const valueRef = useRef<Map<string, StreamV4V | null>>(new Map());
   // How often each one was asked, for the reads that could not tell.
   const asksRef = useRef<Map<string, number>>(new Map());
@@ -140,19 +134,21 @@ export function NostrLiveStreams() {
   async function commit(events: Event[]) {
     if (!events.length || !mountedRef.current) return;
     keepNewestVersions(seenRef.current, events);
-    const merged = shapeLiveStreams([...seenRef.current.values()]);
+    const merged = shapedRef.current = shapeLiveStreams([...seenRef.current.values()]);
 
     // PAINT FIRST, with whatever is already known, and enrich underneath.
     //
     // This is the whole point of reading the index. It answers in tens of
     // milliseconds, and everything below this line is relay traffic:
-    // `resolveStreamV4V` fetches a profile per zap-split recipient and
-    // deliberately retries cached misses, so a row of 23 streams is dozens of
-    // round trips. Resolving before painting spent the index's entire advantage
-    // and then some — measured at 7.3s to first row against a 56ms index
-    // response. A card renders from the event itself; the profile is a nicer
-    // name and avatar, and `v4v` only gates the BOOST button.
-    const paint = () => merged.map((stream) => ({
+    // the payees of the whole row are read from the relays each time. Resolving
+    // before painting spent the index's entire advantage and then some —
+    // measured at 7.3s to first row against a 56ms index response. A card
+    // renders from the event itself; the profile is a nicer name and avatar,
+    // and `v4v` only gates the BOOST button.
+    //
+    // From `shapedRef`, never from `merged`: another pass can bring a newer
+    // version while this one waits for a slow relay.
+    const paint = () => shapedRef.current.map((stream) => ({
       stream,
       profile: storage.profile.get(stream.pubkey) ?? null,
       v4v: valueRef.current.get(v4vKey(stream)) ?? null,
@@ -179,10 +175,9 @@ export function NostrLiveStreams() {
     //
     // Asked against LIVE_STREAM_RELAYS rather than the defaults, because that
     // is where these particular kind:0s are: a zap.stream or nostr.wine host
-    // need not publish a profile to a podcast listener's relay set, and
-    // `resolveStreamV4V` already falls back to exactly this union one pubkey at
-    // a time. Costs no new sockets — the kind:30311 query that produced these
-    // streams opened them a moment ago and the shared pool keeps them warm.
+    // need not publish a profile to a podcast listener's relay set. Costs no new
+    // sockets — the kind:30311 query that produced these streams opened them a
+    // moment ago and the shared pool keeps them warm.
     await fetchProfilesFor([...new Set(merged.map((s) => s.pubkey))], LIVE_STREAM_RELAYS);
     if (!mountedRef.current) return;
     setResolved(paint());
@@ -199,37 +194,20 @@ export function NostrLiveStreams() {
       return true;
     });
 
-    // The payees of the splits first, in ONE query for the whole row.
-    // `resolveStreamV4V` resolves each of `stream.payees` to an lnaddress
-    // through its kind:0, one pubkey at a time — and this loop runs it across
-    // every stream at once, so a row where several broadcasts carry splits was
-    // dozens of single-author lookups, each fanning out per relay. They are all
-    // known here, before any of them is needed. What is left for the per-pubkey
-    // path afterwards is the case it genuinely exists for: a recipient carrying
-    // its own relay hint, and a cached MISS, which that function deliberately
-    // retries because an lud16 is what gates the BOOST button. A stream with one
-    // payee goes there too: with nothing in the cache, that read waits for the
-    // newest kind:0, and this one stops at the first one of each author.
-    const payees = [...new Set(pending.flatMap((s) => (s.payees.length > 1 ? s.payees.map((p) => p.pubkey) : [])))];
-    if (payees.length) await fetchProfilesFor(payees, LIVE_STREAM_RELAYS);
-
-    // BOUNDED, because `pending` is however many broadcasts the relays are
-    // carrying and this runs on a 60-second interval. The `fetchProfilesFor`
-    // call above removes the common case, but what is left — a recipient with
-    // its own relay hint, and a cached MISS that `resolveStreamV4V` retries on
-    // purpose because an lud16 gates the BOOST button — still opens relay
-    // subscriptions per call. Relays cap subscriptions per connection and drop
-    // the overflow SILENTLY, so an unbounded start is a row of streams whose
-    // splits never resolve, with nothing on screen saying so.
-    //
-    // `FEED_FANOUT`, not `PI_FANOUT`: nothing here touches Podcast Index. The
-    // two constants answer different questions and the one in play is the bound
-    // on our own connections.
-    await mapLimit(pending, FEED_FANOUT, async (stream) => {
-      const read = await resolveStreamV4V(stream);
+    // The payees of the whole row go out TOGETHER (`readPayees`), never one
+    // question per stream: a row where several broadcasts carry splits was
+    // dozens of single-author lookups, each fanning out per relay, and relays
+    // cap subscriptions per connection and drop the overflow SILENTLY. Each
+    // card gets its BOOST by itself: a relay that one stranger's broadcast
+    // names can be slow.
+    const readPayee = readShowPayees(pending);
+    await Promise.all(pending.map(async (stream) => {
+      const read = await resolveStreamV4V(stream, readPayee);
       // Two passes can ask for one stream at once: an answer stays.
       if (!valueRef.current.get(v4vKey(stream))?.trustworthy) valueRef.current.set(v4vKey(stream), read);
-    });
+      const v4v = valueRef.current.get(v4vKey(stream)) ?? null;
+      if (mountedRef.current) setResolved((rows) => rows.map((r) => (r.stream.rawEvent.id === stream.rawEvent.id ? { ...r, v4v } : r)));
+    }));
 
     if (!mountedRef.current) return;
     setResolved(paint());
@@ -308,6 +286,8 @@ export function NostrLiveStreams() {
     // the mini-bar (no navigation).
     const start = (expand: boolean) => {
       play(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
+      // A press can come before the row has this payee, and one on the title leaves the row.
+      void settleStream(stream, v4v?.trustworthy);
       if (expand) router.push(`/stream/${streamNaddr(stream.pubkey, stream.dTag)}`);
     };
     return (
@@ -321,7 +301,7 @@ export function NostrLiveStreams() {
         onBoost={() => {
           const podcast = streamToPodcast(stream, profile);
           podcast.value = v4v?.value ?? null;
-          setBoostTarget({ episode: streamToEpisode(stream, v4v), podcast });
+          openPayWindow({ kind: 'boost', episode: streamToEpisode(stream, v4v), podcast });
         }}
       />
     );
@@ -390,14 +370,6 @@ export function NostrLiveStreams() {
           leaves nothing off-screen). The hook itself stays; `<Podroll>` is
           still a rail and still needs it. */}
       <div className={LIVE_GRID}>{active.items.map(renderCard)}</div>
-
-      {boostTarget && (
-        <BoostModal
-          episode={boostTarget.episode}
-          podcast={boostTarget.podcast}
-          onClose={() => setBoostTarget(null)}
-        />
-      )}
     </section>
   );
 }

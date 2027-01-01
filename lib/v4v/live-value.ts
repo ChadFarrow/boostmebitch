@@ -30,7 +30,7 @@ import { createObservable } from '../pubsub';
 import { hasValueRecipients, fnvHash } from '../util';
 import { recordLivePlay, livePlayedSnapshot } from '../live-played';
 import { endedVerdict, STREAM_ENDED_OBSERVATIONS, trackBucket } from './stream-ledger';
-import { connectLiveValue, type LiveBlock } from './live-block';
+import { connectLiveValue, dropHolds, type LiveBlock, type NoPayee } from './live-block';
 
 const POLL_MS = 20_000;
 /** Overlapping triggers (interval + focus + visibilitychange) debounce to this. */
@@ -99,6 +99,16 @@ export interface LiveTarget {
    */
   blockType?: string;
   signal: 'live-value' | 'remote-item' | 'value-time-split' | 'value' | 'none';
+  /**
+   * With `split: null`: the show's own block does not play, as far as anybody says. The sats go to
+   * the show, as ever, but per track that time is no block of its own.
+   *
+   * `nobody`: a block that names nobody to pay, so what played before is over. `silent`: no answer.
+   * The push channel is out or has said nothing, or the feed could not be read. It ends nothing
+   * (`targetKnown`, streaming.ts): a channel that drops in the middle of a song would end that song
+   * there and pay it, and pay it again at its real end.
+   */
+  noTalk?: 'nobody' | 'silent';
   /** Split Kit correlation ids, when the target came off a liveValue socket.
    *  Passed through onto the boostagram so the host's own tooling can tie a
    *  payment to the block that earned it. */
@@ -175,6 +185,10 @@ let watching: {
    *  strictly better evidence than anything we can infer from re-reading XML,
    *  and letting a poll land on top would flip the target back and forth. */
   socketOwns: boolean;
+  /** The channel's last word, when it named nobody to pay. */
+  noPayee: NoPayee;
+  /** When a channel that named a block dropped, or 0. See `dropHolds`. */
+  droppedMs: number;
 } | null = null;
 
 export function liveTargetSnapshot(): LiveTarget | null {
@@ -194,8 +208,8 @@ export function liveEndedGuid(): string | null {
   return endedGuid;
 }
 
-/** Stable fingerprint of a value block: changes exactly when the payees do. */
-function valueSig(value: ValueBlock | null | undefined): string {
+/** Stable fingerprint of a value block: changes exactly when the payees do. '' = nobody to pay. */
+export function payeesOf(value: ValueBlock | null | undefined): string {
   if (!hasValueRecipients(value)) return '';
   const parts = value!.recipients
     .map((r) => `${r.type}:${r.address}:${r.split}:${r.customKey ?? ''}:${r.customValue ?? ''}`)
@@ -240,7 +254,7 @@ function isWatchable(cur: { episode: Episode; podcast: Podcast } | null): boolea
  */
 function targetSig(t: LiveTarget | null): string {
   if (!t) return '';
-  return `${t.guid}|${t.signal}|${t.bucketKey}|${t.blockType ?? ''}|${t.split?.title ?? ''}|${valueSig(t.split?.value)}`;
+  return `${t.guid}|${t.signal}|${t.bucketKey}|${t.blockType ?? ''}|${t.split?.title ?? ''}|${payeesOf(t.split?.value)}|${t.noTalk ?? ''}`;
 }
 
 function setTarget(next: LiveTarget | null) {
@@ -307,8 +321,10 @@ function detach() {
  * Split Kit block for a track that isn't in any feed still needs a stable key,
  * or every push mints a new bucket and strands the last one's accrual.
  */
-function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null) {
+function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null, why: NoPayee) {
   if (watching !== w) return;
+  if (why === 'silent' && w.socketOwns) w.droppedMs = Date.now();
+  w.noPayee = block ? 'silent' : why;
   if (!block) {
     // Not "pay the host": a dropped socket is not evidence the set ended. Let
     // the RSS fallback and the failure counter decide, exactly as for a failed
@@ -317,6 +333,7 @@ function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null) {
     return;
   }
   w.socketOwns = true;
+  w.droppedMs = 0;
   const split: ValueTimeSplit = {
     startTime: 0,
     duration: 0,
@@ -340,7 +357,7 @@ function onLiveBlock(w: NonNullable<typeof watching>, block: LiveBlock | null) {
     // in a single bucket under the first track's name.
     bucketKey: trackBucket(
       split,
-      `sk:${block.blockGuid ?? fnvHash(`${block.title ?? ''}|${valueSig(block.value)}`)}`,
+      `sk:${block.blockGuid ?? fnvHash(`${block.title ?? ''}|${payeesOf(block.value)}`)}`,
     ),
   });
   applyToStore(w.guid, block.value);
@@ -358,7 +375,7 @@ function attachSocket(w: NonNullable<typeof watching>, episode: Episode) {
   if (w.closeSocket) return;
   const lv = episode.liveValue;
   if (!lv || lv.protocol !== 'socket.io') return;
-  w.closeSocket = connectLiveValue(lv.uri, (block) => onLiveBlock(w, block));
+  w.closeSocket = connectLiveValue(lv.uri, (block, why) => onLiveBlock(w, block, why));
 }
 
 async function poll(force = false) {
@@ -387,6 +404,8 @@ async function poll(force = false) {
       failures: 0,
       endedSeen: 0,
       socketOwns: false,
+      noPayee: 'silent',
+      droppedMs: 0,
     };
   }
   const w = watching;
@@ -458,13 +477,9 @@ async function poll(force = false) {
     if (data.split && hasValueRecipients(data.split.value)) {
       // A resolved RSS signal always names a real remote item, so the fallback
       // id is only ever a belt-and-braces guard against a malformed one.
-      setTarget({
-        guid,
-        split: data.split,
-        signal: data.signal,
-        hostValue: w.baseValue,
-        bucketKey: trackBucket(data.split, `live:${valueSig(data.split.value)}`),
-      });
+      const bucketKey = trackBucket(data.split, `live:${payeesOf(data.split.value)}`);
+      if (dropHolds(w.droppedMs, Date.now(), bucketKey, target?.bucketKey)) return;
+      setTarget({ guid, split: data.split, signal: data.signal, hostValue: w.baseValue, bucketKey });
       applyToStore(guid, data.split.value!);
       return;
     }
@@ -478,34 +493,34 @@ async function poll(force = false) {
     // ordinary live broadcast as a track and mint a bucket per show. The
     // distinction can only be drawn across polls, which is why it is drawn
     // here and not in the route.
-    const sig = valueSig(data.value);
+    const sig = payeesOf(data.value);
     if (w.baselineSig === null) w.baselineSig = sig;
     else if (sig && sig !== w.baselineSig) w.valueIsLive = true;
 
     if (w.valueIsLive && hasValueRecipients(data.value)) {
-      setTarget({
-        guid,
-        signal: 'value',
-        hostValue: w.baseValue,
-        split: { startTime: 0, duration: 0, value: data.value },
-        // No remote item to name — and none is invented, because that field
-        // ships as `remote_feed_guid`. The bucket is derived from the payees
-        // themselves: it turns over exactly when they do, which is the settle
-        // edge we need, and is stable across a replay of the same set.
-        bucketKey: `live:${sig}`,
-      });
+      // No remote item to name — and none is invented, because that field
+      // ships as `remote_feed_guid`. The bucket is derived from the payees
+      // themselves: it turns over exactly when they do, which is the settle
+      // edge we need, and is stable across a replay of the same set.
+      const bucketKey = `live:${sig}`;
+      if (dropHolds(w.droppedMs, Date.now(), bucketKey, target?.bucketKey)) return;
+      setTarget({ guid, signal: 'value', hostValue: w.baseValue, split: { startTime: 0, duration: 0, value: data.value }, bucketKey });
       applyToStore(guid, data.value);
       return;
     }
 
-    setTarget({ guid, split: null, signal: data.signal, hostValue: w.baseValue, bucketKey: '' });
+    // A show with a push channel says on it what plays, so its silence is no answer.
+    const noTalk = !w.closeSocket || w.noPayee === 'default' ? undefined : w.noPayee;
+    setTarget({ guid, split: null, signal: data.signal, hostValue: w.baseValue, bucketKey: '', ...(noTalk && { noTalk }) });
     applyToStore(guid, data.value ?? w.baseValue);
   } catch {
     if (watching !== w) return;
     w.failures += 1;
     // Keep paying the last known artist until we've genuinely lost the feed.
     if (w.failures >= MAX_FAILURES && !w.socketOwns) {
-      setTarget({ guid, split: null, signal: 'none', hostValue: w.baseValue, bucketKey: '' });
+      // The show's own block that the feed named before goes on. Anything else is not known now.
+      const same = target && !target.split && !target.noTalk;
+      setTarget({ guid, split: null, signal: 'none', hostValue: w.baseValue, bucketKey: '', ...(same ? {} : { noTalk: 'silent' }) });
       applyToStore(guid, w.baseValue);
     }
   } finally {
@@ -593,10 +608,11 @@ function installDiagnostic() {
         // the DJ changes track, the settle edge won't fire and both tracks pay
         // into one bucket — the first thing to check if a track looks skipped.
         bucketKey: target.bucketKey,
-        // Why a block did or didn't earn a per-track credit: only 'music' (or
-        // no type at all) does. 'chapter' is a host segment — a promo, a photo,
-        // a phone number — and earns nothing in per-track mode.
+        // Per track, 'music' earns at its end however short it is. Anything else must have
+        // played for 30 seconds: 'chapter' is a host segment, a promo or a photo.
         blockType: target.blockType ?? null,
+        // True = nobody said that the show's own block plays, so per track this earns nothing.
+        noTalk: target.noTalk,
         recipients: target.split?.value?.recipients?.map((r) => `${r.type} ${r.split} ${r.address}`) ?? null,
         remotePercentage: target.split?.remotePercentage ?? null,
         event: target.event ?? null,

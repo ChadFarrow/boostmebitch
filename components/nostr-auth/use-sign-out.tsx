@@ -114,6 +114,7 @@ export function useSignOut(): [(opts?: SignOutOptions) => Promise<void>, ReactNo
     const identity = useApp.getState().identity;
     if (identity) {
       storage.walletBalance.clear(identity.npub);
+      storage.walletBalance.clear(null); // a wallet connected before the sign-in kept its number here
       // Stash the NWC URI in sessionStorage before clearing it. On same-account
       // sign-in within the same tab, doLoadProfile reads it back instantly —
       // no relay query or NIP-44 decrypt needed. This avoids the iOS issue where

@@ -1,37 +1,30 @@
-// The wallet modal's screens: one first screen (the balance, the rail card's
-// warnings, Top up, Switch wallet and four rows), and each row its own screen.
-// Drives the real modal in a real browser and pins that NO CONTROL WENT AWAY.
+// The wallet window: the balance, the rail card's warnings, Top up, Switch wallet and two rows.
+// "Backup and disconnect" opens a screen of the window. "Payment settings" goes to Settings ›
+// Wallet and payments, which has held streaming, the amounts and the log since 2026-12-27.
+// Drives the real window in a real browser and pins that NO CONTROL WENT AWAY.
 //
-// THE RISK. Before 2026-12-05 the connected view was one long scroll: the rail
-// card, Default amounts, Streaming sats, Streamed, Switch wallet. The rows move
-// most of that behind a press, and two things can go wrong without a visible
-// error. A control can be left out of every screen. And a rail card that
-// unmounts on a screen change throws away what it holds: the top-up invoice,
-// the one-time "Connection restored" notice, the read of the backup on Nostr.
-// So the card is mounted ONCE and its halves are hidden, never unmounted.
+// THE RISK. Two things can go wrong without a visible error. A control can be left out of the
+// window and of the page. And a rail card that unmounts on a screen change throws away what it
+// holds: the top-up invoice, the one-time "Connection restored" notice, the read of the backup
+// on Nostr. So the card is mounted ONCE and its halves are hidden, never unmounted.
 //
-// WHAT IT PINS, for each of eight states (NWC signed out with streaming on;
-// NWC signed in with no backup, with this connection's backup, with a newer
-// connection's backup, with a backup this device did not make, and with the
-// backup flag on but no backup now; WebLN; NWC inside the iOS app, where the
-// picker has one row):
-//   1. Every control the old connected view showed (`EXPECTED`, a dump of
-//      origin/main taken with BASELINE=1) is visible on some screen.
-//   2. Each row opens its screen, the screen's "← Wallet" takes the focus, and
-//      "← Wallet" gives the focus back to the row.
+// WHAT IT PINS, for each of eight states (NWC signed out with streaming on; NWC signed in with
+// no backup, with this connection's backup, with a newer connection's backup, with a backup this
+// device did not make, and with the backup flag on but no backup now; WebLN; NWC inside the iOS
+// app, where the picker has one row):
+//   1. Every control the old connected view showed (`EXPECTED`, a dump of origin/main of
+//      2026-12-05) is visible in the window or on Settings › Wallet and payments.
+//   2. The row opens its screen, "← Wallet" takes the focus and gives it back to the row.
 //   3. A hidden half of the card is `display: none` (a Tailwind display class
 //      beats the `hidden` attribute, so this is measured, not assumed), and a
 //      press on a control there is impossible: it has no box.
 //   4. The rail card is mounted once: a Top up opened on the first screen is
-//      still open after a visit to Wallet settings.
-//   5. The Wallet settings row says "✓" only when the card says the backup on
+//      still open after a visit to Backup and disconnect.
+//   5. The Backup and disconnect row says "✓" only when the card says the backup on
 //      Nostr is this connection, and marks the three warnings.
-//   6. The Streaming, Default amounts and Streamed rows say what their screens
-//      say, also in the first render after a return to the first screen.
-//   7. A wallet notify on the Default amounts screen keeps the screen and a
-//      half-typed field (a dev server only: it reaches `notifyNwc` through the
-//      webpack runtime; a production build prints "skip").
-//   8. A Disconnect from Wallet settings, then a new connection, opens on the
+//   6. The Payment settings row says what the streaming switch says, and the log on the
+//      settings page counts its entries.
+//   7. A Disconnect from Backup and disconnect, then a new connection, opens on the
 //      first screen, not on settings.
 // Two more states pin the row values only: saved amounts with streaming per
 // track, and streaming off with two shows on. With MOBILE=1, every row value
@@ -58,6 +51,7 @@ import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = process.env.BMB_APP ?? process.env.E2E_APP ?? 'http://localhost:3000';
 const BASELINE = process.env.BASELINE === '1';
@@ -181,8 +175,8 @@ const navigate = async (url) => {
  *  ELEMENT once: an element gets an id the first time it is seen, so the close
  *  button counted on every screen still counts once, and two switches with one
  *  name count twice. Numbers become `#` (a balance, a count). */
-const COLLECT = `(() => {
-  const d = ${TOP}; if (!d) return null;
+const COLLECT = (root) => `(() => {
+  const d = ${root}; if (!d) return null;
   window.__e2eN = window.__e2eN || 0;
   const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const norm = (s) => (s || '').replace(/[▸▾]/g, '').replace(/\\s+/g, ' ').trim().replace(/\\d[\\d,.]*/g, '#');
@@ -190,7 +184,7 @@ const COLLECT = `(() => {
   for (const el of d.querySelectorAll('button, input, select, textarea, a[href], [role="switch"]')) {
     if (!seen(el)) continue;
     if (!el.dataset.e2eId) el.dataset.e2eId = String(++window.__e2eN);
-    let name = el.getAttribute('aria-label') || '';
+    let name = el.getAttribute('aria-label') || document.getElementById(el.getAttribute('aria-labelledby') ?? '')?.textContent || '';
     if (!name && el.labels && el.labels[0]) name = el.labels[0].textContent;
     if (!name) name = el.getAttribute('placeholder') || el.textContent || el.getAttribute('type') || '';
     const kind = el.tagName === 'INPUT' ? 'input:' + el.type : el.getAttribute('role') === 'switch' ? 'switch' : el.tagName.toLowerCase();
@@ -201,7 +195,8 @@ const COLLECT = `(() => {
 /** The names of a set of `{ id, name }`, each element once per name it wore
  *  (a Top up that became "Hide top up" counts under both), sorted. */
 const names = (list) => [...new Map(list.map((c) => [`${c.id}|${c.name}`, c.name])).values()].sort();
-const collect = () => js(COLLECT);
+const collect = (root = TOP) => js(COLLECT(root));
+const PAYMENTS = `document.querySelector('[data-settings-group="wallet"]')`;
 
 /** One state: storage seeded on this origin with no app running, then a load. */
 async function load({ nwc = true, signedIn = false, flag = null, ios = false, webln = false, streaming = false, extra = {} }) {
@@ -250,10 +245,15 @@ const putBackup = (e) => {
  *  load, by its picker row, and has no balance chip to press afterwards. */
 async function openFor(opts) {
   if (!opts.webln) return openWallet();
-  await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /sign in/i.test(b.textContent ?? ''))?.click(), 1`);
-  await until(`[...document.querySelectorAll('[role="menuitem"]')].some((b) => /connect wallet/i.test(b.textContent ?? ''))`, 5000);
+  // The server draws the button too, so a press before the page is live opens nothing: again.
+  const ROW = `[...document.querySelectorAll('[role="menuitem"]')].some((b) => /connect wallet/i.test(b.textContent ?? ''))`;
+  for (let i = 0; i < 10 && !(await js(ROW)); i++) {
+    await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /sign in/i.test(b.textContent ?? ''))?.click(), 1`);
+    await until(ROW, 1500);
+  }
   await js(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => /connect wallet/i.test(b.textContent ?? ''))?.click(), 1`);
   await until(`${TOP} !== undefined`, 10000);
+  await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent ?? ''))`, 10000); await wait(800);
   await js(`[...${TOP}.querySelectorAll('button')].find((b) => /webln/i.test(b.textContent ?? ''))?.click(), 1`);
   await until(`document.querySelectorAll('[role="dialog"]').length === 0`, 10000);
   // Signed out with WebLN only, the header offers the wallet as a plain button.
@@ -277,7 +277,7 @@ const STATES = [
   { name: 'nwc signed out, saved amounts, streaming per track', opts: { extra: {
     'bmb:boost_default': '21000', 'bmb:boost_all_default': '1000', 'bmb:zap_default': '2100',
     'bmb:stream_on': '1', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '250',
-  } }, rows: { streaming: 'on · 250 sats/track', amounts: 'Boost 21,000 · All 1,000 · Zap 2,100' } },
+  } }, rows: { streaming: 'on · 250 sats/track' } },
   { name: 'nwc signed out, streaming off, two shows on', opts: { extra: {
     'bmb:stream_on:show-a': '1', 'bmb:stream_on:show-b': '1',
   } }, rows: { streaming: 'off · 2 shows on' } },
@@ -311,6 +311,11 @@ const PARKED = RECEIPTS ? [] : ['switch Public record of my streaming payments',
 // 2026-12-06: the receipts and totals switches are named by their own titles
 // (all three switches said "Streaming payments" until then). Same controls,
 // right names: the second and third entries of each run were those two.
+// 2026-12-29: the unit menu went, on Chad's word ("Yes both and not the selector"): the
+// amount per track has its own field, and each of the two amounts its own switch (one at a time
+// since 2026-12-30).
+// 2026-12-29: "Boost all, per track" went from the settings, on Chad's word ("Also remove this
+// setting - Boost all, per track"): its number is in the BOOST ALL window (e2e:boostdefault).
 const EXPECTED = {
   "nwc signed out, streaming on, receipts on": [
     "button Close",
@@ -320,10 +325,11 @@ const EXPECTED = {
     "button \u2193 Top up",
     "input:checkbox Encrypt & back up this connection to NostrSign in with Nostr to enable.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
     "switch Also publish a total per show or album",
@@ -336,10 +342,11 @@ const EXPECTED = {
     "button \u2193 Top up",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -352,10 +359,11 @@ const EXPECTED = {
     "button \u21bb Back up again",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -368,10 +376,11 @@ const EXPECTED = {
     "button \u21bb Back up again",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -384,10 +393,11 @@ const EXPECTED = {
     "button \u21a9 Use the backup instead",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -400,10 +410,11 @@ const EXPECTED = {
     "button \u21bb Back up again",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -413,10 +424,11 @@ const EXPECTED = {
     "button Streamed (#) \u00b7 # sats",
     "button Switch wallet \u2192",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -427,10 +439,11 @@ const EXPECTED = {
     "button \u2193 Top up",
     "input:checkbox Encrypt & back up this connection to NostrSign in with Nostr to enable.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
+    "input:text Sats per track",
     "input:text Zap",
-    "select Streaming unit",
+    "switch Per minute",
+    "switch Per track",
     "switch Streaming payments",
     "switch Public record of my streaming payments",
   ],
@@ -463,7 +476,7 @@ const rowValue = (key) => js(`${TOP}?.querySelector('[data-wallet-row="${key}"] 
 const backupLine = () => js(`(() => { const p = ${TOP}?.querySelector('[data-card-part="settings"]'); if (!p) return null;
   const d = [...p.querySelectorAll('div')].find((x) => /backup on Nostr|own connection/.test(x.textContent ?? '') && !x.querySelector('div'));
   return d ? d.textContent : null; })()`);
-const ROWS = ['streaming', 'amounts', 'streamed', 'settings'];
+const ROWS = ['settings'];
 async function shot(stateName, screen) {
   if (!SHOTS) return;
   await wait(300);
@@ -476,8 +489,8 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
   section(`${s.name}${MOBILE ? ' (phone emulation)' : ''}`);
   if ('backup' in s) putBackup(s.backup);
   await load(s.opts);
-  t.ok('the wallet opens on its first screen, with four rows', await openFor(s.opts)
-    && await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 4`, 15000));
+  t.ok('the wallet opens on its first screen, with two rows', await openFor(s.opts)
+    && await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 2`, 15000));
   await wait(4000); // the card's reads (methods, budget, the backup head) answer
   const seenAll = [...await collect()];
   await shot(s.name, 'main');
@@ -506,43 +519,10 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
     if (key === 'settings') {
       t.equal('settings: the first-screen half of the card is display: none', await display('[data-card-part="main"]'), 'none');
       t.ok('settings: Disconnect is on screen', await hasBox('/^\\s*(Disconnect|Working…)\\s*$/'));
-    } else {
-      t.equal(`${key}: the whole card is hidden`, await display('[data-card-part="settings"]') === 'none' && await display('[data-card-part="main"]') === 'none', true);
-    }
-    if (key === 'amounts') {
-      // A wallet notify while a field is half typed: the screen and the typed
-      // text stay (useWalletChange keeps the same view object while connected).
-      // Reached through the dev build's webpack runtime, as e2e:extrecheck does.
-      const field = `[...${TOP}.querySelectorAll('label')].find((l) => l.textContent.trim() === 'Boost')?.control`;
-      const before = await js(`(${field})?.value ?? ''`);
-      await js(`(() => { const f = ${field}; f.focus(); f.select(); return 1; })()`);
-      await send('Input.insertText', { text: '4321' });
-      const fired = await js(`(() => { try { let req = null; self.webpackChunk_N_E.push([[Symbol('e2e')], {}, (r) => { req = r; }]);
-        const k = Object.keys(req.c).find((x) => /lib\\/v4v\\/nwc-state\\.ts$/.test(x)); if (!k) return false;
-        req.c[k].exports.notifyNwc(); return true; } catch { return false; } })()`);
-      if (fired) {
-        await wait(500);
-        t.ok('amounts: a wallet notify keeps the screen and the half-typed field',
-          await js(`!!${TOP}.querySelector('[data-wallet-back]') && (${field})?.value === '4321' && document.activeElement === (${field})`));
-      } else {
-        console.log('  skip amounts: a wallet notify (no dev webpack runtime: a production build)');
-      }
-      // Put the first value back before the field blurs (a blur commits it;
-      // blank clears the saved default), so nothing changes.
-      await js(`(() => { const f = ${field}; f.focus(); f.select(); return 1; })()`);
-      if (before) await send('Input.insertText', { text: before });
-      else {
-        for (const type of ['keyDown', 'keyUp']) {
-          await send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
-        }
-      }
-    }
-    if (key === 'streamed') {
-      t.ok('streamed: the log is open, with its two entries', await until(`/Homegrown Hits/.test(${TOP}.textContent) && /Bowl After Bowl/.test(${TOP}.textContent)`, 3000));
     }
     seenAll.push(...await collect());
     await shot(s.name, key);
-    t.ok(`${key}: "← Wallet" goes back`, await press('[data-wallet-back]') && await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 4`, 5000));
+    t.ok(`${key}: "← Wallet" goes back`, await press('[data-wallet-back]') && await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 2`, 5000));
     t.ok(`${key}: the focus is back on its row`, await until(`document.activeElement?.dataset?.walletRow === '${key}'`, 2000));
   }
   if (nwc) {
@@ -550,31 +530,20 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
       && await js(`${TOP}.querySelector('input[aria-label="Amount in sats"]')?.value === '777'`));
   }
 
-  // No control went away.
-  if (EXPECTED[s.name]) {
-    const have = names(seenAll);
-    const missing = EXPECTED[s.name].filter((n) => !PARKED.includes(n));
-    for (const n of have) { const i = missing.indexOf(n); if (i >= 0) missing.splice(i, 1); }
-    t.equal('every control of the old view is on some screen', missing, []);
-    if (!RECEIPTS) t.ok('parked: no receipts switch on any screen', !have.some((n) => PARKED.includes(n)));
-  }
-
   // The rows say what their screens say.
-  t.ok('the Streamed row counts the log, in the first render after a return', /^2 · 120 sats$/.test(await rowValue('streamed') ?? ''), await rowValue('streamed'));
-  t.equal('the Default amounts row says what each surface opens with', await rowValue('amounts'), s.rows?.amounts ?? 'Boost — · All 100 · Zap 100');
-  t.equal('the Streaming row says what the switch says', await rowValue('streaming'), s.rows?.streaming ?? (s.opts.streaming ? 'on · 10 sats/min' : 'off'));
+  t.equal('the Payment settings row says what the streaming switch says', await rowValue('payments'), `Streaming: ${s.rows?.streaming ?? (s.opts.streaming ? 'on · 10 sats/min' : 'off')}`);
   if (s.opts.signedIn) {
     await press('[data-wallet-row="settings"]');
     await until(`!!${TOP}.querySelector('[data-wallet-back]')`, 5000);
     const line = await backupLine();
     await press('[data-wallet-back]');
-    await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 4`, 5000);
+    await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 2`, 5000);
     const v = await rowValue('settings');
     const ok = /^✓ The backup on Nostr is this connection/.test(line ?? '');
-    t.ok(`the Wallet settings row: ${ok ? '"backed up ✓", as settings says' : line ? 'a warning mark, as settings warns' : 'no value, as settings says nothing'}`,
+    t.ok(`the Backup and disconnect row: ${ok ? '"backed up ✓", as settings says' : line ? 'a warning mark, as settings warns' : 'no value, as settings says nothing'}`,
       ok ? v === 'backed up ✓' : line ? v === '⚠ check the backup' : v === null, `row: ${v} · settings: ${line}`);
   } else {
-    t.equal('the Wallet settings row claims nothing signed out', await rowValue('settings'), null);
+    t.equal('the Backup and disconnect row claims nothing signed out', await rowValue('settings'), null);
   }
 
   if (MOBILE) {
@@ -595,13 +564,34 @@ for (const s of STATES.filter((x) => !ONLY || x.name.includes(ONLY))) {
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
     await wait(300);
   }
+
+  // The rest is on the settings page, for the same wallet.
+  await js(`${TOP}.querySelector('button[aria-label="Close"]').click(), 1`);
+  await until(`!document.querySelector('[role="dialog"]')`, 5000); await wait(400);
+  t.ok('Settings › Wallet and payments opens', await goSettings(js, 'wallet'));
+  const LOG = `document.querySelector('[data-menu-row="streamed"]')`;
+  t.ok('the log of streamed payments counts its two entries', await until(`/2/.test(${LOG}?.querySelector('[data-row-value]')?.textContent ?? '') && /120 sats/.test(${LOG}?.textContent ?? '')`, 5000), await js(`${LOG}?.textContent ?? null`));
+  await js(`${LOG}?.click(), 1`);
+  t.ok('...and a press shows them', await until(`/Homegrown Hits/.test(${PAYMENTS}.textContent) && /Bowl After Bowl/.test(${PAYMENTS}.textContent)`, 3000));
+  seenAll.push(...await collect(PAYMENTS));
+  await shot(s.name, 'payments');
+
+  // No control went away.
+  if (EXPECTED[s.name]) {
+    // The two whose words changed when they moved to the settings page.
+    const have = names(seenAll).map((n) => (/^switch .*Streaming sats/.test(n) ? 'switch Streaming payments' : /^button .*Streamed so far/.test(n) ? 'button Streamed (#) \u00b7 # sats' : n));
+    const missing = EXPECTED[s.name].filter((n) => !PARKED.includes(n));
+    for (const n of have) { const i = missing.indexOf(n); if (i >= 0) missing.splice(i, 1); }
+    t.equal('every control of the old view is on some screen', missing, []);
+    if (!RECEIPTS) t.ok('parked: no receipts switch on any screen', !have.some((n) => PARKED.includes(n)));
+  }
 }
 
-// A Disconnect from Wallet settings, then a new connection: the first screen.
-section('Disconnect from Wallet settings, connect again: the first screen');
+// A Disconnect from Backup and disconnect, then a new connection: the first screen.
+section('Disconnect from Backup and disconnect, connect again: the first screen');
 await load({});
 await openWallet();
-await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 4`, 15000);
+await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 2`, 15000);
 await press('[data-wallet-row="settings"]');
 await until(`!!${TOP}.querySelector('[data-wallet-back]')`, 5000);
 const disc = await buttonByText('/^\\s*Disconnect\\s*$/');
@@ -617,7 +607,7 @@ t.ok('the connect closes the window', await until(`document.querySelectorAll('[r
   await js(`${TOP}?.textContent?.slice(0, 400) ?? ''`));
 await openWallet();
 t.ok('opening it again shows the first screen, not settings',
-  await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 4 && !${TOP}.querySelector('[data-wallet-back]')`, 15000));
+  await until(`${TOP}?.querySelectorAll('[data-wallet-row]').length === 2 && !${TOP}.querySelector('[data-wallet-back]')`, 15000));
 
 t.equal('no payment was asked of the NWC wallet', paid, []);
 

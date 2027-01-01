@@ -815,6 +815,69 @@ export function groupDownloads<T extends GroupableDownload>(records: T[]): Downl
     .map((x) => x.item);
 }
 
+/** As much of a record as the search box of `/downloads` reads. */
+export interface NamedDownload extends GroupableDownload {
+  title: string;
+  feedTitle?: string;
+}
+
+/** The name a show's entry carries. */
+export function downloadGroupName(records: readonly NamedDownload[]): string {
+  return records.find((r) => r.feedTitle)?.feedTitle ?? records[0]?.title ?? '';
+}
+
+/** One entry that the words found, and why. */
+export interface FoundDownload<T extends NamedDownload> {
+  /** The entry as it is drawn: a show found by a song holds the found songs ONLY. */
+  item: DownloadListItem<T>;
+  /** Every download of the show, also those the words hide. */
+  all: T[];
+  /** `'song'`: only downloads inside the show matched, so it opens by itself. `'artist'`: the
+   *  name on the entry does not hold the words, so the entry says the artist. */
+  by: 'name' | 'song' | 'artist';
+}
+
+/**
+ * `/downloads` narrowed by the words in its search box; with no words, every entry.
+ *
+ * Grouped FIRST, then narrowed. The other way round, one found song of a fourteen-track album is a
+ * group of one, so it became a plain row and lost its album, and an album found by its name
+ * and by one song could not be told from one found by the song alone.
+ *
+ * **`item.records` is what the entry's DELETE takes, so a hidden song is never in it.** An album
+ * found by its name or artist hides nothing: it holds all its downloads.
+ *
+ * `finds` is `filterFinds` (lib/text-filter.ts) with the words in it: this module imports nothing.
+ */
+export function findDownloads<T extends NamedDownload>(
+  records: T[],
+  finds: (...texts: (string | undefined)[]) => boolean,
+  artistOf: (r: T) => string | undefined,
+): FoundDownload<T>[] {
+  const out: FoundDownload<T>[] = [];
+  for (const item of groupDownloads(records)) {
+    if (item.kind === 'one') {
+      const r = item.record;
+      if (finds(r.title, r.feedTitle)) out.push({ item, all: [r], by: 'name' });
+      else if (finds(r.title, r.feedTitle, artistOf(r))) out.push({ item, all: [r], by: 'artist' });
+      continue;
+    }
+    const all = item.records;
+    const name = downloadGroupName(all);
+    if (finds(name)) { out.push({ item, all, by: 'name' }); continue; }
+    const artist = all.map(artistOf).find(Boolean);
+    if (finds(name, artist)) { out.push({ item, all, by: 'artist' }); continue; }
+    const songs = all.filter((r) => finds(r.title, name, artist));
+    if (songs.length) out.push({ item: { ...item, records: songs }, all, by: 'song' });
+  }
+  return out;
+}
+
+/** How many downloads those entries show. */
+export function foundCount(found: readonly FoundDownload<NamedDownload>[]): number {
+  return found.reduce((n, f) => n + (f.item.kind === 'one' ? 1 : f.item.records.length), 0);
+}
+
 // --- what a broken connection says --------------------------------------------
 
 /** "28 MB", 1000-based, one decimal below 10 — `fmtBytes` (lib/format.tsx), which

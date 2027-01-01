@@ -1,7 +1,7 @@
 'use client';
 import { create } from 'zustand';
 import type { Episode, Podcast, FavoriteEpisode, FavoritePodcast, HistoryItem, QueueItem, ValueBlock, ValueTimeSplit, AlternateEnclosure } from './types';
-import type { FavoritesPrivacy, NostrIdentity, PublishReason } from './nostr';
+import type { FavoritesPrivacy, NostrIdentity, ProfileMetadata, PublishReason } from './nostr';
 
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
@@ -21,12 +21,23 @@ import {
   sameFile, withAlternatesIfAbsent, withClipVideo, type ShowList,
 } from './util';
 import type { ClipVideo } from './community/clip-rules';
+import { bookmarkVideo, bookmarkRange, type ClipBookmark } from './community/bookmark-rules';
 import { dataSaverOn } from './slow-video';
 import { resumeKey, savedStartSec } from './resume-position';
 import { downloadManager } from './downloads/download-manager';
 
 /** Which view the sign-in modal opens on. See `signInIntent` below. */
 export type SignInIntent = 'default' | 'google';
+
+/** A window that pays, as a list opened it (`openPayWindow`). What it pays is taken at the press. */
+export type PayWindow =
+  | { kind: 'boost'; podcast: Podcast; episode?: Episode; positionSec?: number }
+  | { kind: 'zap'; person: { pubkey: string; npub: string; profile: ProfileMetadata | null }; eventId: string; identity: NostrIdentity };
+let payWindowId = 0;
+/** What a pay window is for: two presses of one button give the same one. */
+const payWindowKey = (w: PayWindow) => w.kind === 'zap'
+  ? `zap|${w.eventId}`
+  : `boost|${w.podcast.id}|${w.podcast.podcastGuid ?? ''}|${w.episode ? epKey(w.episode) : ''}`;
 
 /** A listener clip in play — see `AppState.clip`. */
 export interface ClipPlay {
@@ -51,11 +62,31 @@ export function clipHolds(clip: ClipPlay | null, episode: Episode | undefined): 
   return !!clip && !!episode && clip.key === epKey(episode);
 }
 
+/** The clip maker, opened from a bookmark: the player holds the bookmark's episode for it. */
+export interface MakerHold {
+  mark: ClipBookmark;
+  /** `epKey` of the bookmark's episode. */
+  key: string;
+  /** What was in the player. It goes back there, paused, when the maker closes. */
+  before: Pick<AppState, 'current' | 'positionSec' | 'videoMode' | 'shuffle' | 'keptQueue' | 'previewKey' | 'clip'>;
+}
+
+/** The episode is in the player for the clip maker only. That is no listening: its place, the
+ *  history, Up Next and what a reload opens stay as they are, and nothing plays after its end. */
+export function makerHolds(s: Pick<AppState, 'clipMaker'>, episode: Episode | undefined): boolean {
+  return !!s.clipMaker && !!episode && s.clipMaker.key === epKey(episode);
+}
+
 /** The picture that a video clip brought is in play (or was: also after its end). Not the
  *  listener's choice for the episode, so nothing about it is remembered for that. */
 export function clipBringsPicture(s: Pick<AppState, 'clip' | 'current'>): boolean {
   return !!s.clip?.video && clipHolds(s.clip, s.current?.episode);
 }
+
+/** The file that a video clip, or the bookmark in the clip maker, put on the episode in the player
+ *  (`withClipVideo`): the feed's own list still has to say whether it is there. */
+export const broughtVideo = (s: Pick<AppState, 'clip' | 'clipMaker' | 'current'>) =>
+  (clipBringsPicture(s) ? s.clip?.video : makerHolds(s, s.current?.episode) && s.clipMaker ? bookmarkVideo(s.clipMaker.mark) : undefined);
 
 /** See `favoritesSync` below. */
 export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off';
@@ -123,6 +154,11 @@ interface AppState {
    *  own preview: the picture or the sound that is on stays on. */
   playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended' | 'past' | 'asked'>, asIs?: boolean) => void;
   setClip: (c: ClipPlay | null) => void;
+  /** MAKE A CLIP on a bookmark (docs/ui.md, "Bookmarks for a clip"): `<Player>` shows the maker. */
+  clipMaker: MakerHold | null;
+  /** Loads the episode PAUSED at the start of the new clip. What plays is paused, not lost. */
+  openClipMaker: (episode: Episode, podcast: Podcast, mark: ClipBookmark) => void;
+  closeClipMaker: () => void;
   /** Goes up when a video clip took another video file of the episode that is loaded, so that
    *  `<Player>` loads that file. */
   clipFiles: number;
@@ -210,6 +246,9 @@ interface AppState {
   // for free. A no-op unless `guid` is the item playing now, so a resolve that
   // lands after the user moved on can't retarget their payment.
   syncCurrentValue: (guid: string, value: ValueBlock | null) => void;
+  /** The payee of the Nostr stream in the player, read after the press that played it: its value
+   *  block and what is known of it, and nothing else, for the reason above. */
+  settleCurrentStream: (read: Pick<Episode, 'guid' | 'value' | 'liveValueState'>) => void;
   // Refresh both `value` and `valueTimeSplits` from a live feed read.
   // A downloaded episode's stored block may name a payee the feed has since
   // dropped; `payableValue` reads `episode.value` first, so the stale copy
@@ -537,7 +576,9 @@ interface AppState {
   // <WalletControl> in the header) without prop-drilling. Wallet auth is fully
   // independent of Nostr: connecting a wallet never requires an identity.
   walletOpen: boolean;
-  setWalletOpen: (b: boolean) => void;
+  /** `'backup'`: the window opens on its Backup and disconnect screen (Settings › Nostr). */
+  walletScreen: 'backup' | null;
+  setWalletOpen: (b: boolean, screen?: 'backup') => void;
 
   // True while a wallet we have positive evidence for is coming back up on
   // page load. Without it the header reads `hasAnyWallet()`, which is false
@@ -773,19 +814,6 @@ interface AppState {
   favPrivacyPrompt: boolean;
   setFavPrivacyPrompt: (open: boolean) => void;
 
-  /**
-   * The "Your favorites" window is open (components/favorites-settings.tsx):
-   * who can see the list, BACKUP, CHECK PRIVATE FAVORITES, RESTORE and OPML.
-   *
-   * Lifted for the reason `walletOpen` is, and one more: the account menu that
-   * opens it is a dropdown that closes on any press outside it, and these
-   * controls publish the shared kind:10333 event from dialogs of their own. A
-   * dialog that is the menu's child is unmounted mid-publish by the press that
-   * lands in it. Mounted once in app/layout.tsx, the window outlives the menu,
-   * the fullscreen player and the page under it.
-   */
-  favSettings: boolean;
-  setFavSettings: (open: boolean) => void;
 
   // Everybody this screen BLOCKS: the signed-in account's NIP-51 kind:10000 mute
   // list, hydrated on login from the user's relay event, plus the people blocked
@@ -797,7 +825,7 @@ interface AppState {
    *  reply whose text contains one is hidden like a muted author's
    *  (`mutedWordHit`). This app writes no word mutes; another client does. */
   mutedWords: string[];
-  /** The top-right menu's "Hide likely spam" switch (`storage.spamFold`,
+  /** The "Hide likely spam" switch (`storage.spamFold`,
    *  inverted). True: a reply the spam rule marks is not rendered and no fold
    *  box is either. False: it is folded behind "N replies hidden as likely
    *  spam · SHOW". ON by default (Chad, 2026-11-29). `<NoteCard>` selects it. */
@@ -805,7 +833,7 @@ interface AppState {
   /** Writes the switch through and then reads it BACK, so the control shows
    *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
   setHideSpam: (hide: boolean) => void;
-  /** The top-right menu's "New count on the tab" switch (`storage.newBadgeOff`,
+  /** The "New count on the tab" switch (`storage.newBadgeOff`,
    *  inverted). True: the New tab shows how many new episodes and albums wait,
    *  and the app checks for them when it opens (`<NewCheckOnOpen>`). False: no
    *  number and no check on open; New still checks when it opens. ON by default
@@ -819,6 +847,13 @@ interface AppState {
    *  a card that is gone the moment the block lands, and from every route. */
   blockAsk: { pubkey: string; name: string } | null;
   askBlock: (who: { pubkey: string; name: string } | null) => void;
+  /** The pay windows that a card or a row of a list opened, drawn by `<PayWindows>` in the layout:
+   *  a list changes by itself, and a window inside it went with its row, or with the whole list.
+   *  A list of them: two rows can each read their feed and then open. One for each thing to pay:
+   *  the windows are `dynamic()`, so a second press can come before the first one is drawn. */
+  payWindows: (PayWindow & { id: number })[];
+  openPayWindow: (w: PayWindow) => void;
+  closePayWindow: (id: number) => void;
   /** The "Muted accounts" window, for a visitor with no account menu. */
   blockedOpen: boolean;
   setBlockedOpen: (open: boolean) => void;
@@ -991,6 +1026,7 @@ function dropBaselineIfWriteFailed(landed: boolean, npub: string | undefined, wh
   // reads them as another writer's and carries them through every republish:
   // unremovable, while the app still renders a heart for them.
   storage.favBaseline.set(npub, { ...storage.favBaseline.get(npub), feeds: [], items: [] });
+  storage.favBefore.set(npub, null);
   console.warn(
     `[favorites] the ${what} cache did not reach disk — dropping this device's baseline so it `
     + 'cannot be read as a removal on the next load. Local state is intact for this session only.',
@@ -1452,6 +1488,52 @@ export const useApp = create<AppState>((set, get) => ({
     });
   },
   setClip: (c) => set({ clip: c }),
+  clipMaker: null,
+  openClipMaker: (asked, podcast, mark) => {
+    // The pause first, by itself: it writes the place of what plays (`useResumePosition`).
+    if (get().isPlaying) set({ isPlaying: false });
+    const st = get();
+    const { current, positionSec, videoMode, shuffle, keptQueue, previewKey, clip } = st;
+    const same = !!current && queuePlace([current], asked, podcast) === 0;
+    // One that names no show makes no clip: the item that was looked up takes its place.
+    const keep = same && !!(current.podcast.podcastGuid || current.episode.podcastGuid);
+    const from = keep ? current.episode : asked;
+    const video = bookmarkVideo(mark);
+    const episode = video ? withClipVideo(from, video) : from;
+    const t = bookmarkRange(mark.t).start;
+    set({
+      clipMaker: { mark, key: epKey(episode), before: { current, positionSec, videoMode, shuffle, keptQueue, previewKey, clip } },
+      current: keep && episode === from ? current : { episode, podcast: keep ? current.podcast : podcast },
+      ...(same && episode !== from ? { clipFiles: st.clipFiles + 1 } : {}),
+      videoMode: !!mark.video && startsWithPicture(episode, podcast, true),
+      positionSec: t,
+      shuffle: null,
+      previewKey: null,
+      clip: null,
+    });
+    if (same) st.requestSeek(t);
+  },
+  closeClipMaker: () => {
+    const st = get();
+    const held = st.clipMaker;
+    if (!held) return;
+    // Two steps: while the first one runs, the maker's place is still held.
+    // Not when the listener went on to something else, on the lock screen.
+    if (makerHolds(st, st.current?.episode)) {
+      const { before } = held;
+      const same = !!before.current && queuePlace([st.current!], before.current.episode, before.current.podcast) === 0;
+      const otherFile = same && episodeVideo(before.current!.episode)?.source !== episodeVideo(st.current!.episode)?.source;
+      set({
+        ...before,
+        // The item as it is now: its value block can be read by this time.
+        ...(same && !otherFile ? { current: st.current } : {}),
+        ...(otherFile ? { clipFiles: st.clipFiles + 1 } : {}),
+        isPlaying: false,
+      });
+      if (same) st.requestSeek(before.positionSec);
+    }
+    set({ clipMaker: null });
+  },
   // `play` and `cue` END a shuffle: they are how the listener picks something
   // else, and a list left behind would wake up the day one of its tracks plays
   // again. The shuffle's own moves set `current` directly and never call these.
@@ -1571,6 +1653,11 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current.episode.value === value) return {};
       return { current: { ...s.current, episode: { ...s.current.episode, value } } };
     }),
+  settleCurrentStream: ({ guid, value, liveValueState }) =>
+    set((s) => {
+      if (!s.current || !guid || s.current.episode.guid !== guid) return {};
+      return { current: { ...s.current, episode: { ...s.current.episode, value, liveValueState } } };
+    }),
   refreshCurrentValue: (guid, value, vts) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
@@ -1589,9 +1676,9 @@ export const useApp = create<AppState>((set, get) => ({
   refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
-      // A video clip brought its own file to an episode with no list (`withClipVideo`). Now the
-      // feed's list is here, and it wins.
-      const own = clipBringsPicture(s) ? s.clip!.video! : undefined;
+      // A video clip, or a bookmark of one, brought its own file to an episode with no list
+      // (`withClipVideo`). Now the feed's list is here, and it wins.
+      const own = broughtVideo(s);
       const had = s.current.episode.alternateEnclosures;
       if (own && read?.length && had?.length === 1 && had[0].source === own.url) {
         const { podcast } = s.current;
@@ -1799,7 +1886,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => {
       if (!s.current) return {};
       if (!synced || s.isPlaying) return { heardForeign: epKey(s.current.episode) };
-      return { current: null, positionSec: 0, shuffle: null, keptQueue: null, previewKey: null, clip: null, playerExpanded: false };
+      return { current: null, positionSec: 0, shuffle: null, keptQueue: null, previewKey: null, clip: null, clipMaker: null, playerExpanded: false };
     });
   },
   // Replaces, never unions. An order nobody chose is worse than either order,
@@ -1966,7 +2053,8 @@ export const useApp = create<AppState>((set, get) => ({
   setSignInOpen: (b, intent) => set({ signInOpen: b, signInIntent: b ? (intent ?? 'default') : 'default' }),
 
   walletOpen: false,
-  setWalletOpen: (b) => set({ walletOpen: b }),
+  walletScreen: null,
+  setWalletOpen: (b, screen) => set({ walletOpen: b, walletScreen: (b && screen) || null }),
 
   walletRestoring: false,
   setWalletRestoring: (b) => set({ walletRestoring: b }),
@@ -2110,8 +2198,6 @@ export const useApp = create<AppState>((set, get) => ({
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),
-  favSettings: false,
-  setFavSettings: (open) => set({ favSettings: open }),
 
   // Hydrate from the guest cache; once the user signs in, hydrateMutes
   // replaces this with their NIP-51 set reconciled against the relay event.
@@ -2130,6 +2216,10 @@ export const useApp = create<AppState>((set, get) => ({
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   blockAsk: null,
   askBlock: (who) => set({ blockAsk: who }),
+  payWindows: [],
+  openPayWindow: (w) => set((s) => (s.payWindows.some((o) => payWindowKey(o) === payWindowKey(w))
+    ? s : { payWindows: [...s.payWindows, { ...w, id: ++payWindowId }] })),
+  closePayWindow: (id) => set((s) => ({ payWindows: s.payWindows.filter((w) => w.id !== id) })),
   blockedOpen: false,
   setBlockedOpen: (open) => set({ blockedOpen: open }),
   mutePubkey: (pubkey) => set((s) => {
@@ -2400,7 +2490,7 @@ function putPlayingFirst(was?: AppState): void {
   useApp.setState({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[0]) });
 }
 useApp.subscribe((s, was) => {
-  if (!s.isPlaying || !s.current) return;
+  if (!s.isPlaying || !s.current || makerHolds(s, s.current.episode)) return;
   if (was.isPlaying && was.current && (was.current === s.current || queuePlace([was.current], s.current.episode, s.current.podcast) === 0)) return;
   putPlayingFirst(was);
 });

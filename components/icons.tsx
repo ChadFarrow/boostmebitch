@@ -407,6 +407,24 @@ export function BugIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
+/** A place in an episode, marked to clip later. `filled` for a moment after the tap. */
+export function BookmarkIcon({ className = 'w-4 h-4', filled = false }: { className?: string; filled?: boolean }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <path d="M6 3h12v18l-6-4.5L6 21z" />
+    </svg>
+  );
+}
+
 /**
  * Open scissors: ✂ CLIP and "My clips". It replaced the ✂ text glyph, which most
  * fonts draw thin and small, so it was hard to see on the tile (Chad, alpha,

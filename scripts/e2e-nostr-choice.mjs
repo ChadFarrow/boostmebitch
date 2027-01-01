@@ -12,6 +12,9 @@
 // Chad, 2026-12-27: "don't post means that none of this should go to Nostr ever. So if someone
 // picks don't post, this still goes to the recipients of the payment."
 //
+// Section 7 has the other thing that a record says about the person: where a reply boost goes
+// (`reply_address`, `useReplyAddress`). The relays name that address too, and never hold back SEND.
+//
 // WHAT COUNTS AS "TO NOSTR": an event that the page asks a signer for, an EVENT on any socket,
 // and a POST to /api/nostr/*, where the site signs. A read (REQ) is none.
 //
@@ -22,6 +25,7 @@ import { createServer } from 'node:http';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
+import { goSettings } from './settings-nav.mjs';
 import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4060');
@@ -32,7 +36,9 @@ const ALPHA = process.env.ALPHA === '1';
 const sections = [];
 const section = (n, name, run) => { if (!ONLY.length || ONLY.includes(String(n))) sections.push({ n, name, run }); };
 
-const relay = createRelay({ port: 0, log: null });
+/** The keys whose profile (kind:0) the relay does not answer for, as when no relay answers. */
+const silent = new Set();
+const relay = createRelay({ port: 0, log: null, reqDelay: (filters) => (filters.some((f) => f.kinds?.includes(0) && f.authors?.some((pk) => silent.has(pk))) ? Infinity : 0) });
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
 
 // --- the audio host: 30 minutes of 8 kHz silence -----------------------------------------------
@@ -78,7 +84,7 @@ const pick = (label) => `[...(${DIALOG}?.querySelectorAll('button[aria-pressed]'
 const button = (re) => `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`;
 
 const chrome = await launchChrome({
-  name: 'nostrchoice', autoplay: true,
+  name: 'nostrchoice', autoplay: true, outsideRelay: RELAY,
   args: ['--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
 });
 const pageErrors = [];
@@ -381,10 +387,8 @@ section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and 
   await L.open({ ...L.SIGNED_IN, ...CHOICE.off });
   t.equal('the boost sends nothing', (await L.boost({ from: 'New Name' })).went, []);
   const mark = L.out.length;
-  await L.tap(`document.querySelector('button[aria-label^="Account"], header button[aria-haspopup="menu"]')`);
-  await L.until(`!!document.querySelector('[data-menu-row="posting"]')`, 5000);
-  await L.tap(`document.querySelector('[data-menu-row="posting"]')`);
-  const [WHERE, TEXT, NONE] = ALPHA ? ['[data-site-status]', '2 changes wait.', 'No change waits.'] : ['[data-nostr-sync="settings"]', 'A change made here is not on Nostr yet', 'On: your last wallet'];
+  t.ok('Settings › Nostr opens', await goSettings(L.js, 'nostr'));
+  const [WHERE, TEXT, NONE] = ALPHA ? ['[data-site-status]', '2 changes wait.', 'No change waits.'] : ['[data-nostr-sync="settings"]', 'A change made here is not on Nostr yet', 'Your last wallet and your favorites choice'];
   const text = `(document.querySelector('${WHERE}')?.innerText ?? '')`;
   t.ok('the screen says that something waits', await L.until(`${text}.includes(${JSON.stringify(TEXT)})`, 10000), await L.js(text));
   await wait(QUIET_MS);
@@ -399,6 +403,36 @@ section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and 
   const note = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.tags.some((x) => x[0] === 'd' && x[1] === d)).sort((a, b) => b.created_at - a.created_at)[0];
   const says = JSON.parse(note?.content ? nip44.v2.decrypt(note.content, L.self) : '{}');
   t.equal('…and the copy on Nostr has it', ALPHA ? [says.set?.rail?.[0], says.set?.from?.[0]] : says.railPref, ALPHA ? ['webln', 'New Name'] : 'webln');
+});
+
+section(7, 'Where a reply boost goes: the address that the relays have for this person', async (t, L) => {
+  const address = (n) => `${n}@pay.example.invalid`;
+  const onDevice = (n) => ({ [`bmb:profile4:${L.pk}`]: JSON.stringify({ t: Date.now(), v: { name: 'e2e', lud16: address(n) } }) });
+  const kind0 = finalizeEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000) - 60, tags: [], content: JSON.stringify({ name: 'e2e', lud16: address('second') }) }, L.sk);
+  relay.events.set(kind0.id, kind0);
+  const reply = async (ms = 0) => {
+    t.ok('the boost window opens', await L.openBoost());
+    await wait(ms);
+    const mark = L.records.length; const from = Date.now();
+    await L.sendIt();
+    const got = await L.legs(mark, 3);
+    const took = Date.now() - from;
+    await L.closeAll();
+    return [payees(got), only(got.filter((r) => !r.box), 'reply_address'), took];
+  };
+
+  silent.add(L.pk);
+  await L.open({ ...L.SIGNED_IN, ...CHOICE.off, ...onDevice('first') });
+  const [paid, none, took] = await reply(5000);
+  t.equal('no relay answers: the boost goes out with no reply address', [paid, none], [THREE, ['absent']]);
+  t.ok('...and SEND did not wait', took < 6000, `${took} ms`);
+  silent.delete(L.pk);
+  t.equal('the relays answer: it is the one that they have', (await reply(3000)).slice(0, 2), [THREE, [address('second')]]);
+
+  silent.add(L.pk);
+  await L.load();
+  t.equal('no relay answers again: the one that a relay gave this device, at once', (await reply()).slice(0, 2), [THREE, [address('second')]]);
+  silent.delete(L.pk);
 });
 
 // -----------------------------------------------------------------------------------------------

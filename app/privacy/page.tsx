@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { IS_ALPHA, OWN_RELAY } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
 
 // Required for Google OAuth app verification: the privacy policy has to be
@@ -19,7 +20,7 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = '24 December 2026';
+const UPDATED = OWN_RELAY ? '31 December 2026' : '24 December 2026';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -121,9 +122,16 @@ export default function PrivacyPage() {
         <p>
           App settings, favorites, mute lists, your sent-boost log, wallet connection details,
           and — if you used Google sign-in — your encrypted Nostr key all live in your
-          browser&apos;s local storage and IndexedDB. None of it is sent to us. Clearing your
-          browser data for this site removes it.
+          browser&apos;s local storage and IndexedDB. {!OWN_RELAY && 'None of it is sent to us. '}
+          Clearing your browser data for this site removes it.
         </p>
+        {OWN_RELAY && (
+          <p>
+            When you are signed in, the app&apos;s own Nostr relay also keeps a copy of some of what
+            you have on Nostr (see “Servers we do talk to”). Clearing your browser does not remove
+            that copy. Nothing else of it is sent to us.
+          </p>
+        )}
         <p>
           When you scan a bunker:// QR code to sign in, the camera picture is read on your device.
           It is not stored and not sent.
@@ -138,10 +146,10 @@ export default function PrivacyPage() {
           that only you can read them, your app settings and your wallet backups.
         </p>
         <p>
-          Nostr settings, in the account menu, lists all of it. You can turn the mute list and the
-          app settings off there: the app then neither reads nor sends them on that device, and
-          what is on Nostr already stays. For the app settings, REMOVE FROM NOSTR on that screen
-          replaces the copy with an empty one.
+          Settings, Nostr lists all of it. You can turn My mutes and My settings off there: the app
+          then neither reads nor sends them on that device, and what is on Nostr already stays.
+          For My settings, REMOVE FROM NOSTR under “Copies on Nostr” replaces the copy with an
+          empty one.
         </p>
         <p>
           The Spark wallet backup has a switch there too. Off: this device sends no backup. A
@@ -156,6 +164,21 @@ export default function PrivacyPage() {
           wallet go to Nostr. Without it, nothing goes out, and this device sends no wallet backup
           until you turn it on.
         </p>
+        {IS_ALPHA && (
+          <p>
+            “What I post to Nostr”, in Settings, Nostr, sets your boosts, your streamed sats and the
+            playlists you save at once, and “Fine tune” sets each of them. A boost goes to your feed
+            until you choose something else. Streamed sats and playlists go nowhere until you choose.
+            With My feed for streamed sats, each streamed payment makes a public record, signed with
+            your key: what you listened to, when, what you paid, and the name on your boosts. With
+            Anonymous, {BRAND.domain} signs
+            it: what was paid, where you heard it (the show, episode or playlist), how much and
+            when, with no name and no key of yours. For that your browser asks our server, which
+            sees your IP address, as with any web request. A record does not show in a timeline, but
+            anyone can look it up, and it cannot be taken back. Not signed in, the same page has only
+            the choice for streamed sats, Anonymous or None, and it starts on None.
+          </p>
+        )}
       </Section>
 
       <Section title="What is public by design">
@@ -191,6 +214,35 @@ export default function PrivacyPage() {
             a boost note, your browser also sends it there. It sees the note and your IP
             address, also when you post as Anonymous and when it does not keep the note.
           </li>
+          {OWN_RELAY && (
+            <li>
+              <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
+              when you post about a podcast to Nostr, your browser also sends the post there: a boost
+              note, a comment, a reply, a quote, a like or a playlist{IS_ALPHA && ', and also a clip or a record of streamed sats'}.
+              A boost note goes with a public record of the amount, also when you post as Anonymous.
+              Your browser also reads such posts from there. It connects to the relay on each page
+              that reads from Nostr, also when you are signed out. The relay sees your IP address.
+              It keeps it only in memory, for a day at most, to stop
+              floods, and never writes it to a disk or a log.
+              <span className="mt-2 block">
+                If you are signed in, the relay also keeps a copy of what you have on Nostr: your
+                favorites, your settings
+                {IS_ALPHA && ' and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
+                Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
+                relay can see that your account has such a list, how big it is and when it changed.
+                That is the same on every Nostr relay. Public favorites are public here too. Your
+                wallet backups do not go there. Your lists and an Anonymous boost
+                {IS_ALPHA && ' or record of streamed sats'} go over the same connection, so the relay
+                could see that they belong together. That is also the same on every Nostr relay.
+              </span>
+              <span className="mt-2 block">
+                When you remove something from Nostr, the relay deletes it, and it is gone from our
+                backups after 14 days at most. If the relay cannot be reached at that moment, the
+                app removes it from there the next time you open it on the same device,
+                signed in to the same account.
+              </span>
+            </li>
+          )}
           <li>
             <strong>The live chat gateway</strong> — when you open the player on a live show
             that has an IRC chat, your browser connects to our chat gateway to show the

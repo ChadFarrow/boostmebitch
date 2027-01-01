@@ -1,13 +1,14 @@
 import { nip19, finalizeEvent, generateSecretKey } from 'nostr-tools';
 import type { Event, EventTemplate } from 'nostr-tools';
 import type { Boostagram, Episode, FeedNpub, Podcast, BoostResult, ValueTimeSplit } from '../types';
-import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, notePageLine, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
+import { boostNoteTrack, boostSentence, heardOnLines, httpUrl, itemFeedGuid, landingUrl, notePageLine, noteSiteLine, playlistBoostContext, showShareUrl, type BoostNoteTrack } from '../util';
 import type { QuotedZapReceipt } from './zap-summary-receipt';
 import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
 import { storage } from '../storage';
 import { DEFAULT_RELAYS, resolvePublishRelays } from './relays';
 import { BOOST_NOTE_RELAY, sendBoostNote } from './boost-relay';
+import { ownSend } from './own-relay';
 import { withPool } from './pool';
 import type { NostrIdentity } from './auth';
 import { signAndPublish, publishSignedEvent, type PublishedNote, type PublishSend } from './publish';
@@ -256,8 +257,7 @@ function bmbLandingUrl(podcast: Podcast, episode: Episode | undefined, origin: s
  * this pass nothing and keep the deploy's own.
  */
 export function siteLandingUrl(feedGuid: string, itemGuid?: string, origin: string = SITE_ORIGIN): string {
-  const url = `${origin}/?podcast=${encodeURIComponent(feedGuid)}`;
-  return itemGuid ? `${url}&episode=${encodeURIComponent(itemGuid)}` : url;
+  return landingUrl(origin, feedGuid, itemGuid);
 }
 
 /**
@@ -870,7 +870,11 @@ export async function publishBoostNote(
   openBoostRelay(exact);
   // Signed by the user's own key, so a mention they typed is attributable to
   // them and may carry a `p` tag.
-  return signAndPublish(buildBoostNoteTemplate(args, true), relays, { ...opts, send: boostSend(relays, exact) });
+  // The app's own relay takes a person's boost note only after the receipt that it
+  // quotes, and never one that quotes none.
+  const receipt = args.summaryReceipt?.event;
+  const own = receipt ? ownSend(exact, receipt) : null;
+  return signAndPublish(buildBoostNoteTemplate(args, true), relays, { ...opts, send: boostSend(relays, exact), own });
 }
 
 /**
@@ -894,8 +898,8 @@ export async function publishBoostNote(
  * signs one-time like any other failure — never with THIS deploy's key, which
  * would put Buddy's words under the other brand's.
  *
- * `relays` is where the signed note goes: DEFAULT_RELAYS, with BOOST_NOTE_RELAY
- * and OWNER_RELAY beside them, unless a caller names others. Both modals leave it out. It exists for `e2e:mentions`, which must
+ * `relays` is where the signed note goes: DEFAULT_RELAYS, with BOOST_NOTE_RELAY,
+ * OWNER_RELAY and OWN_RELAY beside them, unless a caller names others. Both modals leave it out. It exists for `e2e:mentions`, which must
  * reach only its own local relay — without it, nine runs of that script put 117
  * one-time-key test notes on the public relays (2026-11-17,
  * lib/nostr/test-boost-notes.ts). It is an option here and deliberately NOT
@@ -957,7 +961,10 @@ export async function publishBoostNoteViaSite(
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onStamp: opts.onStamp,
   });
-  const note = await publishSignedEvent(state.signed!, relays, 'all', boostSend(relays, !!opts.relays));
+  // The app's own relay knows the site's key, so this note needs no receipt there. It
+  // refuses a one-time key, always, so that note is not sent to it.
+  const own = state.signer === 'site' ? ownSend(!!opts.relays) : null;
+  const note = await publishSignedEvent(state.signed!, relays, 'all', boostSend(relays, !!opts.relays), own);
   if (note.acceptedRelays.length === 0) throw new Error('no relay accepted the note');
   return { note, signer: state.signer!, why: state.why };
 }

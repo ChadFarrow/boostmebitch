@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, type RefObject } from 'react';
-import { useApp, clipHolds, type ClipPlay } from '@/lib/store';
+import { useApp, clipHolds, makerHolds, type ClipPlay } from '@/lib/store';
 import { forgetPosition, recordPosition } from '@/lib/resume-position';
 import type { Episode, Podcast } from '@/lib/types';
 import { epKey, mainFileIsVideo } from '@/lib/util';
@@ -82,7 +82,7 @@ export function useResumePosition({ audio, video, isVideoRef, sourced, placeWait
     // A clip in play holds the place: playing a clip never moves where the listener
     // was in the episode (docs/feeds.md, "Clips").
     const write = (item: Item, t: number, { listening, stopped = false }: Partial<Place>, clip: ClipPlay | null = useApp.getState().clip) => {
-      if (clipHolds(clip, item.episode)) return;
+      if (clipHolds(clip, item.episode) || makerHolds(useApp.getState(), item.episode)) return;
       const el = media();
       const trailer = isVideoRef.current && isTrailer(item.episode, video.current);
       const duration = trailer ? item.episode.duration : el?.duration;

@@ -12,25 +12,19 @@ import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
 import { fmtDate, fmtDuration, fmtLiveTime, fmtSats, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, liveItemIsAlwaysOn, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, liveItemIsAlwaysOn, noMusicIn, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
+import { ListSearch } from '@/components/filter-box';
 import { applyLiveStatuses } from '@/lib/live-status';
-import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
+import { cachedPodcastByGuid, loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
+import { OPEN_LIST } from '@/lib/kept-search';
+import { filterFinds } from '@/lib/text-filter';
 import { FEED_GONE_TEXT, PLAYLIST_GONE_TEXT } from '@/lib/curated-gone';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
 import { PlaylistZapButton, playlistMaker } from './playlist-zap';
 import { BlockButton, BlockedNotice } from '../block-button';
 import { playlistAuthor, useBlocked } from '@/lib/use-blocked';
-// DEFERRED. It is already rendered conditionally at the site below, so its code
-// was in the bundle for a modal most readers never open — `dynamic()` makes the
-// download match that condition. `.then((m) => m.BoostModal)` because it is a
-// NAMED export and a `dynamic()` resolving the wrong shape renders nothing and
-// throws no error.
-const BoostModal = dynamic(
-  () => import('../boost-modal').then((m) => m.BoostModal),
-  { ssr: false },
-);
 import { BoltIcon, CoinIcon, RssIcon } from '../icons';
 import { CopyLinkButton } from '../copy-link-button';
 import { PodcastCover } from '../podcast-cover';
@@ -282,13 +276,14 @@ export function EpisodeList({
   // and components/podroll.tsx already use. See the effect below for why this
   // one is not merely a render optimisation.
   const feedGenRef = useRef(0);
-  const [showBoostOpen, setShowBoostOpen] = useState(false);
-  const [boostTrack, setBoostTrack] = useState<Episode | null>(null);
+  const openPayWindow = useApp((s) => s.openPayWindow);
   // What a press of a not-read row's BOOST has found so far, keyed by `e.id`.
   const [rowValue, setRowValue] = useState<Record<number, RowValueState>>({});
   // The latest press. An answer that arrives after a newer press must not swap the
   // payee under a modal the listener is already reading.
   const boostPressRef = useRef(0);
+  // The window is not this list's (`<PayWindows>`): an answer after the reader left opens none.
+  useEffect(() => () => { boostPressRef.current++; }, []);
   const [valueOpen, setValueOpen] = useState(false);
   // Episodes open at 10 rows and reveal PAGE_SIZE more per press of a "Load
   // more" button. The Nostr comments feed sits below this list, so a button
@@ -297,6 +292,9 @@ export function EpisodeList({
   // serves up to PI's full 1000 items, and 10 at a time is a hundred presses
   // to reach the bottom of an archive show.
   const [visibleCount, setVisibleCount] = useState(10);
+  // The words of the box over the list (`<ListSearch>`), and its `keep`.
+  const [words, setWords] = useState('');
+  const keepSearchRef = useRef<() => void>(() => {});
   /**
    * Playlist paging state. A `musicL` feed publishes no `<item>` elements, so
    * its rows are RESOLVED one Podcast Index lookup at a time and "load more" is
@@ -448,6 +446,7 @@ export function EpisodeList({
   const { button: streamButton, dialog: streamDialog } = useStreamPanel(
     data.podcast,
     hasValueRecipients(data.podcast?.value),
+    useMemo(() => noMusicIn(data.podcast, data.episodes), [data.podcast, data.episodes]),
   );
 
   // A live item's status is fixed at load time otherwise: /api/feed is fetched
@@ -586,6 +585,25 @@ export function EpisodeList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playlist, loadingMore, pageError]);
 
+  /**
+   * What the search box leaves, in the order of the display. ONLY WHAT IS DRAWN reads it: the
+   * queue effect above, ⤮, the downloads and the header's ▶ keep `orderedEpisodes`, so after a
+   * found song comes the next one of the show or the playlist.
+   *
+   * A playlist's row is also found by its album and its artist. A row from the database has both
+   * in `searchText`; one from Podcast Index has its album, and the artist where this device
+   * knows the album (never a request). On one show or album those texts are the same on every
+   * row, so there only the title counts.
+   */
+  const foundEpisodes = useMemo(() => {
+    if (!words) return orderedEpisodes;
+    if (!data.podcast || !isPlaylistMedium(data.podcast)) return orderedEpisodes.filter((e) => filterFinds(words, e.title));
+    return orderedEpisodes.filter((e) => {
+      const album = e.searchText || !e.podcastGuid ? null : cachedPodcastByGuid(e.podcastGuid);
+      return filterFinds(words, e.title, e.feedTitle, e.searchText, album?.author);
+    });
+  }, [orderedEpisodes, words, data.podcast]);
+
   function toggleOrder() {
     const next = !oldestFirst;
     setOldestFirst(next);
@@ -648,7 +666,8 @@ export function EpisodeList({
   // press reads that feed, then opens the modal on what it said.
   async function boostRow(e: Episode) {
     const press = ++boostPressRef.current;
-    if (hasValueRecipients(e.value)) { setBoostTrack(e); return; }
+    const open = (episode: Episode) => openPayWindow({ kind: 'boost', episode, podcast: data.podcast! });
+    if (hasValueRecipients(e.value)) { open(e); return; }
     const gen = feedGenRef.current;
     setRowValue((prev) => ({ ...prev, [e.id]: 'reading' }));
     const answer = await loadItemValue(e, data.podcast);
@@ -671,7 +690,7 @@ export function EpisodeList({
     }));
     if (hasValueRecipients(answer.value)) {
       setRowValue((prev) => { const rest = { ...prev }; delete rest[e.id]; return rest; });
-      if (press === boostPressRef.current) setBoostTrack(read);
+      if (press === boostPressRef.current) open(read);
     } else {
       setRowValue((prev) => ({ ...prev, [e.id]: 'none' }));
     }
@@ -751,8 +770,13 @@ export function EpisodeList({
   // A playlist is paged by FETCH, so the array here is a prefix of the real
   // list; one row has no order to choose. Both are "no choice, no control".
   const canReverse = !isPlaylist && orderedEpisodes.filter((e) => !e.liveStatus).length > 1;
-  const visibleEpisodes = isMusic || isPlaylist ? orderedEpisodes : orderedEpisodes.slice(0, visibleCount);
-  const remaining = orderedEpisodes.length - visibleEpisodes.length;
+  const visibleEpisodes = isMusic || isPlaylist
+    ? foundEpisodes
+    : foundEpisodes.slice(0, words ? Math.max(visibleCount, PAGE_SIZE) : visibleCount);
+  const remaining = foundEpisodes.length - visibleEpisodes.length;
+  const listOf = isPlaylist ? 'playlist' : isMusic ? 'album' : 'show';
+  const oneOrNone = !!words && foundEpisodes.length < 2;
+  const pagesToCome = !!playlist && playlist.nextOffset != null;
   // Said only about a list that was READ: not while a playlist has a page to come
   // or its tracks could not be asked for, and never about an artist's feed, which
   // lists albums.
@@ -760,7 +784,8 @@ export function EpisodeList({
     && (playlist ? playlist.nextOffset == null : !isPlaylistMedium(data.podcast));
 
   return (
-    <div ref={containerRef} className={VIEW_TOP}>
+    // With words in the box: room to scroll it to the top of a phone, however few are found.
+    <div ref={containerRef} className={`${VIEW_TOP} ${words ? 'max-sm:min-h-[200dvh]' : ''}`}>
       {/* NOT sticky on phones. Pinned, this header plus the app header held 282px
           of an 844px viewport — a third of the screen — and tracks scrolled
           underneath the album art, reading as three stacked layers fighting each
@@ -946,7 +971,7 @@ export function EpisodeList({
           {showPays && (<div className="min-w-0 flex flex-col gap-2 empty:hidden">
             {showHasValue && (
               <button
-                onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
+                onClick={() => { boostPressRef.current++; openPayWindow({ kind: 'boost', podcast: data.podcast! }); }}
                 className="btn-bolt h-11 w-full"
                 title="Boost the show"
               >
@@ -998,6 +1023,25 @@ export function EpisodeList({
       {valueOpen && data.podcast.value && (
         <ValueBlockDetails value={data.podcast.value} />
       )}
+      {/* Over the row of actions: while words are in the box that row goes away (but for the
+          order), because ⤮ and DOWNLOAD take the whole list and stood over the few rows found. */}
+      <ListSearch
+        path={OPEN_LIST}
+        total={playlist ? playlist.total : orderedEpisodes.length}
+        what={asTracks || isPlaylist ? 'tracks' : 'episodes'}
+        label={`Search this ${listOf}`}
+        finds={isPlaylist ? 'Finds a title, an album or an artist.' : 'Finds a title.'}
+        words={words}
+        onWords={setWords}
+        keepRef={keepSearchRef}
+        found={foundEpisodes.length}
+        loading={pagesToCome ? (
+          <>{pageError ? 'The rest did not load yet' : 'Still loading'}, {data.episodes.length.toLocaleString()} of {playlist.total.toLocaleString()} searched.</>
+        ) : undefined}
+        clear="scroll-mt-[calc(var(--app-header-h)+var(--back-row-h)+0.5rem)]"
+        // From sm: this header is pinned too, and the box is in sight below it.
+        rises="(pointer: coarse) and (max-width: 639px)"
+      />
       {/* The order toggle, and the truncation warning that only exists when it
           is on.
 
@@ -1010,11 +1054,13 @@ export function EpisodeList({
           to reverse) and on a list too short to have an order at all, which is
           <RailPicker>'s rule: no choice, no control. */}
       {canReverse && (
-        <div className="flex flex-wrap items-center gap-2 py-3">
+        // One found row, or none, has no order. The notice below stays: the search did not reach
+        // the episodes that it names.
+        <div className={`${oneOrNone && !(oldestFirst && data.truncated) ? 'hidden' : 'flex'} flex-wrap items-center gap-2 py-3`}>
           <Chip
             active={oldestFirst}
             onClick={toggleOrder}
-            className="hit-44"
+            className={oneOrNone ? 'hidden' : 'hit-44'}
             title={oldestFirst ? 'Show newest first' : 'Show oldest first'}
           >
             {oldestFirst ? '↑ oldest first' : '↓ newest first'}
@@ -1028,6 +1074,8 @@ export function EpisodeList({
               ⤮ SHUFFLE sits here for the same reason, and ahead of it: it
               plays, and DOWNLOAD only stores. A playlist has its own row
               below (`<PlaylistShuffleButton>`). */}
+          {/* Out of sight, not unmounted, during a search: a download keeps its state. */}
+          <div className={words ? 'hidden' : 'contents'}>
           {isMusic && !isPlaylist && data.podcast && (
             <AlbumShuffleButton episodes={orderedEpisodes} podcast={data.podcast} />
           )}
@@ -1039,6 +1087,7 @@ export function EpisodeList({
           {isMusic && !isPlaylist && data.podcast && (
             <SaveAlbumButton episodes={data.episodes} podcast={data.podcast} truncated={data.truncated} />
           )}
+          </div>
           {/* THE NOTICE MOVES, and that is the point rather than a nicety.
               Newest-first, a truncated feed simply ends early and the sentence
               belongs at the bottom, where the reader arrives at it. Reversed,
@@ -1060,7 +1109,7 @@ export function EpisodeList({
           shuffle and repeat"). Their own row: the album row above is gated on
           `canReverse`, which a playlist never is. */}
       {asTracks && isPlaylist && playlist && data.podcast && (
-        <div className="flex flex-wrap items-center gap-2 py-3" data-playlist-actions>
+        <div className={`${words ? 'hidden' : 'flex'} flex-wrap items-center gap-2 py-3`} data-playlist-actions>
           <PlaylistShuffleButton
             episodes={orderedEpisodes}
             playlist={data.podcast}
@@ -1113,7 +1162,8 @@ export function EpisodeList({
           // ~800 tracks and a page is 100.
           const playsHead = e.playlistPlays && e.playlistPlays !== prev?.playlistPlays
             ? e.playlistPlays : null;
-          const playsTracks = playsHead
+          // Not over found rows: it counts the whole run.
+          const playsTracks = playsHead && !words
             ? playlist?.playGroups?.find((g) => g.plays === playsHead)?.tracks : undefined;
           // What a press on the row itself does. Named because it now has TWO
           // mounts: the <li>'s tap area, and the real <button> around the title
@@ -1143,6 +1193,7 @@ export function EpisodeList({
               if (playing) togglePlay();
               else play(e, data.podcast);
             } else {
+              keepSearchRef.current();
               openEpisode(e);
             }
           };
@@ -1403,7 +1454,7 @@ export function EpisodeList({
       {remaining > 0 && (
         <button
           type="button"
-          onClick={() => setVisibleCount((c) => Math.min(c + PAGE_SIZE, data.episodes.length))}
+          onClick={() => setVisibleCount(Math.min(visibleEpisodes.length + PAGE_SIZE, data.episodes.length))}
           className="btn-ghost w-full mt-3"
         >
           Load more episodes ({remaining})
@@ -1422,7 +1473,7 @@ export function EpisodeList({
       {/* Playlist paging. The rest of the list loads by itself (the effect
           above), so there is no button: one line says how far it has come.
           `nextOffset` is the server's answer and is never recomputed here. */}
-      {playlist && playlist.nextOffset != null && !pageError && (
+      {pagesToCome && !pageError && !words && (
         <p role="status" className="text-muted text-xs mt-3 text-center tabular-nums">
           loading tracks… {data.episodes.length.toLocaleString()} of {playlist.total.toLocaleString()}
         </p>
@@ -1450,7 +1501,7 @@ export function EpisodeList({
             {playlist.couldNotAsk} track{playlist.couldNotAsk === 1 ? '' : 's'} couldn&apos;t be looked
             up — that isn&apos;t an answer about them.
           </span>
-          <button type="button" onClick={() => setReloadKey((n) => n + 1)} className="btn-ghost btn-compact">
+          <button type="button" onClick={() => { keepSearchRef.current(); setReloadKey((n) => n + 1); }} className="btn-ghost btn-compact">
             ↻ RETRY
           </button>
         </p>
@@ -1493,21 +1544,6 @@ export function EpisodeList({
             }
           />
         </DeferredOnScroll>
-      )}
-
-      {showBoostOpen && data.podcast && showHasValue && (
-        <BoostModal
-          podcast={data.podcast}
-          onClose={() => setShowBoostOpen(false)}
-        />
-      )}
-
-      {boostTrack && data.podcast && (
-        <BoostModal
-          episode={boostTrack}
-          podcast={data.podcast}
-          onClose={() => setBoostTrack(null)}
-        />
       )}
 
     </div>

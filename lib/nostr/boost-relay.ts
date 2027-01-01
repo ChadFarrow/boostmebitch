@@ -52,10 +52,14 @@ export function boostRelaysBeside(relays: readonly string[], exact: boolean): st
 }
 
 /** One spelling per relay, as nostr-tools' `normalizeURL` sees it: no case, `:443`, `#…` or last slash. */
-const bare = (url: string) => {
+export const bare = (url: string) => {
   try {
     const u = new URL(url.trim());
-    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    // Not `/\/+$/`: a stranger's event names relays too, and that takes seconds on a long row of slashes.
+    const path = u.pathname; // a getter, which can copy it each time
+    let end = path.length;
+    while (path[end - 1] === '/') end--;
+    return `${u.protocol}//${u.host}${path.slice(0, end)}${u.search}`;
   } catch {
     return url;
   }

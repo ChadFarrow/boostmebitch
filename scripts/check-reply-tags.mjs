@@ -189,7 +189,7 @@ console.log('\nThe wiring (source scan):');
     ['publishReply builds its `e` tags with replyThreadTags', /\.\.\.replyThreadTags\(parent, relayHint, threadAbove\)/.test(pub)],
     ['no `e` tag in interactions.ts carries a marker of its own', !/\['e',[^\]]*'(?:reply|root)'\]/.test(pub)],
     ['discover.ts holds no second getParentEventId or splitTopLevel', !/function (?:getParentEventId|splitTopLevel)/.test(src('lib/nostr/discover.ts'))],
-    ['an episode thread names its first note to assembleNotes', /assembleNotes\(pool, allRelays, rootEvents, undefined, opts\.onDeleted, eventId\)/.test(src('lib/nostr/discover.ts'))],
+    ['an episode thread names its first note to assembleNotes', /assembleNotes\(pool, allRelays, own, rootEvents, undefined, opts\.onDeleted, eventId\)/.test(src('lib/nostr/discover.ts'))],
     ['a card with no card above it leaves `threadAbove` out, and does not say null', /^  threadAbove,$/m.test(card) && !/threadAbove = /.test(card)],
     ['the card passes `threadAbove` to publishReply', /publishReply\(\{[^}]*\bthreadAbove\b/.test(card)],
     [`every nested card gets threadAbove={aboveOf(r)} (${cards.length})`, cards.length >= 2 && cards.every((c) => c.includes('threadAbove={aboveOf(r)}'))],

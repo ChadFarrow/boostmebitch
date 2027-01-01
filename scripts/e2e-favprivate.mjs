@@ -92,6 +92,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
+import { favModeButton, leaveSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:3000');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
@@ -210,14 +211,11 @@ const bootstrap = (extra = '') => (dropSettings(), `(() => { localStorage.clear(
   ${extra}
   return 1; })()`);
 
-/** On /favorites: "Your favorites", the mode menu, `label`, and the confirmation. */
+/** On /favorites: its settings button, "Who can see them", `label`, and the confirmation. */
 const switchMode = async (label = 'Private') => {
   await js(`document.querySelector('[data-fav-settings-open]').click()`);
-  const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-  await until(`!!${TRIGGER}`, 8000);
-  await js(`${TRIGGER}.click()`);
-  const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
-  await until(`!!(${ITEM})`, 5000);
+  const ITEM = favModeButton(label);
+  await until(`!!(${ITEM})`, 8000);
   await js(`${ITEM}.click()`);
   const OK = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch')`;
   const up = await until(`!!(${OK})`, 5000);
@@ -1060,7 +1058,7 @@ if (runs(14)) {
   await pause(4000);
   before = published.length;
   await js(`document.querySelector('[data-fav-settings-open]').click()`);
-  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button, [data-fav-settings] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   check('"check private favorites" is there', await until(`!!(${B('/check private favorites/')})`, 10000), true);
   await js(`${B('/check private favorites/')}.click()`);
   check('...and offers the move', await until(`!!(${B('/^move them into my public list$/')})`, 20000), true);
@@ -1122,10 +1120,8 @@ if (runs(15)) {
   before = published.length;
   await reload();
   await js(`document.querySelector('[data-fav-settings-open]').click()`);
-  const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-  await until(`!!${TRIGGER}`, 8000);
-  await js(`${TRIGGER}.click()`);
-  await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
+  await until(`!!(${favModeButton('Not on Nostr')})`, 8000);
+  await js(`${favModeButton('Not on Nostr')}.click()`);
   await until(`document.querySelectorAll('input[name="fav-withdraw"]').length === 2`, 5000);
   await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
   await js(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch').click()`);
@@ -1145,7 +1141,7 @@ if (runs(16)) {
   const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
   const FOUR = FEEDS.slice(0, 4);
   const [FIFTH, OTHERS, SIXTH] = [FEEDS[4], uuid(8), uuid(9)];
-  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button, [data-fav-settings] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const list = (mode, priv, at, pub = []) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode], ...pub.map((f) => ['i', `podcast:guid:${f}`])], privateTags: privateList(priv), createdAt: at });
   const TITLED = JSON.stringify(JSON.stringify({ [FIFTH]: { id: 0, podcastGuid: FIFTH, title: 'The Fifth', addedAt: 1 } }));
   const fresh = async (extra) => {
@@ -1181,11 +1177,12 @@ if (runs(16)) {
   let before = published.length;
   await look(4);
   await js(`${B('/^move$/')}.click()`);
-  check('"move": the window names the one it did not count',
-    await until(`[...document.querySelectorAll('[role="dialog"] [role="alert"]')].some((e) => /also holds a private favorite that is not in this\\s+list/.test(e.textContent))`, 15000), true);
+  check('"move": the page names the one it did not count',
+    await until(`[...document.querySelectorAll('[data-fav-settings] [role="alert"]')].some((e) => /also holds a private favorite that is not in this\\s+list/.test(e.textContent))`, 15000), true);
   await pause(3000);
   check('...nothing went out', published.length, before);
-  check('...the notice still asks about one', /\b1 private favorite\b/.test((await notice()) ?? ''), true);
+  await leaveSettings(js); // the notice is on the favorites page
+  check('...the notice still asks about one', await untilAsync(async () => /\b1 private favorite\b/.test((await notice()) ?? ''), 10000), true);
   check('...and all five are here', await cachedFeeds(), 5);
   await send('Page.navigate', { url: `${APP}/favorites` });
   check('...after a reload too', await untilAsync(async () => /\b1 private favorite\b/.test((await notice()) ?? ''), 25000), true);
@@ -1253,22 +1250,24 @@ if (runs(16)) {
     list('public', FOUR, now() - (queued ? 300 : 400), [FIFTH, SIXTH]);
     await send('Page.navigate', { url: `${APP}/favorites` });
     await pause(6000);
-    await look(6);
-    before = published.length;
-    calls.length = 0;
     if (queued) {
-      signHoldMs = 9000;
+      // The heart is on the favorites page, the move on the settings: the heart goes first.
+      before = published.length;
+      calls.length = 0;
+      signHoldMs = 20000;
       await js(`${FIFTH_HEART}.click()`);
       check('a heart waits for the signer', await untilAsync(async () => calls.includes('signEvent'), 15000), true);
+      await look(6);
     } else {
+      await look(6);
+      before = published.length;
+      calls.length = 0;
       list('public', how === 'encrypt' ? [...FOUR, uuid(10)] : FOUR, now() - 390, [FIFTH, SIXTH, OTHERS]);
       if (how === 'encrypt') encryptHoldMs = 9000; else if (how === 'sign') signHoldMs = 9000; else decryptHoldMs = 9000;
     }
     await js(`${B('/^move$/')}.click()`);
     if (!queued) check('the move waits for the signer', await untilAsync(async () => calls.includes(HOLDS[how] ?? 'nip44.decrypt'), 15000), true);
-    const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-    await js(`${TRIGGER}.click()`);
-    await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
+    await js(`${favModeButton('Not on Nostr')}.click()`);
     await until(`document.querySelectorAll('input[name="fav-withdraw"]').length === 2`, 5000);
     if (keep) await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
     await js(`${B('/^Switch$/')}.click()`);
@@ -1291,7 +1290,7 @@ if (runs(17)) {
   const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
   const OTHER = uuid(8);
   const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
-  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button, [data-fav-settings] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const opened = async (at) => {
     // Off the app first: its page sends the setting of the step before to the relay half a second
     // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.
@@ -1657,7 +1656,7 @@ if (runs(20)) {
   await pause(3000 + CYCLE);
   check('no mode is known: nothing goes out on the load', [await storedMode(), published.length], [null, before]);
   // Until 2026-12-26 the question opened here by itself.
-  check('...and no question opens by itself: a notice says where to choose', [await js(`document.querySelectorAll('[role="dialog"]').length`), /choose one in favorites settings/.test(await seen())], [0, true]);
+  check('...and no question opens by itself: a notice says where to choose', [await js(`document.querySelectorAll('[role="dialog"]').length`), /choose one in Settings, Favorites/.test(await seen())], [0, true]);
   decryptFails = false;
   await heart(SEEN);
   check('...nor does a heart send anything', published.length, before);

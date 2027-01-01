@@ -47,7 +47,7 @@ of favorites and mutes, and nothing else**. It is the user's choice
 (`storage.listUnlock.chosen`: `true` / `false`), else — never chosen — the signer's
 default (`listDecryptDefault`): on for an extension, a key this app keeps and a
 bunker, off for Amber. **The choice wins with every signer since 2026-12-21**: "Open
-my private lists by themselves" on "Nostr settings" is a switch, and a stored `'0'`
+private lists without asking" on Settings › Account and key is a switch, and a stored `'0'`
 used to do nothing for an extension. Amber gets a line there and no switch, because an
 unattended decrypt is refused for it whatever is stored.
 
@@ -85,7 +85,7 @@ not a one-time consent but a permanent tax.
 
 `storage.listUnlock` is written **only** from a control the user pressed — the
 `unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` write
-`'1'`, "ask me again instead" and the switch on "Nostr settings" write `'0'` — and never
+`'1'`, the switch on Settings › Account and key writes `'0'` — and never
 inferred. The switch put back at the signer's own default removes the key. `'0'` is
 explicit rather than a removed key because an absent key now means "let the
 signer kind decide", which is ON for a bunker. Both write it BEFORE the pass that spends it, because a success
@@ -96,15 +96,9 @@ approve *each* request manually now prompts on cold start instead of showing a
 notice — for each half only when its ciphertext changed since this device last
 opened or wrote it (the mutes read asks `alreadyOpened` and the favorites read
 asks `plainCache` in place of the decrypt request; see "A half we have opened once" in
-nostr.md). That is a worse trade for that user. `<ListUnlockSection>` in the account
-menu is the way back, and it renders **only when the flag is set (`'1'`)** —
-granting it removes both notices, so the surface it was granted from is gone, and
-nothing else would mention the setting. A bunker that is on by default shows no
-such block: the signer's own permission is the control Chad named, and the
-section lives in a different screen on `ui-batch`, so a change to it would have
-routed this logic change through the UI batch. The failure is visible and one tap from
-reversible, which is the direction to fail in; it is the same asymmetry
-`storage.sparkOptOut` argues from the other side.
+nostr.md). That is a worse trade for that user. The switch on Settings
+› Account and key is the way back, and it always shows there: granting it removes both
+notices, so the surface it was granted from is gone. Amber gets a line in place of a switch.
 
 `unattendedDecryptOk()` (`lib/nostr/signer.ts`) is the one predicate for "may we
 decrypt on a cycle nobody asked for". It used to exclude Amber alone, on the
@@ -186,6 +180,42 @@ private mute encrypted and be signed by the bunker. **The favorites read is not 
 not wait, so in that window `getNip44()` now answers `null` instead of the
 extension, and its private half stays shut for that load — what it already did
 on a phone with no extension — instead of asking another signer.
+
+### A press waits for a signer that is on its way
+
+**The page is on the screen seconds before a remote signer has answered.** Measured 2026-12-31 with
+every relay there: LIKE can be pressed 0.6 s after the load, and a signer that needs 3 s (a phone that a
+push must wake) is there at 3.2 s. A press in between said "No Nostr signer available", about a signer
+that worked some seconds later. In an outage of the relays Chrome holds the socket back, and the same gap
+was up to 8 s.
+
+`lateSigner(signal)` (`lib/nostr/publish.ts`) is the one place that waits, for 10 s at most.
+`signAndPublish` has it, so each like, comment, reply, repost, follow, favorite, playlist and clip has it;
+`prepareZap`, `requestSigner` (`lib/community/client.ts`: a playlist or a clip saved on the site, a cover)
+and `uploadVideo` call it too. **A new press that signs reads `activeNostr() ?? (await lateSigner(signal))`,
+never `activeNostr()` alone, and in that form**: with a signer present nothing may stand before the
+request, because `askSignerOnce` covers only what is called before the first `await`.
+
+- **"On its way" is a fact, not a hope** (`signerOnItsWay`, `auth.ts`): a restore runs, or its next try is
+  planned. No signer, a signer that said no, a ladder that is over: the press says so at once, as before.
+  `waitForListSigner()` is not enough for it: between two tries no restore runs, and it answers no there.
+  A key that this app holds and that did not open yet (a locked phone) counts too: a press waits for its
+  next read, and says after 10 s that nothing signed.
+- **A press belongs to the session that made it.** The wait ends when the person signs out, or when the
+  account or the kind of signer changes. A sign-in installs its signer BEFORE `newSession()`, so the
+  session number alone lets the next account's signer through: the key of the signer that came is compared
+  too. That one is never asked, so no prompt comes up for a press of somebody else.
+- **The wait is not in `trackPending`**, so a sign-out does not ask to stay for it. A follow, and a
+  favorites or mute save that is scheduled, count from their press, as before.
+- **Nothing is asked twice.** The button stays busy in the wait. The reply box did not: REPLY closed it and
+  opened it again with SEND on, over a reply that was still with the signer. It stays as it is now until the
+  answer. CANCEL there ends a reply that the signer has not answered.
+- **A zap keeps the wallet of its press**: the wallet is read before the wait, and compared before the payment.
+- A request that nobody pressed (`askSignerOnce`) waits for nothing here. Those look for the signer
+  themselves, and a request after the wait would no longer be the "once" that they ask for.
+
+Pinned by `npm run e2e:signerwait`; `e2e:outage` presses without a look for the signer, and
+`e2e:lockedphone` (section 7) has the key that opens during the wait.
 
 ### A bunker that answers with an error is not a bunker that is gone
 
@@ -1231,8 +1261,10 @@ contradict it.
 do.** During `'probing'` the session's own adapter is still installed and still
 signs — `pingBunkerAdapter` only asks it a question. `'connecting'` begins after
 `closeStaleBunkerTransport`, so from there a signature has nothing to reach, and
-*"anything that needs your signature will fail until this finishes"* is the
-sentence the notice can then honestly say. One setter,
+a press waits for the new one, for 10 s at most (`lateSigner`): the notice says
+*"waits a few seconds for it. If that fails, retry"*. It said "will fail until this
+finishes" until #1157, beside a tile that said WAITING. **Never "press again"
+there**: the same notice stands under a boost whose sats have moved. One setter,
 `setBunkerRestorePhase(phase | null)`, so `restoring` cannot disagree with
 `phase`.
 
@@ -2055,7 +2087,7 @@ Be precise about what that buys: `extractable: false` is enforced by **WebCrypto
 **It also sits above `doLoadProfile`'s `await Promise.all([profilePromise, relayListPromise])`, not below.** The derive touches no network: it needs the IndexedDB key plus `npub`/`pubkey`, which are identical on the bare `id` and the `enriched` identity (enriching only adds `profile` and `writeRelays`), so below the `Promise.all` the fast path was gated on a 4 s round trip it had no dependency on. Three knock-ons:
 
 - `!hasSpark()` is captured **once** into `shouldRestoreSpark` — after a successful derive `hasSpark()` flips true, so re-evaluating below would skip the backup check that exists to notice a user's own pasted seed.
-- The promise re-checks `storage.npub.get()` before initializing: a failed signer restore runs `sparkDisconnect()`, and a wallet landing after it would outlive its session.
+- The promise re-checks `storage.npub.get()` before initializing: a failed signer restore runs `sparkDisconnect()`, and a wallet landing after it would outlive its session. `sparkInitFromMnemonic` asks the same itself since 2026-12-31 ([`wallets.md`](wallets.md), "The Spark wallet closes at once").
 - Because the derive sits above the `bmb:npub` guard, **Spark can come up for a session whose profile/settings hydration bailed** — that combination is a debugging signal, not a coincidence.
 
 The backup stays authoritative: the relay read continues and **re-inits only when the stored mnemonic differs from the derived one** (the pasted-own-seed case). Mirrors Wisp, where the derived wallet is the *default*, reachable from the nsec alone with no relay backup.

@@ -308,7 +308,7 @@ export function parseAllowedSite(raw: unknown): { site: AllowedSite } | { error:
   if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/.test(host) || host.length > 253) {
     return bad('That is not a site address.');
   }
-  const path = u.pathname.replace(/\/+$/, '');
+  const path = u.pathname.replace(/(^|[^/])\/+$/, '$1');
   if (path.includes('//') || UNCLEAR_PATH.test(path)) return bad('That path is not clear. Copy it from the address of a playlist feed.');
   if (path.length > 512) return bad('That path is too long.');
   return { site: { host, path } };

@@ -527,7 +527,7 @@ export function unattendedDecryptOk(): boolean {
  * default-on Amber would only trade the calm notice for a refusal.
  *
  * **The person's own choice wins with EVERY signer (Chad, 2026-12-21).** "Open my private
- * lists by themselves" on "Nostr settings" is a switch, so an extension or a key this app
+ * lists by themselves" (Settings › Account and key: "Open private lists without asking") is a switch, so an extension or a key this app
  * keeps can be turned off too: before, a stored `false` did nothing there. It is still
  * only these two lists; the wallet's gate above does not read it.
  */

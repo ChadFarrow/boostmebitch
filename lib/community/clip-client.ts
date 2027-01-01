@@ -2,9 +2,8 @@
 // (app/api/clips). Writes are NIP-98 signed through the same `signedFetch` the playlist
 // maker uses: the signed-in account, or the guest key when `o.signer` is `guestSigner`.
 import { getToken } from 'nostr-tools/nip98';
-import { activeNostr } from '@/lib/nostr/signer';
 import {
-  signedFetch, withSignTimeout, NoSignerError, SignTimeoutError, SignFailedError, type SignOptions,
+  requestSigner, signedFetch, withSignTimeout, NoSignerError, SignTimeoutError, SignFailedError, type SignOptions,
 } from './client';
 import { clipProblemLine, type ClipDraft, type ClipPatch, type ClipProblem, type StoredClip } from './clip-rules';
 
@@ -102,8 +101,7 @@ export async function fetchClip(id: string): Promise<StoredClip | 'gone' | null>
  * signs the bare path and sends `?mine=1` beside it — `signedFetch` signs the full path.
  */
 export async function fetchMyClips(o?: SignOptions): Promise<StoredClip[]> {
-  const nostr = o?.signer ?? activeNostr();
-  if (!nostr) throw new NoSignerError();
+  const nostr = await requestSigner(o?.signer);
   const base = `${location.origin}${CLIPS_PATH}`;
   const token = await withSignTimeout(getToken(base, 'GET', (e) => nostr.signEvent(e), true), o);
   const res = await fetch(`${base}?mine=1`, { headers: { Authorization: token }, cache: 'no-store' });

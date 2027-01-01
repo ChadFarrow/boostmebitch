@@ -1,22 +1,32 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
+import { IS_ALPHA } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
-import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
+import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
+  forgetTried,
+  missedStatus,
   streamShowKey,
   streamingStatus,
   subscribeStreaming,
+  tryMissedAgain,
+  type StreamIdle,
   type StreamingStatus,
 } from '@/lib/v4v/streaming';
-import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, type StreamName } from '@/lib/v4v/stream-ledger';
+import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, missedParts, type MissedShare, type StreamMode, type StreamName } from '@/lib/v4v/stream-ledger';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
+import { useWalletChange } from '@/lib/use-wallet-change';
+import { pickRail } from '@/lib/v4v/boost';
 import { useApp } from '@/lib/store';
+import { missedWhy, payeeLineName } from '@/lib/util';
 import { ModalShell } from './modal-shell';
-import { AmountSyncs, DeviceOnly } from './nostr-auth/site-settings';
+import { MenuRowFrame, OnOffBox, PageRows, RowChevron } from './menu-row';
+import { ChoiceRow, UnderRow } from './settings/parts';
+import { AmountSyncs, DEVICE_ONLY, DeviceOnly } from './nostr-auth/site-settings';
 
 /**
  * On/off switch.
@@ -24,7 +34,7 @@ import { AmountSyncs, DeviceOnly } from './nostr-auth/site-settings';
  * Local to this file rather than exported: there is exactly one consumer, and
  * the repo's rule (see the <FavHeart> note in CLAUDE.md) is to extract at two
  * surfaces, not one. Nothing reusable exists to lean on — <VideoToggle> is a
- * bespoke segmented control, <ThemeToggle> is an icon button, and the pickers
+ * bespoke segmented control, the menu's switch is a whole row, and the pickers
  * are pill rows — so a small bespoke switch is both necessary and consistent.
  * Tokens only, no new colors, no new globals.css class for a single use.
  *
@@ -106,78 +116,107 @@ function StreamSwitch({
 }
 
 /**
- * The amount and its unit, as one control. Commits on blur and Enter; never
- * touches the switch.
+ * The text of one amount field, what a commit WOULD store, and the commit.
  *
- * The unit is a picker where the static "sats / min" text used to be, rather
- * than a second toggle beside the on/off switch. An amount and its unit read as
- * one setting; two switches read as two settings that might disagree — and this
- * panel already carries an on/off switch plus, at show scope, a "use default"
- * escape.
- *
- * The two numbers are stored SEPARATELY (`bmb:stream_rate`, `bmb:stream_amount`)
- * and this component is handed whichever is in force, so switching the unit
- * never destroys the other one — the same discipline that keeps the on/off
- * switch from wiping the rate. The ceiling follows the unit too, since a
- * per-track amount is bounded differently from a per-minute rate.
- *
- * **The 16px font floor on mobile is required, not a style choice.** iOS Safari
- * zooms the whole viewport when an input smaller than 16px takes focus, and
- * this app sets no `maximumScale` (deliberately — that would kill pinch-zoom
- * for everyone). At `text-xs` the page lurched on every tap of this field and
- * scrolled the switch out of view mid-edit, which reads as the control
- * fighting you. Desktop keeps the compact size from `sm:` up. **The `<select>`
- * carries the same floor for the same reason.**
+ * The text is read by the lines around the field while the person types: read from the disk,
+ * they said the STORED number until blur, so the field said 25 over "Streams 10 sats/min"
+ * (Chad's beta screenshot, 2026-12-16).
  */
-function RateField({
-  draft,
-  mode,
-  onDraft,
-  onCommit,
-  onModeChange,
-  dimmed = false,
-  disabled = false,
-}: {
-  draft: string;
-  mode: StreamMode;
-  onDraft: (text: string) => void;
-  onCommit: () => void;
-  onModeChange: (m: StreamMode) => void;
-  dimmed?: boolean;
-  disabled?: boolean;
+function useAmountField(stored: number, min: number, max: number, following: boolean, save: (n: number) => void) {
+  const [draft, setDraft] = useState(String(stored));
+  // Another surface can change the stored number underneath us. `following` too: USE DEFAULT can
+  // be pressed with a typed number still in the field (a tap that does not blur it), and the
+  // default can be the same number, so `stored` alone would not reset the text.
+  useEffect(() => setDraft(String(stored)), [stored, following]);
+  // The same parse and clamp for the commit and for the lines. Junk or empty text shows the
+  // stored number, because that is what a commit goes back to.
+  const typed = parseRateDraft(draft, min, max);
+
+  function commit() {
+    // Following, the field is the DEFAULT's and read-only: stored, it would be a number of this
+    // show under a line that says "Follows your default". An empty or junk field reverts rather
+    // than being read as an amount: this number is paid with no prompt.
+    if (following || typed === null) return setDraft(String(stored));
+    setDraft(String(typed));
+    if (typed !== stored) save(typed);
+  }
+  // Closing the dialog with the text still in the field (×, Escape, the backdrop, Back) unmounts
+  // it with no blur. The line said "Streams 25" the whole time, so keep that promise: store it.
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []);
+  return { draft, setDraft, commit, shown: typed ?? stored };
+}
+
+/**
+ * One of the two amounts, with its own number and its own ON/OFF: "Per minute" or "Per track".
+ *
+ * One of the two at a time (Chad, 2026-12-30: "You shouldn't have both one at once"): ON here turns
+ * the other row OFF (`flip`), and both can be off. While streaming itself is off, the box of the
+ * picked row is grey and says "Picked", because a yellow ON there read as money that goes out.
+ *
+ * The number stays, and stays editable, while its switch is off: neither switch ever costs the
+ * person a number (`bmb:stream_rate`, `bmb:stream_amount`).
+ *
+ * **The 16px font floor on mobile is required, not a style choice.** iOS Safari zooms the whole
+ * viewport when an input smaller than 16px takes focus, and this app sets no `maximumScale`
+ * (deliberately — that would kill pinch-zoom for everyone). At `text-xs` the page lurched on
+ * every tap of this field and scrolled the switch out of view mid-edit, which reads as the
+ * control fighting you. Desktop keeps the compact size from `sm:` up.
+ */
+function AmountRow({ unit, field, on, idle, wide, onToggle, usd, readOnly }: {
+  unit: 'rate' | 'track';
+  field: ReturnType<typeof useAmountField>;
+  on: boolean;
+  /** Why the picked row pays nothing now: streaming itself is off, or per track finds no song. */
+  idle: string | null;
+  /** One of the two rows says "Picked": both are as wide as that, so their numbers line up. */
+  wide: boolean;
+  onToggle: () => void;
+  usd: string | null;
+  /** A show that follows the default: the number and the switch are the DEFAULT's. */
+  readOnly: boolean;
 }) {
-  // The typed text lives in <StreamRate>, not here: the line under the control
-  // and the dollar figure read it as you type. Held here, they read the STORED
-  // number until blur, so the field said 25 over "Streams 10 sats/min" (Chad's
-  // beta screenshot, 2026-12-16).
+  const page = useContext(PageRows);
+  const id = useId();
   return (
-    <span className={`inline-flex items-center gap-1.5 ${dimmed ? 'opacity-60' : ''}`}>
-      <input
-        type="text"
-        inputMode="numeric"
-        pattern="[0-9]*"
-        aria-label={mode === 'track' ? 'Sats per track' : 'Sats per minute'}
-        className="input !py-1 !px-2 !w-20 sm:!w-16 min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs text-right tabular-nums"
-        value={draft}
-        disabled={disabled}
-        onChange={(e) => onDraft(e.target.value.replace(/\D/g, ''))}
-        onBlur={onCommit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') e.currentTarget.blur();
-        }}
-      />
-      <span className="text-[11px] text-muted">sats /</span>
-      <select
-        aria-label="Streaming unit"
-        className="input !py-1 !pl-2 !pr-6 !w-auto min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs"
-        value={mode}
-        disabled={disabled}
-        onChange={(e) => onModeChange(e.target.value as StreamMode)}
-      >
-        <option value="rate">minute</option>
-        <option value="track">track</option>
-      </select>
-    </span>
+    <div data-stream-amount={unit} className={`py-2 border-b border-bone/15 ${page ? 'pl-8 min-h-14' : 'min-h-[52px]'}`}>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span id={id} className={page ? 'text-base' : 'text-sm'}>{unit === 'track' ? 'Per track' : 'Per minute'}</span>
+        {/* It wraps: at a text size of 200% the three do not fit on a phone (e2e:settings, `layout`). */}
+        <span className={`inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1 min-w-0 max-w-full ${readOnly ? 'opacity-60' : ''}`}>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            aria-label={unit === 'track' ? 'Sats per track' : 'Sats per minute'}
+            className="input !py-1 !px-2 !w-20 sm:!w-16 min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs text-right tabular-nums"
+            value={field.draft}
+            disabled={readOnly}
+            onChange={(e) => field.setDraft(e.target.value.replace(/\D/g, ''))}
+            onBlur={field.commit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
+          />
+          <span className="text-[11px] text-muted">sats</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={on}
+            aria-labelledby={id}
+            aria-describedby={on && idle ? `${id}-idle` : undefined}
+            disabled={readOnly}
+            onClick={onToggle}
+            className={`inline-flex items-center justify-end min-h-11 ${wide ? 'min-w-[4.5rem]' : 'min-w-11'}`}
+          >
+            <OnOffBox on={on} tone="bolt" idleWord={idle ? 'Picked' : undefined} />
+          </button>
+        </span>
+      </div>
+      {on && idle && <p id={`${id}-idle`} className="text-[11px] text-muted" data-stream-idle>{idle}</p>}
+      {usd && <p className="text-[11px] text-muted tabular-nums" data-stream-usd>{usd}</p>}
+    </div>
   );
 }
 
@@ -195,6 +234,8 @@ interface StreamRateView {
   globalRate: number;
   /** Shows with an explicit per-show ON override. Global scope only. */
   showsOn: number;
+  /** Show scope: what the window was opened for plays no music (`noMusicIn`). */
+  noSongs: boolean;
 }
 
 /**
@@ -210,17 +251,20 @@ interface StreamRateView {
  * expensive direction; see the notes on each.
  */
 function streamRateDescription(v: StreamRateView): string {
-  // Per-track pays when the payment TARGET changes, so a show that never
-  // switches target has nothing to trigger on and streams nothing at all.
-  // Saying so is the same obligation the global switch carries: a settings
-  // screen must never let a user believe money is moving when it isn't.
-  const trackCaveat =
-    ' Only pays on shows that switch payment target (live V4V shows, music albums) — an ordinary podcast streams nothing in this mode.';
+  // What pays nothing is named here: a settings screen must never let a user believe money
+  // is moving when it isn't. And what pays is named too: the talk of the show pays like a song.
+  // Per track is only for what plays music (Chad, 2026-12-30), so what plays none is named as well.
+  const perTrack = v.noSongs
+    ? 'Per track is only for music, and the app found no songs here, so nothing streams.'
+    : `Sends ${v.amount.toLocaleString()} sats at the end of each song, and of each part of the show between songs that runs 30 seconds or more. What you skip pays nothing. ${v.perShow
+      ? 'An episode with no songs streams nothing.'
+      : 'A show with no songs streams nothing. To stream one per minute, use ≋ STREAM on that show.'}`;
 
   if (v.following) {
     if (!v.globalOn) return 'Follows your default: streaming off.';
+    if (v.mode === 'none') return 'Follows your default: both amounts are off, so nothing streams.';
     return v.mode === 'track'
-      ? `Follows your default: ${v.amount.toLocaleString()} sats per target change, after 30 seconds.${trackCaveat}`
+      ? `Follows your default. ${perTrack}`
       : `Follows your default: ${v.globalRate.toLocaleString()} sats/min.`;
   }
   if (v.perShow && !v.on) {
@@ -241,17 +285,15 @@ function streamRateDescription(v: StreamRateView): string {
     }
     return 'Off — nothing is sent while you listen. Boosts are unaffected.';
   }
-  if (v.mode === 'track') {
-    // "each track" was wrong, and wrong in the expensive direction: what
-    // triggers a payment is the payment TARGET changing, and on a live show the
-    // host's segments between songs are targets of their own, so an interstitial
-    // earns the full amount exactly like a song. A line implying otherwise
-    // understates the hourly cost.
-    const per = `${v.amount.toLocaleString()} sats each time the paid target changes, once it has run 30 seconds`;
-    return v.perShow
-      ? `Sends ${per} on this show, overriding your default.${trackCaveat}`
-      : `Sends ${per} — every track, plus any host segment between them on a live show. Length doesn't matter beyond that: a two-minute song and a six-minute one earn the same, and anything the host flicks past earns nothing.${trackCaveat}`;
+  if (v.mode === 'none') {
+    // On, and it pays nothing: the one ON that must not read as one. A show with its own
+    // choice can still stream, so this has the same limit as "Off" above.
+    if (v.perShow) return 'Both amounts are off, so nothing streams on this show.';
+    return v.showsOn > 0
+      ? `Both amounts are off, so nothing streams by default — but ${v.showsOn === 1 ? '1 show you turned on individually still streams' : `${v.showsOn} shows you turned on individually still stream`}.`
+      : 'Both amounts are off, so nothing streams.';
   }
+  if (v.mode === 'track') return v.perShow ? `On this show, overriding your default. ${perTrack}` : perTrack;
   if (v.perShow) {
     return `Streams ${v.rate.toLocaleString()} sats/min for this show, overriding your default.`;
   }
@@ -265,11 +307,11 @@ export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous'
 /**
  * Why a receipt would NOT publish now, or `'none'`. Mirrors
  * `streamingMayPublish()` + the identity and signer gates in
- * `maybePublishReceipt`, in the order those refusals actually run. Keep the
+ * `recordBy` (lib/nostr/quiet-record-run.ts), in the order those refusals actually run. Keep the
  * two in step: a state this misses is a switch that reads ON while nothing is
  * published, which is the failure this repo keeps re-learning. One test for
  * every surface that says whether receipts publish — `<StreamReceipts>`' notice
- * and the account menu's "Nostr settings" row value — so a row cannot say
+ * and any row value that names them — so a row cannot say
  * "receipts on" over a screen that says nothing is published.
  */
 export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
@@ -277,7 +319,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
   if (!canSignUnattended()) return 'no-signer';
   if (!storage.shareNostr.get()) return 'not-posting';
   if (storage.shareNostrAs.get() === 'site') return 'anonymous';
-  if (storage.streamName.get() === 'anonymous') return 'stream-anonymous';
+  if (storage.streamName.get() !== 'name') return 'stream-anonymous';
   return 'none';
 }
 
@@ -303,14 +345,13 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * nothing is ever published is the failure this repo keeps re-learning: a
  * silent correct decision is indistinguishable from a broken one.
  *
- * **One control, two places** (the menu cleanup, Chad's design canvas,
- * 2026-12-05): the wallet's Streaming screen, as before, and the account
- * menu's "Nostr settings", beside the boost share choice it depends on
- * ("Don't post" and "Anonymous" there both withhold every receipt). Both read
- * and write the same two keys, and the two are never on screen at once (the
- * wallet is a <ModalShell> over the header). The account menu passes
- * `recheck`, its share choice: the choice changes on the SAME screen there, so
- * the notices re-read on each change, not only on a new identity. The streaming
+ * **One control, two groups of the settings page**: Wallet and payments, which
+ * a signed-out person has too, and Nostr, beside the boost share choice it
+ * depends on ("Don't post" and "Anonymous" there both withhold every receipt).
+ * Both read and write the same two keys, and the two are never on screen at
+ * once. The Nostr group passes `recheck`, its share choice: the choice changes
+ * on the SAME screen there, so the notices re-read on each change, not only on
+ * a new identity. The streaming
  * choice (`<StreamNameChoice>`) tells them itself (`subscribeStreamName`).
  *
  * **The words** were rewritten on 2026-12-06 after Chad, who added the
@@ -322,7 +363,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * lookup also lists everyone who streamed to that show"): it is why totals
  * are their own switch (`storage.streamSummaries`), and the security review
  * of #827 caught a first draft that dropped it. `tone` follows the screen:
- * yellow in the wallet, magenta on "Nostr settings".
+ * yellow on Wallet and payments, magenta on Nostr.
  */
 export const RECEIPTS_TITLE = 'Public record of my streaming payments';
 export const TOTALS_TITLE = 'Also publish a total per show or album';
@@ -332,8 +373,8 @@ type StreamReceiptsProps = { recheck?: string; tone?: SwitchTone };
 /**
  * The receipts switches, or nothing while they are PARKED
  * (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, Chad 2026-12-06). The gate is
- * here, not in each host, so "Nostr settings" and the wallet's Streaming
- * screen cannot disagree, and it is a wrapper because the switches hold state:
+ * here, not in each host, so the two groups of the settings page
+ * cannot disagree, and it is a wrapper because the switches hold state:
  * a return before their hooks would break the rules of hooks.
  */
 export function StreamReceipts(props: StreamReceiptsProps) {
@@ -429,9 +470,9 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
       )}
       {on && withheld === 'stream-anonymous' && (
         <p className="text-[11px] text-nostr mt-2">
-          Nothing is published while streamed payments are set to Anonymous. The
+          Nothing is published while streamed payments are set to {storage.streamName.get() === 'none' ? 'None' : 'Anonymous'}. The
           receipt is signed by your key, so there is no anonymous version of it
-          to send. To change it, open your wallet’s Streaming screen: “Name on
+          to send. To change it, open Settings, Wallet and payments: “Name on
           streamed payments”.
         </p>
       )}
@@ -454,8 +495,12 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
  * than the payment does is a leak that nobody sees.
  *
  * One choice for every show, so the per-show dialog shows the same one and says so.
+ *
+ * "None" is on alpha only (Chad, 2026-12-29: "Named on streaming payments also needs a "none"
+ * option", and "Yes, lightning only like boosts"). A site that finds it stored obeys it, so
+ * the button is there too: a control with no button pressed would say nothing.
  */
-function StreamNameChoice() {
+function StreamNameChoice({ page = false }: { page?: boolean }) {
   const [name, setName] = useState(() => storage.streamName.get());
   const [ephemeral, setEphemeral] = useState(() => storage.streamName.isEphemeral());
   const signedIn = useApp((st) => !!st.identity);
@@ -464,18 +509,46 @@ function StreamNameChoice() {
     setEphemeral(storage.streamName.isEphemeral());
   }), []);
 
+  const none = IS_ALPHA || name === 'none';
   const options: { value: StreamName; label: string }[] = [
     { value: 'name', label: 'My name' },
     { value: 'anonymous', label: 'Anonymous' },
+    ...(none ? [{ value: 'none' as const, label: 'None' }] : []),
   ];
+  const hidden = none ? 'Anonymous or None' : 'Anonymous';
   const typed = storage.senderName.get(null)?.trim();
-  const says = name === 'anonymous'
-    ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.`
+  const says = name === 'none'
+    ? 'Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to the people you pay.'
+    : name === 'anonymous'
+    ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.${none ? ' If part of it is for time on None, it goes out as None.' : ''}`
     : signedIn
-      ? 'Each payment shows your name and Nostr key. If part of it is for time on Anonymous, it shows neither.'
+      ? `Each payment shows your name and Nostr key. If part of it is for time on ${hidden}, it shows neither.`
       : typed
-        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on Anonymous, it shows no name.`
+        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on ${hidden}, it shows no name.`
         : `You are signed out and typed no name in a boost, so each payment says “${BRAND.senderName}” and shows no Nostr key.`;
+  const visitOnly = ephemeral && (
+    <p className="text-[11px] text-bolt/80 mt-2">
+      Storage is restricted or full — this setting works now but won&apos;t
+      survive a reload.
+    </p>
+  );
+  if (page) {
+    return (
+      <div data-stream-name={name}>
+        <ChoiceRow
+          id="stream-name"
+          label="Name on streamed payments"
+          options={options}
+          value={name}
+          onChange={(v) => storage.streamName.set(v)}
+          tone="bolt"
+          help={<>{says} For every show. Boosts have their own choice, in {signedIn ? 'Nostr' : 'the boost window'}.</>}
+        >
+          {visitOnly}
+        </ChoiceRow>
+      </div>
+    );
+  }
   return (
     <div className="mt-4" data-stream-name={name}>
       <p id="stream-name-label" className="text-[11px] uppercase tracking-widest text-muted mb-2">Name on streamed payments</p>
@@ -497,36 +570,37 @@ function StreamNameChoice() {
       <p className="text-[11px] text-muted mt-2 break-words">
         {says} For every show. Boosts have their own choice.
       </p>
-      {ephemeral && (
-        <p className="text-[11px] text-bolt/80 mt-2">
-          Storage is restricted or full — this setting works now but won&apos;t
-          survive a reload.
-        </p>
-      )}
+      {visitOnly}
     </div>
   );
 }
 
 /**
- * "Streaming sats — [on/off] [N] sats/min."
+ * "Streaming sats — [on/off]", and its two amounts: per minute and per track.
  *
- * Two scopes from one component. `podcast` omitted = the global default (the
- * wallet modal); `podcast` given = that show's override, which carries a third
+ * Two scopes from one component. `podcast` omitted = the global default
+ * (Settings › Wallet and payments, as rows of that page); `podcast` given = that show's override, which carries a third
  * state — **explicitly off, which must outrank a global rate raised later** —
  * plus a "use default" escape back to following the global.
  *
- * The rate field stays live while the switch is off, on purpose: that is what
+ * The two amounts stay live while the switch is off, on purpose: that is what
  * makes "turning it off didn't lose my number" visible, and it lets a user set
- * a rate before committing to it. The one exception is a show that FOLLOWS the
- * default: there the number and unit are the default's, read-only, and store
+ * them before committing to it. The one exception is a show that FOLLOWS the
+ * default: there both rows are the default's, read-only, and store
  * nothing; the switch gives the show its own setting.
  */
 export function StreamRate({
   podcast,
+  noSongs = false,
   onDone,
+  hasWallet = true,
 }: {
   podcast?: Podcast;
+  /** Show scope: see `StreamRateView`. */
+  noSongs?: boolean;
   onDone?: () => void;
+  /** Global scope: with no wallet, streaming that is off offers no switch, because nothing could pay. */
+  hasWallet?: boolean;
 }) {
   const showKey = podcast ? streamShowKey(podcast) : null;
 
@@ -535,8 +609,8 @@ export function StreamRate({
     globalRate: storage.streaming.getRemembered(),
     showOn: showKey ? storage.streaming.getShowOn(showKey) : null,
     showRate: showKey ? storage.streaming.getShowRemembered(showKey) : null,
-    // The unit and the per-track amount resolve show → global → default, the
-    // same chain as the rate, so the control and the engine can't disagree.
+    // Which amount is on, and the per-track one, resolve show → global → default,
+    // the same chain as the rate, so the control and the engine can't disagree.
     mode: storage.streaming.getEffectiveMode(showKey),
     amount: storage.streaming.getEffectiveAmount(showKey),
     // Only the global control needs this, and only to avoid lying — see below.
@@ -559,87 +633,58 @@ export function StreamRate({
   const on = showKey ? (following ? s.globalOn : s.showOn === true) : s.globalOn;
   const rate = showKey ? (following ? s.globalRate : s.showRate ?? s.globalRate) : s.globalRate;
 
-  function setOn(v: boolean) {
-    if (showKey) storage.streaming.setShowOn(showKey, v);
-    else storage.streaming.setOn(v);
-  }
-  function setRate(n: number) {
-    if (s.mode === 'track') {
-      if (showKey) storage.streaming.setShowAmount(showKey, n);
-      else storage.streaming.setAmount(n);
-      return;
-    }
-    if (showKey) storage.streaming.setShowRate(showKey, n);
-    else storage.streaming.setRate(n);
-  }
   function setMode(m: StreamMode) {
     if (showKey) storage.streaming.setShowMode(showKey, m);
     else storage.streaming.setMode(m);
   }
-  // The number the field shows follows the unit — two separate remembered
-  // values, so flipping back and forth never loses either.
-  const amount = s.mode === 'track' ? s.amount : rate;
-  const min = s.mode === 'track' ? STREAM_AMOUNT_MIN_SATS : 1;
-  const max = s.mode === 'track' ? STREAM_AMOUNT_MAX_SATS : STREAM_RATE_MAX_PER_MIN;
-
-  // The field's text. Another surface (the other scope's control, a second
-  // wallet-modal open) can change the stored number underneath us; re-sync
-  // when it does. `mode` is a dep because flipping the unit swaps in an
-  // entirely different remembered number.
-  const [draft, setDraft] = useState(String(amount));
-  // `following` too: USE DEFAULT can be pressed with a typed number still in
-  // the field (a tap that does not blur it), and the default's amount can be
-  // the same number, so `amount` alone would not reset the text.
-  useEffect(() => setDraft(String(amount)), [amount, s.mode, following]);
-
-  // What a commit WOULD store, through the same parse and clamp the commit
-  // uses — so the line and the dollar figure say what the blur will write.
-  // Junk or empty text previews the stored number, because that is what a
-  // commit reverts to.
-  const typed = parseRateDraft(draft, min, max);
-  const shown = typed ?? amount;
-
-  function commit() {
-    // Following, the field is the DEFAULT's and read-only: nothing it holds is
-    // this show's. Stored, it would be a per-show rate or amount the engine
-    // pays under a line that says "Follows your default".
-    if (following) {
-      setDraft(String(amount));
-      return;
-    }
-    if (typed === null) {
-      // An empty or junk field reverts rather than being read as an amount —
-      // this number is paid with no prompt.
-      setDraft(String(amount));
-      return;
-    }
-    setDraft(String(typed));
-    if (typed !== amount) setRate(typed);
+  // What a screen reader hears after a press: the other row changed with no press on it.
+  const [said, setSaid] = useState('');
+  /** ON turns the other one OFF. OFF leaves both off. */
+  function flip(unit: 'rate' | 'track') {
+    const next = s.mode === unit ? 'none' : unit;
+    setMode(next);
+    keepTyped();
+    // Counted after the press: a show that is on by itself and has no choice of its own went off with this.
+    setSaid(next === 'none' ? (!showKey && storage.streaming.showsExplicitlyOn() ? 'Both amounts are off by default. A show that you turned on can still stream.' : 'Both amounts are off, so nothing streams.')
+      : s.mode === 'none' ? ''
+      : unit === 'track' ? 'Per minute is now off.' : 'Per track is now off.');
   }
-
-  // Closing the dialog with the text still in the field (×, Escape, the
-  // backdrop, Back) unmounts it with no blur. The line said "Streams 25" the
-  // whole time, so keep that promise: store it.
-  const commitRef = useRef(commit);
-  commitRef.current = commit;
-  useEffect(() => () => commitRef.current(), []);
+  function setOn(v: boolean) {
+    if (showKey) storage.streaming.setShowOn(showKey, v);
+    else storage.streaming.setOn(v);
+    keepTyped();
+  }
+  const minute = useAmountField(rate, 1, STREAM_RATE_MAX_PER_MIN, following, (n) => {
+    if (showKey) storage.streaming.setShowRate(showKey, n);
+    else storage.streaming.setRate(n);
+  });
+  const track = useAmountField(s.amount, STREAM_AMOUNT_MIN_SATS, STREAM_AMOUNT_MAX_SATS, following, (n) => {
+    if (showKey) storage.streaming.setShowAmount(showKey, n);
+    else storage.streaming.setAmount(n);
+  });
+  /** A tap on an iPhone does not take the focus out of a field, so there is no blur: a press on a
+   *  switch stores the numbers that the lines around it already say. */
+  function keepTyped() {
+    minute.commit();
+    track.commit();
+  }
 
   const description = streamRateDescription({
     perShow: !!showKey,
     following,
     on,
     mode: s.mode,
-    rate: s.mode === 'rate' ? shown : rate,
-    amount: s.mode === 'track' ? shown : s.amount,
+    rate: minute.shown,
+    amount: track.shown,
     globalOn: s.globalOn,
     globalRate: s.globalRate,
     showsOn: s.showsOn,
+    noSongs,
   });
 
-  // The dollar figure after the unit: for the number in the field, in the
-  // field's unit, whatever the switch says — the cost of THIS setting.
+  // The dollar figure of each amount: for the number in its field, whatever the
+  // switches say — the cost of THIS setting.
   const usdPerBtc = useBtcUsd(true);
-  const usd = streamUsdLabel(s.mode, shown, usdPerBtc);
 
   // A show that is explicitly OFF looks identical to one that is merely off,
   // yet it is the one state the global switch cannot undo — so it reads as
@@ -648,58 +693,91 @@ export function StreamRate({
   // hatch, since [Use default] is the only way out and nothing said so.
   const pinnedOff = !!showKey && !following && !on;
 
+  // Following, both rows are the DEFAULT's, shown so the user sees what this
+  // show does. Editable, a typed number had nowhere honest to go: a bare
+  // per-show rate hid behind "Follows your default", and an override pinned the
+  // show ON past a later global OFF from one keystroke. The switch above is the
+  // way to give a show its own setting.
+  // "Pays nothing" is a promise, and the default cannot make it while a show is on by itself.
+  const idle = on ? null
+    : showKey ? 'Streaming is off for this show, so this pays nothing.'
+    : s.showsOn > 0 ? 'Streaming is off by default, but a show that you turned on can still use this.'
+    : 'Streaming is off, so this pays nothing.';
+  // Not while it is off: then that is the reason.
+  const songless = on && noSongs && s.mode === 'track';
+  const rows = useRef<HTMLDivElement>(null);
+  /** The way out of "nothing streams" for a show that plays no music, also while it follows the default. */
+  function streamPerMinute() {
+    storage.streaming.setShowMode(showKey!, 'rate');
+    storage.streaming.setShowOn(showKey!, true);
+    keepTyped();
+    setSaid('This show now streams per minute.');
+    // The button goes away with this press, so the focus goes to the row that it turned on.
+    setTimeout(() => rows.current?.querySelector<HTMLElement>('[data-stream-amount="rate"] [role="switch"]')?.focus(), 0);
+  }
+  const trackIdle = idle ?? (songless ? 'The app found no songs here, so this pays nothing.' : null);
+  const wide = s.mode === 'rate' ? !!idle : s.mode === 'track' && !!trackIdle;
+  const amounts = (
+    <>
+      <AmountRow unit="rate" field={minute} on={s.mode === 'rate'} idle={idle} wide={wide} onToggle={() => flip('rate')} usd={streamUsdLabel('rate', minute.shown, usdPerBtc)} readOnly={following} />
+      <AmountRow unit="track" field={track} on={s.mode === 'track'} idle={trackIdle} wide={wide} onToggle={() => flip('track')} usd={streamUsdLabel('track', track.shown, usdPerBtc)} readOnly={following} />
+      <p role="status" className="sr-only" data-stream-said>{said}</p>
+    </>
+  );
+
+  if (!showKey) {
+    // Not "no wallet, no switch" alone: streaming that is ON must always offer its OFF.
+    if (!hasWallet && !on) {
+      return <MenuRowFrame id="streaming" glyph="≋" glyphClass="text-bolt" label="Streaming sats" value="Pays a show while you listen. Connect a wallet to use it." />;
+    }
+    return (
+      <div data-stream-settings>
+        <MenuRowFrame
+          id="streaming"
+          role="switch"
+          checked={on}
+          onClick={() => setOn(!on)}
+          glyph="≋"
+          glyphClass="text-bolt"
+          label="Streaming sats"
+          value={description}
+          note={DEVICE_ONLY ? <span data-device-only>This switch: this device only</span> : undefined}
+          // On with both amounts off sends nothing, so it is not lit either.
+          trailing={<OnOffBox on={on} tone="bolt" idleWord={on && s.mode === 'none' ? 'On' : undefined} />}
+        />
+        {amounts}
+        <div className="pl-8"><AmountSyncs ownAmount={false} /></div>
+        {s.ephemeral && (
+          <UnderRow>
+            <p className="text-[11px] text-bolt">
+              Storage is restricted or full — this setting works now but won&apos;t survive a reload.
+            </p>
+          </UnderRow>
+        )}
+        <StreamNameChoice page />
+        <StreamReceipts />
+      </div>
+    );
+  }
+
   return (
     <div>
-      <p className="text-[11px] uppercase tracking-widest text-muted mb-2">
-        {podcast ? 'Stream this show' : 'Streaming sats'}
-      </p>
+      <p className="text-[11px] uppercase tracking-widest text-muted mb-2">Stream this show</p>
       <div className="flex flex-wrap items-center gap-3">
-        {showKey && (
-          <button
-            type="button"
-            onClick={() => storage.streaming.setShowOn(showKey, null)}
-            aria-pressed={following}
-            className={`btn-ghost !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px] ${
-              following ? '!border-bolt text-bolt' : ''
-            }`}
-          >
-            Use default
-          </button>
-        )}
-        <StreamSwitch on={on} onChange={setOn} dimmed={following} />
-        {/* The number and the unit sync, on or off never does; for one show nothing does. */}
+        <button
+          type="button"
+          onClick={() => storage.streaming.setShowOn(showKey, null)}
+          aria-pressed={following}
+          className={`btn-ghost !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px] ${
+            following ? '!border-bolt text-bolt' : ''
+          }`}
+        >
+          Use default
+        </button>
+        <StreamSwitch on={on} onChange={setOn} dimmed={following || songless || (on && s.mode === 'none')} />
+        {/* The amounts sync, this switch never does; for one show nothing does. */}
         <DeviceOnly />
-        <RateField
-          draft={draft}
-          mode={s.mode}
-          onDraft={setDraft}
-          onCommit={commit}
-          onModeChange={setMode}
-          dimmed={following}
-          // Following, the number and the unit are the DEFAULT's, shown so
-          // the user sees what this show does. Editable, a typed number had
-          // nowhere honest to go: a bare per-show rate hid behind "Follows
-          // your default", and an override pinned the show ON past a later
-          // global OFF from one keystroke. The switch is the way to give a
-          // show its own setting.
-          disabled={following}
-        />
-        {usd && (
-          <span
-            className={`text-[11px] text-muted tabular-nums whitespace-nowrap ${following ? 'opacity-60' : ''}`}
-            data-stream-usd
-          >
-            {usd}
-          </span>
-        )}
       </div>
-      <AmountSyncs ownAmount={!!showKey && !following} />
-      {s.ephemeral && (
-        <p className="text-[11px] text-bolt/80 mt-2">
-          Storage is restricted or full — this setting works now but won&apos;t
-          survive a reload.
-        </p>
-      )}
       <p className={`text-[11px] mt-2 ${pinnedOff ? 'text-nostr' : 'text-muted'}`}>
         {description}
         {pinnedOff && (
@@ -707,7 +785,7 @@ export function StreamRate({
             {' '}
             <button
               type="button"
-              onClick={() => storage.streaming.setShowOn(showKey!, null)}
+              onClick={() => storage.streaming.setShowOn(showKey, null)}
               className="btn-inline hover:text-bone"
             >
               Follow my default instead
@@ -715,8 +793,20 @@ export function StreamRate({
           </>
         )}
       </p>
+      {songless && (
+        <button type="button" onClick={streamPerMinute} className="btn-ghost mt-2 !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px]">
+          Stream this show at {minute.shown.toLocaleString()} sats/min
+        </button>
+      )}
+      <div ref={rows} className="mt-2 border-t border-bone/15">{amounts}</div>
+      <AmountSyncs ownAmount={!following} />
+      {s.ephemeral && (
+        <p className="text-[11px] text-bolt/80 mt-2">
+          Storage is restricted or full — this setting works now but won&apos;t
+          survive a reload.
+        </p>
+      )}
       <StreamNameChoice />
-      {!showKey && <StreamReceipts />}
       {onDone && (
         <button
           onClick={onDone}
@@ -760,8 +850,11 @@ export function StreamRate({
  * The dialog names the SHOW. It can be opened from the player while a
  * different show is on screen, and the switch inside changes spending for
  * whatever this names.
+ *
+ * `noSongs` = `noMusicIn` of what the surface shows: the item, with the answer about its windows,
+ * or all items of the show.
  */
-export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boolean) {
+export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boolean, noSongs: boolean) {
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   const button = enabled && podcast ? (
@@ -770,7 +863,7 @@ export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boo
       onClick={() => setOpen(true)}
       className="btn-ghost btn-compact"
       aria-haspopup="dialog"
-      title="Stream sats per minute while this show plays"
+      title="Stream sats while this show plays"
     >
       ≋ STREAM
     </button>
@@ -785,7 +878,7 @@ export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boo
         {/* Keyed by the show: a dialog that stays open while the show
             changes remounts, so a typed number is stored to the show it was
             typed for (the close-flush in <StreamRate> runs on unmount). */}
-        <StreamRate key={streamShowKey(podcast)} podcast={podcast} onDone={close} />
+        <StreamRate key={streamShowKey(podcast)} podcast={podcast} noSongs={noSongs} onDone={close} />
       </div>
     </ModalShell>
   ) : null;
@@ -833,6 +926,38 @@ function sentClause(s: StreamingStatus): string {
   return 'nothing was sent';
 }
 
+/** The amount that is on, for the meter. */
+function amountNow(s: StreamingStatus): { unit: 'rate' | 'track'; sats: number; label: string } {
+  return s.mode === 'track'
+    ? { unit: 'track', sats: s.amountPerTrack, label: `${s.amountPerTrack.toLocaleString()} sats/track` }
+    : { unit: 'rate', sats: s.ratePerMin, label: `${s.ratePerMin.toLocaleString()} sats/min` };
+}
+
+const ENDS = { track: 'the track ends', part: 'this part ends', show: 'the show ends' };
+/** Per track, why no amount is named: "0 sats accrued · next in 10m" promised a payment that never came. */
+const IDLE: Record<StreamIdle, string> = {
+  channel: "waiting for the show's live channel, nothing is counted yet",
+  payee: 'nobody to pay for this part yet',
+  paid: 'this part is paid already',
+  nothing: 'nothing to pay for this part',
+  music: 'per track is only for music, and this has no songs. To stream it per minute: the ⋯ menu, then ≋\u00a0STREAM',
+  nosong: 'per track is only for music, so this part pays only if a song comes next',
+};
+
+/**
+ * What is owed, and what the block that plays adds to it at its end. The two are never one
+ * number: "0 sats accrued" for a whole song, and then 100 sats go out, reads as a payment that
+ * nobody announced.
+ */
+function owedText(s: StreamingStatus): string {
+  const sats = (n: number) => `${n.toLocaleString()} sat${n === 1 ? '' : 's'}`;
+  // Only "no songs" can stand beside sats that wait: minutes from before the change to per track.
+  if (s.idle) return `${s.accruedSats ? `${sats(s.accruedSats)} accrued · ` : ''}${IDLE[s.idle]}`;
+  if (!s.endSats) return `${sats(s.accruedSats)} accrued`;
+  const ends = s.settlesOnBlockChange ? 'the block changes' : ENDS[s.ends];
+  return `${s.accruedSats ? `${sats(s.accruedSats)} accrued · ` : ''}${sats(s.endSats)} when ${ends}`;
+}
+
 export function StreamMeter({ className = '' }: { className?: string }) {
   const [status, setStatus] = useState(streamingStatus);
 
@@ -847,15 +972,12 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   // makes no price request.
   const live = status.active && status.ratePerMin > 0;
   const usdPerBtc = useBtcUsd(live);
-  const usd = live
-    ? streamUsdLabel(
-        status.mode,
-        status.mode === 'track' ? status.amountPerTrack : status.ratePerMin,
-        usdPerBtc,
-      )
-    : null;
+  const now = amountNow(status);
+  // Per track in an item without music. "Streaming" beside a sum would say that money goes out.
+  const songless = status.idle === 'music';
+  const usd = live && !songless ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
-  if (!status.active && !status.lastError) return null;
+  if (!status.active && !status.lastError && !status.short) return null;
 
   const mins = Math.ceil(status.msUntilSettle / 60_000);
   // A resolved rate of 0 means streaming is OFF for what's playing, so the only
@@ -866,28 +988,19 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   // show still streaming at 10 that had merely given up, which is the one
   // distinction this line has to make.
   const off = status.ratePerMin === 0;
-  const amountLabel =
-    status.mode === 'track'
-      ? `${status.amountPerTrack.toLocaleString()} sats/track`
-      : `${status.ratePerMin} sats/min`;
   return (
     <div className={`text-[11px] ${className}`}>
-      <span className="text-bolt">
+      <span className={songless ? 'text-muted' : 'text-bolt'}>
         {off
           ? '≋ streaming off for this show'
+          : songless
+          ? '≋ not streaming'
           : status.active
-            ? `≋ streaming ${amountLabel}`
-            : `≋ streaming paused · ${amountLabel}`}
+            ? `≋ streaming ${now.label}`
+            : `≋ streaming paused · ${now.label}`}
       </span>
       {usd && <span className="text-muted tabular-nums" data-stream-usd> {usd}</span>}
-      {/* Track mode with nothing to pay for. The rate path always accrues, so a
-          rising number is its own proof it's working; this mode can sit at zero
-          forever on a show with no per-track splits, and silence there reads as
-          "working" too. */}
-      {status.trackModeIdle && (
-        <span className="text-muted"> · no per-track splits on this show — nothing is sent</span>
-      )}
-      {status.active && !status.trackModeIdle && (
+      {status.active && (
         <span className="text-muted">
           {/* Naming the track is the visible proof that a music show's
               per-track value splits are being followed — otherwise "streaming"
@@ -903,17 +1016,24 @@ export function StreamMeter({ className = '' }: { className?: string }) {
               className="inline-block w-4 h-4 rounded-sm object-cover align-text-bottom mr-1 ml-1"
             />
           )}
-          {status.currentTrack && <> · to <span className="text-bone">{status.currentTrack}</span></>}
+          {/* A window for a guest or for another podcast has a name too, and per track it gets nothing here. */}
+          {status.currentTrack && !songless && <> · to <span className="text-bone">{status.currentTrack}</span></>}
           {' · '}
-          {status.accruedSats} sat{status.accruedSats === 1 ? '' : 's'} accrued
+          {owedText(status)}
           {status.settling
             ? ' · sending…'
+            /* `owedText` names the moment and the sum of a block that pays at its end, or why there is none. */
+            : status.endSats || status.idle
+            ? null
             /* A live block settles when the host moves on, which is minutes
                sooner than the interval — so showing the interval countdown
                answers "when does my money move?" with a number that is almost
                never the answer. Name the edge instead. */
             : status.settlesOnBlockChange
               ? ' · sends when the block changes'
+              // Per track, nothing goes out while nothing is owed.
+              : status.mode === 'track' && !status.accruedSats
+              ? null
               : status.msUntilSettle > 0
                 ? ` · next in ${mins}m`
                 : ' · due'}
@@ -940,6 +1060,8 @@ export function StreamMeter({ className = '' }: { className?: string }) {
                 : null}
         </div>
       )}
+      {/* Not a warning: the others got theirs and streaming goes on, so it has no colour of its own. */}
+      {status.short && <div className="text-muted mt-0.5 break-words" data-stream-short>{status.short}</div>}
     </div>
   );
 }
@@ -963,12 +1085,14 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
   useEffect(() => subscribeStreaming(() => setS(streamingStatus())), []);
   const live = s.active && s.ratePerMin > 0;
   const usdPerBtc = useBtcUsd(live);
-  const usd = live
-    ? streamUsdLabel(s.mode, s.mode === 'track' ? s.amountPerTrack : s.ratePerMin, usdPerBtc)
-    : null;
+  const now = amountNow(s);
+  const songless = s.idle === 'music';
+  const usd = live && !songless ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
-  // Costs a streaming-off user nothing at all.
-  if (!s.active && !s.stopped && !s.lastError) return null;
+  // Costs a streaming-off user nothing at all. Per track in an item without music is off too: this
+  // mark says that money goes out, and the fullscreen player's line says why none does. Minutes from
+  // before the change to per track still go out, so the mark stays until they are sent.
+  if ((!s.active || (songless && !s.accruedSats && !s.settling)) && !s.stopped && !s.lastError) return null;
 
   // The failure state is never hidden at any width — it's the one thing a user
   // has to be able to see.
@@ -993,22 +1117,22 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
     <span
       className={`text-[11px] text-bolt shrink-0 tabular-nums ${roomForNote ? 'hidden sm:inline' : ''} ${s.settling ? 'animate-bolt' : ''}`}
       title={
-        (s.mode === 'track'
-          ? `Streaming ${s.amountPerTrack.toLocaleString()} sats/track`
-          : `Streaming ${s.ratePerMin} sats/min`)
+        (songless ? 'Not streaming' : `Streaming ${now.label}`)
         + (usd ? ` ${usd}` : '')
-        + ` · ${s.accruedSats} accrued`
-        + (s.currentTrack ? ` · to ${s.currentTrack}` : '')
+        + ` · ${owedText(s)}`
+        + (s.currentTrack && !songless ? ` · to ${s.currentTrack}` : '')
         + (s.settling ? ' · sending…' : '')
       }
     >
-      ≋ {s.accruedSats}
+      {/* Per track, nothing is owed before the end: a bare 0 for a whole song says that it is free. With
+          no amount to come either (a gap, a part that is paid, a silent channel) the mark stands alone. */}
+      {s.mode === 'track' && !s.accruedSats ? (s.endSats ? `≋ ${s.endSats.toLocaleString()}/track` : '≋') : `≋ ${s.accruedSats}`}
     </span>
   );
 }
 
 /**
- * The wallet modal's Streaming row: what the GLOBAL control says, in a few
+ * The one line about streaming in the wallet window and in the settings list: what the GLOBAL control says, in a few
  * words, read from the same keys `<StreamRate>` reads and re-read on the same
  * `subscribeStreamRate`. A row value is a claim about money. "off" while shows
  * the listener turned on one by one still stream would be the confident wrong
@@ -1017,13 +1141,12 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
  */
 export function useStreamingSummary(): string {
   const read = () => {
-    if (storage.streaming.isOn()) {
-      return storage.streaming.getEffectiveMode(null) === 'track'
-        ? `on · ${storage.streaming.getEffectiveAmount(null).toLocaleString()} sats/track`
-        : `on · ${storage.streaming.getRemembered().toLocaleString()} sats/min`;
-    }
     const shows = storage.streaming.showsExplicitlyOn();
-    return shows > 0 ? `off · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : 'off';
+    const pays = amountWords();
+    if (storage.streaming.isOn() && pays) return `on · ${pays}`;
+    // On with both amounts off pays nothing, so it does not say "on" alone.
+    const off = storage.streaming.isOn() ? 'on, both amounts off' : 'off';
+    return shows > 0 ? `${off} · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : off;
   };
   const [text, setText] = useState(read);
   useEffect(() => subscribeStreamRate(() => setText(read())), []);
@@ -1031,15 +1154,65 @@ export function useStreamingSummary(): string {
 }
 
 /**
- * The `bmb:streamed:<npub>` log and its total, read the way `<StreamedLog>` reads
- * it. Shared with the wallet modal's Streamed row, so the row's count and sum
- * are the log's own and cannot drift from the screen it opens.
+ * The line under the menu's switch. It says what ON pays before the press, and it never says
+ * "nothing" while a show with its own setting still streams, whatever the switch says.
  */
-export function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]; total: number } {
-  // Read at mount, not only in the effect: the wallet modal remounts its rows on
-  // every return to the first screen, and a first render of `[]` said "none yet"
-  // for a frame over a log that has entries. The modal never renders on the
-  // server (it mounts on a press), so this reads no storage during SSR.
+function menuRowWords(on: boolean, pays: string, shows: number): string {
+  const n = `${shows} ${shows === 1 ? 'show' : 'shows'}`;
+  if (!pays) return shows > 0 ? `Both amounts are off, but ${n} still ${shows === 1 ? 'streams' : 'stream'}` : 'Both amounts are off: pays nothing';
+  if (on) return `Pays ${pays}`;
+  return `When on: ${pays}${shows > 0 ? `. Already on for ${n}` : ''}`;
+}
+
+/** What the default pays: "10 sats/min" or "100 sats/track", or '' with both amounts off. */
+function amountWords(): string {
+  const mode = storage.streaming.getMode();
+  if (mode === 'none') return '';
+  return mode === 'track'
+    ? `${storage.streaming.getAmountRemembered().toLocaleString()} sats/track`
+    : `${storage.streaming.getRemembered().toLocaleString()} sats/min`;
+}
+
+/**
+ * "Streaming sats" in the account menu (Chad, 2026-12-29: "We also have room to add some other
+ * main items that a user might need quickly"). THE SAME stored switch as the first row of
+ * `<StreamRate>`, never a second one. A press can start payments, so the line under it says
+ * what ON pays before the press, and what it pays after it.
+ *
+ * Only for a wallet that was there when the menu opened: a row that comes in while the menu
+ * is open (a wallet that reconnects at a page load) would move under a finger.
+ */
+export function StreamMenuRow() {
+  const [, bump] = useState(0);
+  useWalletChange(() => bump((n) => n + 1));
+  useEffect(() => subscribeStreamRate(() => bump((n) => n + 1)), []);
+  const [hadWallet] = useState(() => !!pickRail());
+  if (!hadWallet || !pickRail()) return null;
+  const on = storage.streaming.isOn();
+  return (
+    <MenuRowFrame
+      id="streaming"
+      role="menuitemcheckbox"
+      checked={on}
+      onClick={() => storage.streaming.setOn(!on)}
+      glyph="≋"
+      glyphClass="text-bolt"
+      label="Streaming sats"
+      value={menuRowWords(on, amountWords(), storage.streaming.showsExplicitlyOn())}
+      note={storage.streaming.isEphemeral() ? 'Not saved: a reload undoes it.' : undefined}
+      trailing={<OnOffBox on={on} tone="bolt" />}
+    />
+  );
+}
+
+/**
+ * The `bmb:streamed:<npub>` log and its total, for the row
+ * "Streamed so far" and the list it opens.
+ */
+function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]; total: number } {
+  // Read at mount, not only in the effect: a first render of `[]` says "none yet" for a frame
+  // over a log that has entries. The settings page draws its groups after the mount, so this
+  // reads no storage on the server.
   const [entries, setEntries] = useState<StreamedEntry[]>(() => storage.streamed.get(npub));
   const sentRef = useRef(streamingStatus().sessionSentSats);
 
@@ -1068,52 +1241,127 @@ export function useStreamedLog(npub?: string | null): { entries: StreamedEntry[]
  * is the question a listener actually has. It also records the failure that
  * stopped streaming for an item, so "why is nothing being sent?" is answerable.
  */
-export function StreamedLog({ npub, defaultExpanded = false }: {
-  npub?: string | null;
-  /** Open on mount: the wallet modal's Streamed screen holds nothing else. */
-  defaultExpanded?: boolean;
-}) {
+export function StreamedRow({ npub }: { npub?: string | null }) {
   const { entries, total } = useStreamedLog(npub);
-  const [expanded, setExpanded] = useState(defaultExpanded);
-
-  if (entries.length === 0) return null;
-
+  const [open, setOpen] = useState(false);
+  const none = entries.length === 0;
   return (
-    <div>
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="w-full text-[11px] uppercase tracking-widest text-bone/60 mb-2 flex items-center justify-between gap-2 hover:text-bone"
-      >
-        <span>
-          Streamed ({entries.length}) · {total.toLocaleString()} sats
-        </span>
-        <span aria-hidden className="text-bone/60">{expanded ? '▾' : '▸'}</span>
-      </button>
-      {expanded && (
-        <ul className="space-y-1.5 max-h-48 overflow-y-auto">
-          {entries.map((e, i) => (
-            <li
-              key={`${e.ts}-${i}`}
-              className={`flex items-center gap-2 text-xs ${e.ok ? '' : 'text-nostr'}`}
-              title={e.ok ? undefined : e.error}
-            >
-              <span className="truncate flex-1 min-w-0">
-                {e.podcastTitle}
-                {e.episodeTitle && <span className="text-muted"> · {e.episodeTitle}</span>}
-              </span>
-              <span className={`shrink-0 tabular-nums ${e.ok ? 'text-bolt' : ''}`}>
-                {e.ok ? `${e.sats.toLocaleString()} sats` : 'failed'}
-              </span>
-              {/* timeAgo takes unix SECONDS; StreamedEntry.ts is unix MS.
-                  Getting this wrong doesn't throw — every row would just
-                  silently render a 1970 date. */}
-              <span className="shrink-0 text-muted">{timeAgo(Math.floor(e.ts / 1000))}</span>
-            </li>
-          ))}
-        </ul>
+    <>
+      <MenuRowFrame
+        id="streamed"
+        glyph="◷"
+        glyphClass="text-bolt"
+        label="Streamed so far"
+        value={none ? 'None yet on this device' : `${entries.length} · ${total.toLocaleString()} sats`}
+        onClick={none ? undefined : () => setOpen(!open)}
+        expanded={open}
+        controls="streamed-log"
+        trailing={none ? undefined : <RowChevron open={open} />}
+      />
+      {open && !none && (
+        <UnderRow>
+          <ul id="streamed-log" data-streamed-log className="space-y-1.5">
+            {entries.map((e, i) => (
+              <li
+                key={`${e.ts}-${i}`}
+                className={`flex items-center gap-2 text-xs ${e.ok ? '' : 'text-nostr'}`}
+                title={e.ok ? undefined : e.error}
+              >
+                <span className="truncate flex-1 min-w-0">
+                  {e.podcastTitle}
+                  {e.episodeTitle && <span className="text-muted"> · {e.episodeTitle}</span>}
+                </span>
+                <span className={`shrink-0 tabular-nums ${e.ok ? 'text-bolt' : ''}`}>
+                  {e.ok ? `${e.sats.toLocaleString()} sats` : 'failed'}
+                </span>
+                {/* timeAgo takes unix SECONDS; StreamedEntry.ts is unix MS.
+                    Getting this wrong doesn't throw — every row would just
+                    silently render a 1970 date. */}
+                <span className="shrink-0 text-muted">{timeAgo(Math.floor(e.ts / 1000))}</span>
+              </li>
+            ))}
+          </ul>
+        </UnderRow>
       )}
-    </div>
+    </>
+  );
+}
+
+/** One receiver of the list: all that it missed. */
+interface MissedLine { name: string; sats: number; times: number; where: string[]; why: string; ts: number }
+function missedLines(shares: readonly MissedShare[]): MissedLine[] {
+  const byReceiver = new Map<string, MissedLine>();
+  // Newest first, so the first share of a receiver says why, and when it was the last time.
+  for (const m of shares) {
+    const { to, sats, bucket } = missedParts(m)!;
+    const { item, payees, savedMs } = m.balance;
+    const where = [item!.podcast.title, payees?.[bucket]?.title].filter(Boolean).join(' · ') || 'a show';
+    const key = [to.address, to.customKey, to.customValue].join('|');
+    const line = byReceiver.get(key) ?? { name: payeeLineName(to as Parameters<typeof payeeLineName>[0]), sats: 0, times: 0, where: [], why: missedWhy(m.why), ts: savedMs };
+    line.sats += sats;
+    line.times += m.times;
+    if (!line.where.includes(where)) line.where.push(where);
+    byReceiver.set(key, line);
+  }
+  return [...byReceiver.values()].sort((a, b) => b.sats - a.sats);
+}
+
+/**
+ * The shares of streamed payments that did not arrive, and one button that tries them all one time (alpha).
+ *
+ * One button for the whole list, and none for each line: after the press the list is empty, whatever came of it,
+ * and the screen says so one time (Chad, 2027-01-01). Nothing missed and nothing to say: no box at all.
+ */
+export function MissedRow({ npub }: { npub?: string | null }) {
+  const [shares, setShares] = useState<MissedShare[]>([]);
+  const [{ trying, said }, setStatus] = useState(missedStatus);
+  useEffect(() => {
+    const read = () => { setShares(storage.streamMissed.list(npub)); setStatus(missedStatus()); };
+    read();
+    return subscribeStreaming(read);
+  }, [npub]);
+  useEffect(() => forgetTried, []);
+  if (!shares.length && !trying && !said) return null;
+
+  const lines = missedLines(shares);
+  const sats = (n: number) => `${n.toLocaleString()} sat${n === 1 ? '' : 's'}`;
+  const clear = () => { storage.streamMissed.take(npub); forgetTried(); setShares([]); setStatus(missedStatus()); };
+  return (
+    <>
+      <MenuRowFrame
+        id="missed"
+        glyph="↻"
+        glyphClass="text-bolt"
+        label="Did not arrive"
+        value={trying ? 'Trying them again…' : lines.length ? `${sats(lines.reduce((n, l) => n + l.sats, 0))} · ${lines.length} recipient${lines.length === 1 ? '' : 's'}` : 'The list is empty'}
+      />
+      <UnderRow>
+        {lines.length > 0 && (
+          <ul data-missed-list className="space-y-2.5">
+            {lines.map((l, i) => (
+              <li key={i} className="text-xs">
+                <span className="flex items-baseline gap-2">
+                  <span className="truncate flex-1 min-w-0">{l.name}</span>
+                  <span className="shrink-0 tabular-nums text-bolt">{sats(l.sats)}</span>
+                </span>
+                <span className="block text-muted break-words">
+                  {l.where[0]}{l.where.length > 1 && ` and ${l.where.length - 1} more`} · {l.why} · {l.times > 1 && `${l.times} times, last `}{timeAgo(Math.floor(l.ts / 1000))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p role="status" data-missed-said className={`text-xs break-words ${said && lines.length ? 'mt-3' : ''}`}>{said}</p>
+        {lines.length > 0 && (
+          <>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-bolt min-h-11 disabled:opacity-40" disabled={trying} onClick={() => tryMissedAgain(npub ?? null)}>Try all again once</button>
+              <button type="button" className="btn-ghost min-h-11 disabled:opacity-40" disabled={trying} onClick={clear}>Clear</button>
+            </div>
+            <p className="mt-2 text-[11px] text-muted">Each one is tried one time. After that the list is empty, also when it fails again.</p>
+          </>
+        )}
+      </UnderRow>
+    </>
   );
 }

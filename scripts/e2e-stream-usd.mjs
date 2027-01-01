@@ -25,6 +25,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { streamUsdLabel } from '../lib/stream-cost.ts';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOTS = process.env.SHOTS ?? '';
@@ -84,30 +85,35 @@ const key = async (k, code = k, vk = 0) => {
   }
 };
 const TOP = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1)`;
-const FIELD = `${TOP}?.querySelector('input[aria-label^="Sats per"]')`;
-const UNIT = `${TOP}?.querySelector('select[aria-label="Streaming unit"]')`;
-/** What the control says, all at once. */
+const WALLET_PAGE = `document.querySelector('[data-settings-group="wallet"]')`;
+/** The row that the section types in: "Per minute" ('rate') or "Per track" ('track'). */
+let unit = 'rate';
+const part = (sel, u = unit) => `(${TOP} ?? ${WALLET_PAGE})?.querySelector('[data-stream-amount="${u}"] ${sel}')`;
+const field = () => part('input');
+/** What the control says, all at once: the number and the cost of `unit`'s row, and which rows are on. */
 const view = () => js(`(() => {
-  const d = ${TOP}; if (!d) return null;
-  const f = d.querySelector('input[aria-label^="Sats per"]');
-  const usd = d.querySelector('[data-stream-usd]');
+  const d = ${TOP} ?? ${WALLET_PAGE}; if (!d) return null;
   const line = [...d.querySelectorAll('p')].find((p) => /stream|sends|follows|off/i.test(p.textContent) && !/^stream this show$|^streaming sats$/i.test(p.textContent.trim()));
-  return { field: f?.value ?? null, unit: d.querySelector('select[aria-label="Streaming unit"]')?.value ?? null,
-    usd: usd ? usd.textContent.trim() : null, line: line ? line.textContent.replace(/\\s+/g, ' ').trim() : null };
+  return { field: ${field()}?.value ?? null, usd: ${part('[data-stream-usd]')}?.textContent.trim() ?? null,
+    on: ['rate', 'track'].filter((u) => d.querySelector('[data-stream-amount="' + u + '"] [role="switch"]')?.getAttribute('aria-checked') === 'true').join(),
+    line: line ? line.textContent.replace(/\\s+/g, ' ').trim() : null };
 })()`);
 /** Type one character at a time into the field, without leaving it. */
 async function typeInto(text, { clear = true } = {}) {
-  await js(`(() => { const f = ${FIELD}; f.focus();
+  await js(`(() => { const f = ${field()}; f.focus();
     if (${clear}) f.select(); else f.setSelectionRange(f.value.length, f.value.length); })()`);
   if (clear) await key('Backspace', 'Backspace', 8);
   for (const ch of text) { await send('Input.insertText', { text: ch }); await wait(30); }
   await wait(150);
 }
-const setUnit = (v) => js(`(() => { const s = ${UNIT};
-  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, ${JSON.stringify(v)});
-  s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+/** This amount on, by its own switch, which turns the other one off; the section then types in that row. */
+async function only(u) {
+  if (!await js(`${part('[role="switch"]', u)}.getAttribute('aria-checked') === 'true'`)) await tap(part('[role="switch"]', u));
+  await wait(200);
+  unit = u;
+}
 const stored = () => js(`JSON.stringify(Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream')).sort().map((k) => [k, localStorage.getItem(k)])))`);
-const overflow = () => js(`(() => { const d = ${TOP}; const card = d?.querySelector('[tabindex="-1"]') || d;
+const overflow = () => js(`(() => { const d = ${TOP} ?? ${WALLET_PAGE}; const card = d?.querySelector('[tabindex="-1"]') || d;
   return { page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     card: card ? card.scrollWidth - card.clientWidth : null }; })()`);
 const label = (mode, sats) => streamUsdLabel(mode, sats, price);
@@ -124,7 +130,7 @@ async function openShowDialog() {
   await tap(SHOW_MORE);
   await until(() => js(`!!(${STREAM_TILE})`), 15000);
   await tap(STREAM_TILE);
-  return until(() => js(`!!(${FIELD})`), 10000);
+  return until(() => js(`!!(${field()})`), 10000);
 }
 const noDialog = () => js(`document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])').length === 0`);
 async function closeDialog() {
@@ -189,10 +195,9 @@ await phone();
 await wait(300);
 
 // ---------------------------------------------------------------------------
-section('3. The unit: per track shows the cost of one payment, never an hour');
+section('3. Per track: the cost of one payment, never an hour');
 // ---------------------------------------------------------------------------
-await setUnit('track');
-await wait(300);
+await only('track');
 v = await view();
 console.log(`  ${JSON.stringify(v)}`);
 t.equal('track: the field shows the per-track amount', v.field, '100');
@@ -207,10 +212,9 @@ v = await view();
 t.equal('typed "250": the cost is for 250', v.usd, label('track', 250));
 await key('Enter', 'Enter', 13);
 await wait(200);
-await setUnit('rate');
-await wait(300);
+await only('rate');
 v = await view();
-t.equal('back to minute: 25 comes back, with its cost', [v.field, v.usd], ['25', label('rate', 25)]);
+t.equal('back to per minute: its 25 was never lost, with its cost', [v.on, v.field, v.usd], ['rate', '25', label('rate', 25)]);
 
 // ---------------------------------------------------------------------------
 section('4. Edge cases: empty, over the ceiling, a close with no blur');
@@ -241,36 +245,35 @@ t.equal('...and 31 is stored', await showRate(), '31');
 await openShowDialog();
 
 // ---------------------------------------------------------------------------
-section('5. Following the default: the number and the unit are the default\'s, read-only');
+section('5. Following the default: the numbers and the switches are the default\'s, read-only');
 // ---------------------------------------------------------------------------
 // Editable there, a typed number either hid as a bare per-show rate behind
 // "Follows your default", or (as an override) pinned the show ON past a later
 // global OFF from one keystroke. The switch gives a show its own setting.
 const showKeys = async () => Object.keys(JSON.parse(await stored())).filter((k) => /^bmb:stream_[a-z]+:/.test(k));
-const locked = () => js(`(() => { const f = ${FIELD}, u = ${UNIT}; return !!f && !!u && f.disabled && u.disabled; })()`);
+const locked = () => js(`(() => { const all = [...${TOP}.querySelectorAll('[data-stream-amount] input, [data-stream-amount] button')]; return all.length === 4 && all.every((e) => e.disabled); })()`);
 async function followingCase(defaultOn) {
   const word = defaultOn ? 'ON' : 'OFF';
   await tap(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT')`);
   await wait(300);
   v = await view();
   console.log(`  ${JSON.stringify(v)}`);
-  t.ok(`default ${word}, USE DEFAULT: the field and the unit cannot be edited`, await locked());
+  t.ok(`default ${word}, USE DEFAULT: neither amount and neither switch can be edited`, await locked());
   t.ok(`...the line says "Follows your default"`, /^Follows your default/.test(v.line ?? ''), v.line);
   t.ok(`...${defaultOn ? 'and names the default\'s 10 sats/min' : 'streaming off'}`,
     defaultOn ? /10 sats\/min/.test(v.line ?? '') : /streaming off/.test(v.line ?? ''), v.line);
   t.equal('...the field shows the default\'s 10, with its cost', [v.field, v.usd], ['10', label('rate', 10)]);
   t.equal('...and no per-show key is stored', await showKeys(), []);
-  await js(`(() => { const f = ${FIELD}; f.focus(); })()`);
+  await js(`(() => { const f = ${field()}; f.focus(); })()`);
   await send('Input.insertText', { text: '7' });
   await wait(200);
   t.equal('...typing there changes nothing', [(await view()).field, await showKeys()], ['10', []]);
 }
 // A typed number still in the field when USE DEFAULT is pressed, with no blur
 // (an iOS tap may not blur), then a close with no blur either. Per track, with
-// the DEFAULT also per track at the same amount, so after USE DEFAULT the unit
+// the DEFAULT also per track at the same amount, so after USE DEFAULT the switches
 // and the number in force are unchanged and nothing else resets the text.
-await setUnit('track');
-await wait(300);
+await only('track');
 await typeInto('100');
 await key('Enter', 'Enter', 13);
 await wait(200);
@@ -278,7 +281,7 @@ await closeDialog();
 await js(`localStorage.setItem('bmb:stream_mode', 'track')`);
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await openShowDialog();
-t.equal('the show per track at 100, the default per track at 100', [(await view()).unit, (await view()).field], ['track', '100']);
+t.equal('the show per track at 100, the default per track at 100', [(await view()).on, (await view()).field], ['track', '100']);
 await typeInto('500');
 await js(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT').click()`);
 await wait(300);
@@ -287,6 +290,7 @@ await js(`${TOP}.querySelector('button[aria-label="Close"]').click()`);
 t.ok('...the × closes it with no blur', await until(noDialog, 5000));
 t.equal('...and NOTHING is stored for the show: no per-show amount under "Follows your default"', await showKeys(), []);
 await js(`localStorage.removeItem('bmb:stream_mode')`);
+unit = 'rate';
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await openShowDialog();
 await followingCase(false);
@@ -309,32 +313,17 @@ await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await until(() => js(`!!(${SHOW_MORE})`), 30000);
 
 // ---------------------------------------------------------------------------
-section('6. The global default, in the wallet: the same figure');
+section('6. The global default, in Settings: the same figure');
 // ---------------------------------------------------------------------------
-// Signed out, the wallet opens from the Sign in menu's "Connect wallet" row.
-const SIGN_IN = `[...document.querySelectorAll('button')].find((b) => /^Sign in/.test(b.textContent.trim()))`;
-const CONNECT_ROW = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /Connect wallet/.test(b.textContent))`;
-const WALLET_BTN = `document.querySelector('button[aria-label="Manage Lightning wallet"], button[aria-label="Connect Lightning wallet"], button[aria-label="Wallet connecting"]')`;
-async function openWallet() {
-  await js(`scrollTo(0, 0)`);
-  await wait(300);
-  if (await tap(WALLET_BTN)) return;
-  await tap(SIGN_IN);
-  await until(() => js(`!!(${CONNECT_ROW})`), 5000);
-  await tap(CONNECT_ROW);
-}
-await openWallet();
-const connected = `!!${TOP}?.querySelector('[data-wallet-row="streaming"]')`;
-await until(() => js(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent)) || ${connected}`), 10000);
-if (!(await js(connected))) {
-  await js(`[...${TOP}.querySelectorAll('button')].find((b) => /webln/i.test(b.textContent))?.click()`);
-  await until(noDialog, 10000);
-  await openWallet();
-  await until(() => js(connected), 10000);
-}
-await js(`${TOP}?.querySelector('[data-wallet-row="streaming"]')?.click()`);
-t.ok('the wallet\'s Streaming screen opens, with the GLOBAL control',
-  await until(() => js(`!!(${FIELD}) && /Streaming sats/i.test(${TOP}.textContent) && !/Stream this show/i.test(${TOP}.textContent)`), 5000));
+// The streaming controls want a wallet: the WebLN stand-in, from the page's own row.
+await goSettings(js, 'wallet');
+await js(`document.querySelector('[data-menu-row="wallet"]')?.click()`);
+const WEBLN = `[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
+await until(() => js(`!!(${WEBLN})`), 10000);
+await js(`${WEBLN}?.click()`);
+await until(noDialog, 10000);
+t.ok('Settings, Wallet and payments has the GLOBAL control',
+  await until(() => js(`!${TOP} && !!(${field()}) && /Streaming sats/i.test(${WALLET_PAGE}.textContent) && !/Stream this show/i.test(${WALLET_PAGE}.textContent)`), 5000));
 await typeInto('25');
 v = await view();
 console.log(`  ${JSON.stringify(v)}`);

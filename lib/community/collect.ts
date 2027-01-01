@@ -109,7 +109,7 @@ export function defaultCollectConfig(): CollectConfig {
     switches: collectSwitches(process.env),
     lists: COLLECT_APP_LISTS,
     relays: COLLECT_RELAYS,
-    viewerUrl: (process.env.PODPING_VIEWER_URL ?? '').trim().replace(/\/+$/, '') || null,
+    viewerUrl: (process.env.PODPING_VIEWER_URL ?? '').trim().replace(/(^|[^/])\/+$/, '$1') || null,
   };
 }
 

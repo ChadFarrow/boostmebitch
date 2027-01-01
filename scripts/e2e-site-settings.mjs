@@ -18,6 +18,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome } from './cdp.mjs';
 import { AU, SHOTS, TRIGGER, closeHost, item, makeSigner, openDevice, own, person, runWorlds, show, worldTime } from './two-devices.mjs';
 import { finalizeEvent, nip44 } from 'nostr-tools';
+import { goSettings, openFineTune, postCell } from './settings-nav.mjs';
 
 const print = (l) => console.log(l);
 const browser = await launchChrome({ name: 'sitesettings', args: ['--disable-gpu'], autoplay: true, clock: true });
@@ -82,10 +83,10 @@ async function world(section) {
       rec: async (p = d.p) => JSON.parse((await d.ls(`bmb:site_settings:${p.npub}`)) ?? 'null'),
       joined: (p = d.p) => till(async () => (await d.rec(p))?.joined === true, 20000),
       quiet: (p = d.p) => till(async () => { const r = await d.rec(p); return r?.joined && !r.wait.length; }, 20000),
-      async menu() { if (!(await js(`!!document.querySelector('[data-menu-row]')`))) { await tap(TRIGGER); await until(`!!${row('theme')}`, 8000); } },
-      async close() { await escape(); if (await js(`!!document.querySelector('[data-menu-row]')`)) await tap(TRIGGER); await wait(150); },
-      /** A press on a row of the account menu: theme, spam, new-badge. */
-      async flip(id) { await d.menu(); await press(row(id)); await wait(150); await d.close(); },
+      /** Back to the page before the settings. */
+      close: () => d.leave(),
+      /** A press on a row of Settings › General: theme, spam, new-badge. */
+      async flip(id) { await goSettings(js, 'general'); await press(row(id)); await wait(150); await d.close(); },
       theme: () => js(`document.documentElement.dataset.theme ?? 'dark'`),
       card: () => js(`${CARD}?.innerText ?? ''`),
       state: () => js(`${CARD}?.getAttribute('data-site-settings') ?? null`),
@@ -126,10 +127,10 @@ async function world(section) {
       await wait(8000);
       t.equal('then it is quiet: no answer from the computer', [notes().length, phone.s.calls.length, mac.s.calls.length], [1, 2, 1]);
       await mac.settings();
-      await mac.press(mac.button('Anonymous')); await mac.press(`document.querySelector('[data-nostr-send="playlists"]')`);
+      await openFineTune(mac.js); await mac.press(postCell('boosts', 'Anonymous')); await mac.press(postCell('playlists', 'My feed'));
       t.ok('the choices of "Nostr settings" too', await till(() => val(me, 'postAs') === 'site' && val(me, 'sendPlaylists') === true, 15000), await mac.said());
-      await phone.settings(); await phone.front();
-      t.ok('a screen that is open shows them', await till(() => phone.js(`document.querySelector('[data-nostr-send="playlists"]')?.getAttribute('aria-checked') === 'true'`), 15000), await phone.said());
+      await phone.settings(); await phone.front(); await openFineTune(phone.js);
+      t.ok('a screen that is open shows them', await till(() => phone.js(`!!${postCell('playlists', 'My feed')}?.querySelector(':checked') && !!${postCell('boosts', 'Anonymous')}?.querySelector(':checked')`), 15000), await phone.said());
       t.equal('the shared note was never touched', held(me, SHARED)?.id, shared.id);
       t.equal('only the note of alpha went out', [...new Set(arrived.map(dOf))], [D]);
     },
@@ -216,7 +217,7 @@ async function world(section) {
       await phone.settings();
       t.ok('...and is counted', /[12] changes? waits?\./.test(await phone.card()), await phone.card());
       const place = await phone.js(`document.querySelector('[data-now-sync]')?.innerText ?? ''`);
-      t.ok('"Keep my place" is off here, and says why', /Off here. Your other devices have it on/.test(place) && (await phone.ls(`bmb:now_sync:${me.npub}`)) === null, place);
+      t.ok('"Keep my place" is off here, and says why', /Your other devices have it on/.test(place) && (await phone.ls(`bmb:now_sync:${me.npub}`)) === null, place);
       phone.s.delay = 0; phone.s.calls.length = 0;
       await phone.press(phone.button('SYNC NOW'));
       t.ok('the next press sends them all', await till(() => val(me, 'newCount') === false, 15000), await phone.said());
@@ -266,7 +267,7 @@ async function world(section) {
       await phone.close(); reads = 0; phone.s.calls.length = 0;
       await phone.flip('theme'); await wait(8000); await phone.open(); await wait(4000);
       t.equal('no read, no request, no note', [reads, phone.s.calls.length, notes().length], [0, 0, 0]);
-      await phone.settings(); await phone.press(phone.button('REMOVE FROM NOSTR'));
+      await phone.settings(); await phone.press(phone.row('copies')); await phone.press(phone.button('REMOVE FROM NOSTR'));
       t.ok('it empties the note of alpha', await till(() => held(me)?.content === '', 15000), await phone.said());
       t.ok('...and says that the favorites choice stays', /stays on Nostr/.test(await phone.js(`document.querySelector('[data-settings-remove]')?.innerText ?? ''`)));
       t.equal('the shared note stays', held(me, SHARED)?.id, shared.id);
@@ -424,7 +425,7 @@ async function world(section) {
       t.equal('...and the box says so', await mac.state(), 'self');
 
       me = person(); await mac.start(me, { on: false }); await mac.settings(); await mac.press(`document.querySelector('[data-nostr-reset]')`);
-      t.ok('RESET TO DEFAULTS turns "App settings" on, and reads at once', await mac.joined(), await mac.said());
+      t.ok('RESET TO DEFAULTS turns "My settings" on, and reads at once', await mac.joined(), await mac.said());
 
       me = person(); await mac.start(me, { extra: { 'bmb:now_playing': open1['bmb:now_playing'] } }); await mac.joined();
       const rate = () => mac.js(`${AU}?.playbackRate`); const control = (l) => mac.press(`[...document.querySelectorAll('button[aria-label="${l}"]')].find((b) => b.offsetParent)`);
@@ -516,7 +517,7 @@ async function world(section) {
       t.ok('a setting of the phone reaches the computer', await till(() => val(me, 'theme') === 'light', 15000) && (await mac.front(), await till(async () => (await mac.theme()) === 'light')), await mac.said());
       t.equal('...the switch of the queue does not, and nothing goes on the list from there', [await sw(mac), await queue(mac), Object.keys(set(me)).filter((n) => /queue/i.test(n))], [null, [8], []]);
       await mac.settings();
-      t.ok('its row says so', /this switch: this device only/.test(await mac.js(`${Q}?.innerText ?? ''`)), await mac.js(`${Q}?.innerText ?? ''`));
+      t.ok('its row says so', /Each device needs this switch on/.test(await mac.js(`${Q}?.innerText ?? ''`)), await mac.js(`${Q}?.innerText ?? ''`));
       await mac.close();
       t.ok('it comes on there by a press there', await turnOn(mac), await mac.said());
       t.ok('...and the queue is one', await till(async () => same(await queue(mac), [1, 2, 3, 4, 5, 6, 7, 8]), 20000) && (await phone.front(), await till(async () => same(await queue(phone), [1, 2, 3, 4, 5, 6, 7, 8]), 20000)), `${await queue(phone)} ${await queue(mac)}`);

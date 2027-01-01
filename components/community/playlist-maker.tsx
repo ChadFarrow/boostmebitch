@@ -300,7 +300,7 @@ export function PlaylistMaker() {
   const name = identity?.profile?.display_name || identity?.profile?.name || (npub ? `${npub.slice(0, 12)}…` : '');
   const owner = npub ?? GUEST;
   const ready = formOwner === owner;
-  // "Also send to Nostr": one value with the switch on "Nostr settings" (lib/use-nostr-send.ts).
+  // "Also send to Nostr": one value with the switch on Settings › Nostr (lib/use-nostr-send.ts).
   const [sendOn, setSendOn, sendVisitOnly] = useNostrSend('playlists', npub);
   // Where the box shows: an account's RSS playlist, new or its own edit. Not signed out, not
   // under the browser's own key, not a Nostr-only playlist (that is its own choice above).
@@ -446,7 +446,7 @@ export function PlaylistMaker() {
         if (!live) return;
         if (r.state === 'deleted') { setDeleted('nostr-gone'); setFormOwner(owner); return; }
         if (r.state !== 'found') {
-          setLoadError(r.state === 'unreadable' ? 'The relays did not answer. Reload the page to try again.' : 'We could not find that playlist on the relays.');
+          setLoadError(m.cannotTell(r) ? 'The relays did not answer. Reload the page to try again.' : 'We could not find that playlist on the relays.');
           setFormOwner(owner);
           return;
         }
@@ -1381,7 +1381,7 @@ export function PlaylistMaker() {
           </fieldset>
         )}
         {/* "Also send to Nostr" (Chad, 2026-12-20): off until the account ticks it, then it
-            stays ticked for every next playlist. The switch on "Nostr settings" is the
+            stays ticked for every next playlist. The switch on Settings › Nostr is the
             same value. The save on this site works either way. */}
         {boxShown && (
           <label className="mb-3 flex min-h-[24px] cursor-pointer items-start gap-2 text-sm" data-testid="nostr-send">

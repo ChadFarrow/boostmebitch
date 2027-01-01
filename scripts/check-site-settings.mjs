@@ -92,6 +92,21 @@ eq('...but not after a time from a wrong clock', changeAt(NOW, [1, AHEAD]), NOW)
 
 console.log('\n4. A note is input');
 eq('its text comes back', readNote(noteText({ zap: [900, NOW] }, 'alpha', 'App')), { zap: [900, NOW] });
+// "None" on streamed sats. A tab from before 2026-12-29 knows 'name' and 'anonymous' only, drops
+// any other value and would go on with the name. So the note says Anonymous, and a mark beside it.
+{
+  const none = noteText({ streamName: ['none', NOW], zap: [900, NOW] }, 'alpha', 'App');
+  const set = JSON.parse(none).set;
+  eq('"None" in the note: an older version reads Anonymous', set.streamName, ['anonymous', NOW]);
+  eq('...and this one reads None, with no mark left over', readNote(none), { streamName: ['none', NOW], zap: [900, NOW] });
+  const from = (o) => readNote(JSON.stringify({ v: 1, site: 'alpha', app: 'App', set: { ...set, ...o } }));
+  eq('...also after an older version sent it on unread', from({ zap: [21, NOW + 5] }).streamName, ['none', NOW]);
+  eq('an older version chose My name later: the old mark says nothing', from({ streamName: ['name', NOW + 5] }), { streamName: ['name', NOW + 5], zap: [900, NOW] });
+  eq('...or Anonymous later', from({ streamName: ['anonymous', NOW + 5] }).streamName, ['anonymous', NOW + 5]);
+  eq('a mark that is not true says nothing', from({ streamNone: [1, NOW] }).streamName, ['anonymous', NOW]);
+  eq('a record that an older tab wrote from that note is None too', readRecord(JSON.stringify({ ...freshRecord(), joined: true, doc: { streamName: ['anonymous', NOW], streamNone: [true, NOW] } })).doc, { streamName: ['none', NOW] });
+  eq('a mark alone is no choice', readNote(JSON.stringify({ v: 1, set: { streamNone: [true, NOW] } })), {});
+}
 eq('a field from a newer version is carried on', readNote(noteText({ zap: [900, NOW], glow: [{ a: 1 }, NOW] }, 'alpha', 'App')), { zap: [900, NOW], glow: [{ a: 1 }, NOW] });
 eq('...and through a change here', changed({ ...freshRecord(), joined: true, doc: readDoc({ glow: [[1], 5] }) }, 'theme', 'light', NOW).doc, { glow: [[1], 5], theme: ['light', NOW] });
 eq('...and is not applied', valueOf({ glow: [1, 5] }, 'glow', find), undefined);
@@ -114,13 +129,13 @@ console.log('\n5. The limits of each value are those of the screen');
 const good = {
   theme: ['light', 'dark'], speed: PLAYBACK_RATES, boost: [null, boostMin, 5000], boostAll: [boostMin], zap: [boostMin], from: ['Ann?'], rail: ['nwc', 'spark', 'webln'],
   streamRate: [1, STREAM_RATE_MAX_PER_MIN], streamAmount: [STREAM_AMOUNT_MIN_SATS, STREAM_AMOUNT_MAX_SATS], streamUnit: ['rate', 'track'],
-  postBoosts: [true, false], postAs: ['self', 'site'], streamName: ['name', 'anonymous'], sendPlaylists: [true], postClipVideos: [false], hideSpam: [true], newCount: [false],
+  postBoosts: [true, false], postAs: ['self', 'site'], streamName: ['name', 'anonymous', 'none'], sendPlaylists: [true], hideSpam: [true], newCount: [false],
   favView: ['recent/all/all', 'az/feeds/~music', 'recent/items/podcast'], place: [true, false],
 };
 const bad = {
   theme: ['blue', 1, null], speed: [0, 1.51, 99, '1', NaN], boost: [boostMin - 1, 1.5, -5, '500', 1e300], boostAll: [0], zap: [true], from: ['', 'x'.repeat(101), 5, 'a\nb'], rail: ['cash', null],
-  streamRate: [0, STREAM_RATE_MAX_PER_MIN + 1, 1.5, '10'], streamAmount: [STREAM_AMOUNT_MIN_SATS - 1, STREAM_AMOUNT_MAX_SATS + 1], streamUnit: ['hour'],
-  postBoosts: [1, 'true'], postAs: ['other'], streamName: ['', 'site'], sendPlaylists: [null], postClipVideos: ['1'], hideSpam: [0], newCount: [2],
+  streamRate: [0, STREAM_RATE_MAX_PER_MIN + 1, 1.5, '10'], streamAmount: [STREAM_AMOUNT_MIN_SATS - 1, STREAM_AMOUNT_MAX_SATS + 1], streamUnit: ['hour', 'both', 'none', null],
+  postBoosts: [1, 'true'], postAs: ['other'], streamName: ['', 'site'], sendPlaylists: [null], hideSpam: [0], newCount: [2],
   favView: ['recent', 'new/all/all', 'az/all/<b>', 'az/all/'], place: ['on'],
 };
 const fields = fieldsOf(L);
@@ -141,6 +156,29 @@ eq('...and not about the same one', meet({ ...dfl, streamRate: 10 }, { streamRat
   const names = (...a) => unsettled(...a, find).map((d) => d.name);
   eq('after the meeting too: a streaming device that agreed on no amount is asked', unsettled(there, rate(10), [], f, find), [{ name: 'streamRate', label: 'Streaming, each minute', there: '500 sats', here: '10 sats' }]);
   eq('...not one that agreed, one that does not stream, the same amount, or another setting', [names(there, rate(10), f, f), names(there, rate(10), [], []), names(there, rate(500), [], f), names(note, dfl, [], f)], [[], [], [], []]);
+}
+{
+  // Per minute and per track, both off (2026-12-29): the main switch under another name, so it
+  // stays on its device. A value of another device over it would start payments here.
+  const off = { ...dfl, streamUnit: 'none' }; const f = ['streamRate', 'streamAmount', 'streamUnit'];
+  const track = { streamUnit: ['track', NOW - 50] };
+  eq('both amounts off is not sent', begin({ ...off, zap: 500 }, null, true, NOW, find).doc.streamUnit, undefined);
+  eq('...and does not take the place of what the other devices say, with either answer', [true, false].map((keep) => begin(off, track, keep, NOW, find).doc.streamUnit), [track.streamUnit, track.streamUnit]);
+  eq('...and asks no question that no answer could settle', [meet(off, track, find, f), unsettled(track, off, [], f, find)], [{ ask: false, differs: [] }, []]);
+  eq('a device that streams per minute is asked before another one makes it pay per track', unsettled(track, dfl, [], f, find), [{ name: 'streamUnit', label: 'Streaming pays', there: 'per track', here: 'per minute' }]);
+  // "Both at once" was a choice for some days from 29 December 2026. A note or a disk can
+  // still say it, and an older build can say it again. It is per minute, with its own time, so it
+  // is no change here, asks nothing of a device that streams per minute, and is not sent again.
+  const both = { streamUnit: ['both', NOW - 50] }; const minute = { streamUnit: ['rate', NOW - 50] };
+  eq('"both" of an older version is per minute, from a note and from the disk', [readNote(JSON.stringify({ v: 1, set: both })), readRecord(JSON.stringify({ ...freshRecord(), joined: true, doc: both })).doc], [minute, minute]);
+  eq('...and is no change and no question', (() => {
+    const theirs = readNote(JSON.stringify({ v: 1, set: both }));
+    return [join(minute, theirs, [], NOW), unsettled(theirs, dfl, [], f, find), meet(dfl, theirs, find, f).ask];
+  })(), [{ ...join(minute, minute, [], NOW) }, [], false]);
+  eq('a word that a version does not know is not taken, and is carried on', (() => {
+    const theirs = { streamUnit: ['hour', NOW - 50] };
+    return [valueOf(theirs, 'streamUnit', find), begin(dfl, theirs, true, NOW, find).doc.streamUnit, join({}, theirs, [], NOW).doc.streamUnit];
+  })(), [undefined, ['hour', NOW - 50], ['hour', NOW - 50]]);
 }
 eq('...takes the note, and sends nothing', begin(dfl, note, false, NOW, find), { doc: note, wait: [] });
 const phone = { ...dfl, theme: 'light', zap: 500, boost: 300 };
@@ -212,7 +250,9 @@ eq('streaming on with the default there already is no choice of an amount', /qui
 const store = src('lib/storage.ts'); const nameWrites = [...store.matchAll(/(quietly\(\(\) => \{ )?safeSet\(KEYS\.streamName, (streamNameNow\(\)|kept)\)/g)];
 eq('...nor is the name that stays when a boost choice changes', nameWrites.map((m) => !!m[1]), [true, true]);
 eq('...nor a signer test that a person stops', /if \(state === 'on'\) placeChosen\(npub, false\);/.test(src('lib/use-nostr-sync.ts')), true);
-eq('"Anonymous" does not wait for the engine', /name in WAITS && !\(name === 'streamName' && v === 'anonymous'\)/.test(run), true);
+eq('both amounts off here: nothing comes over it, nothing "waits" for it, and an answer does not send it', [
+  /if \(staysHere\(name, here\)\) continue;/.test(run), /!staysHere\(n, here\) && !asks/.test(run), /if \(!staysHere\(name, v\)\) r = changed\(/.test(run)], [true, true, true]);
+eq('"Anonymous" and "None" do not wait for the engine', /name in WAITS && !\(name === 'streamName' && \(v === 'anonymous' \|\| v === 'none'\)\)/.test(run), true);
 eq('no :has in a selector: an older Firefox throws on it', /:has\(\[/.test(run + src('components/nostr-auth/site-settings.tsx')), false);
 eq('no sound starts, and nothing is paid', /setPlaying|togglePlay|\.play\(|isPlaying: true|sendBoost|payInvoice|keysend/.test(run + noteFile), false);
 eq('Amber is never asked by itself', /return kind !== 'amber' && /.test(noteFile), true);

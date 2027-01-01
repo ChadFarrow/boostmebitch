@@ -5,6 +5,9 @@
  *
  *   splitAtPosition   — which <podcast:valueTimeSplit> window covers this second
  *   splitTrackAndHost — how the amount divides between the track and the show
+ *   boostShares, payeeLine — the shares and the payees that the BOOST sheet's
+ *                       header names when a live block mixes the song's payees
+ *                       and the show's; the legs of such a block
  *   trackSharePct     — the track's percent that the splits row and the BOOST
  *                       sheet's header print, which must match those sats
  *   payableSplit      — who a leg can actually pay once it is that small
@@ -56,9 +59,9 @@
  */
 import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
-  redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, boostNoteTrack,
+  redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, isProvenSong, noMusicIn, playsMusic, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
-  trackSharePct, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
+  trackSharePct, boostShares, payeeLine, payeeWeight, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -601,6 +604,83 @@ check('a window that DOES declare music is auto',
 check('an album leg stays auto under a chapter block',
   streamAction(ALBUM, { blockType: 'chapter' }), 'auto');
 
+// ── isProvenSong — what pays per track however short it is ───────────────────
+// What is no proven song must have played for 30 seconds, so a wrong yes here charges 100 sats
+// for a photo of ten seconds, and a wrong no charges nothing for a short song.
+// The windows are real ones: Lightning Thrashes 111 (medium on the remote feed only, as on
+// every marker measured) and Bowl After Bowl's 7,220 s of the Podcasting 2.0 show.
+console.log('\nisProvenSong — only what the code can prove is music');
+{
+  const window = (o) => ({ split: { remoteItem: { feedGuid: 'f', itemGuid: 'i', ...o.item }, feedMedium: o.feedMedium, ...('parent' in o ? { parentFeedGuid: o.parent } : {}) }, blockType: o.blockType });
+  for (const [why, args, want] of [
+    ['talk is no song', [TALK, false], false],
+    ['a show with no medium is no song', [{}, false], false],
+    ['an album\'s item is one', [ALBUM, false], true],
+    ['a playlist\'s item is one', [PLAYLIST, false], true],
+    ['a list of podcast episodes is not music', [{ medium: 'podcastL' }, false], false],
+    ['a LIVE show on a music feed is not one song', [ALBUM, true], false],
+    ['a window whose feed says music', [TALK, false, window({ feedMedium: 'music' })], true],
+    ['…whatever the case', [TALK, false, window({ feedMedium: 'Music' })], true],
+    ['a window whose feed says podcast (a cross-promotion)', [TALK, false, window({ feedMedium: 'podcast' })], false],
+    ['a window that nobody says anything about', [TALK, false, window({})], false],
+    ['a window that the host calls music', [TALK, false, window({ item: { medium: 'music' } })], true],
+    ['a feed that names the PUBLISHER and not the album proves nothing', [TALK, false, window({ feedMedium: 'music', parent: 'album' })], false],
+    ['…nor when the album is known to have no guid', [TALK, false, window({ feedMedium: 'music', parent: null })], false],
+    ['a Split Kit song', [TALK, true, window({ blockType: 'music' })], true],
+    ['…whatever the case', [TALK, true, window({ blockType: 'MUSIC' })], true],
+    ['a promo is the host\'s', [TALK, true, window({ blockType: 'chapter' })], false],
+    ['…also on a music feed', [ALBUM, true, window({ blockType: 'chapter' })], false],
+    ['…also when it names a music feed', [TALK, true, window({ blockType: 'chapter', feedMedium: 'music', item: { medium: 'music' } })], false],
+    ['the show\'s default block is not a song', [TALK, true, window({ blockType: 'podcast' })], false],
+    ['a live block of no kind proves nothing', [TALK, true, window({})], false],
+  ]) check(why, isProvenSong(...args), want);
+
+  // ── playsMusic, noMusicIn — which items the amount per track is for ────────
+  // Chad, 2026-12-30: "This per track setting should only apply to Podcast that play music. And then
+  // anything that doesn't... play music should just be a per minute if the user wants." A wrong yes
+  // pays 100 sats at the end of a talk show, and a wrong no pays the artists of a music show nothing.
+  console.log('\nplaysMusic — an item with music in it');
+  const FEED = { feedGuid: 'f', itemGuid: 'i' };
+  for (const [why, args, want] of [
+    ['a podcast with no windows', [TALK, false, []], false],
+    ['an album', [ALBUM, false, []], true],
+    ['a playlist', [PLAYLIST, false, []], true],
+    ['a list of podcast episodes', [{ medium: 'podcastL' }, false, []], false],
+    ['a podcast with one song in it', [TALK, false, [window({ feedMedium: 'podcast' }), window({ feedMedium: 'music' })]], true],
+    ['...also when that song leads to the publisher\'s feed', [TALK, false, [window({ feedMedium: 'publisher' })]], true],
+    ['...also when the host alone calls it music', [TALK, false, [window({ item: { medium: 'music' }, feedMedium: 'podcast' })]], true],
+    ['windows that say no medium, as on 3,461 of 3,461 measured', [TALK, false, [window({})]], true],
+    ['a share of an interview for another podcast', [TALK, false, [window({ feedMedium: 'podcast' })]], false],
+    ['...as the host says it, with no answer of the lookup', [TALK, false, [window({ item: { medium: 'podcast' } })]], false],
+    ['a share for a guest, in a window that names no track', [TALK, false, [{ split: {} }]], false],
+    ['a live show before its first block', [TALK, true, []], false],
+    ['a live show with a promo and a photo', [TALK, true, [window({ blockType: 'chapter' }), window({ blockType: 'podcast' })]], false],
+    ['...also when the promo names a feed with no medium', [TALK, true, [window({ blockType: 'chapter', item: FEED })]], false],
+    ['...and then a song', [TALK, true, [window({ blockType: 'chapter' }), window({ blockType: 'music' })]], true],
+    ['a song that the feed of a live show names, with no channel', [TALK, true, [window({})]], true],
+    ['a live block that rewrites the payee and names no track', [TALK, true, [{ split: {} }]], false],
+    ['a live show on a music feed', [ALBUM, true, []], true],
+  ]) check(why, playsMusic(...args), want);
+  console.log('\nnoMusicIn — what the window of a show says beside "Per track"');
+  const read = (o) => ({ guid: 'e', value: null, ...o });
+  const songs = [{ startTime: 0, duration: 60, remotePercentage: 100, remoteItem: FEED }];
+  for (const [why, args, want] of [
+    ['an episode with no songs', [TALK, [read()]], true],
+    ['...one with songs', [TALK, [read({ valueTimeSplits: songs })]], false],
+    ['a show of which one episode has songs', [TALK, [read(), read({ valueTimeSplits: songs }), read()]], false],
+    ['an album', [ALBUM, [read()]], false],
+    ['an episode whose feed was not read says nothing', [TALK, [read({ value: undefined })]], false],
+    ['a live show can still play a song', [TALK, [read(), read({ liveStatus: 'live' })]], false],
+    ['no show, and a show with no episodes yet', [null, [read()]], false],
+    ['...the second', [TALK, []], false],
+    // The feed's own list names no medium. Only the answer about it does (`/api/value-splits`), and the engine reads that.
+    ['a talk show that points at another podcast, before the answer', [TALK, [read({ valueTimeSplits: songs })], null], false],
+    ['...and with it: no songs', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast' }]], true],
+    ['...also when that podcast takes no payments, and beside a share that names no track', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast', value: undefined }, { startTime: 90, duration: 9, remotePercentage: 50 }]], true],
+    ['...but one song in it is music', [TALK, [read({ valueTimeSplits: songs })], [{ ...songs[0], feedMedium: 'podcast' }, { ...songs[0], feedMedium: 'music' }]], false],
+    ['a feed that nobody could read the medium of may be music', [TALK, [read({ valueTimeSplits: songs })], songs], false],
+  ]) check(why, noMusicIn(...args), want);
+}
 
 // ── boostedFeedGuid ─────────────────────────────────────────────────────────
 // The feed a boost names for the track it pays (`remote_feed_guid`, and the
@@ -1523,6 +1603,83 @@ for (const v of SHARE_VECTORS) {
     const { trackSats } = splitTrackAndHost({ totalSats: total, remotePercentage: v.args[0], hostRecipientCount: v.args[1] ? 3 : 0 });
     check(`${v.label} — ${total} sats: the leg is the printed share`, trackSats, Math.floor((total * trackSharePct(...v.args)) / 100));
   }
+}
+
+// ── boostShares, payeeLine — a live block that mixes the song's payees and the show's ──
+// Homegrown Hits 165, 2026-12-31, off the show's channel: no `settings.split`, and
+// seven destinations, the show's own 50/49/1 at 1% and the song's four at 99%. The
+// header said that the song got 100%. Names and weights are the block's; the
+// addresses are stand-ins.
+const payee = (name, split, n, extra = {}) => ({ name, type: 'node', address: `02${String(n).padStart(2, '0').repeat(32)}`, split, ...extra });
+const MIX_SHOW = [payee('MaryKateUltra', 50, 11), payee('DuhLaurien', 49, 12), payee('BoostAfterBoost', 1, 13, { customKey: '696969', customValue: 'bab' })];
+const MIX_BLOCK = [
+  payee('MaryKateUltra', 0.5, 11), payee('DuhLaurien', 0.49, 12), payee('BoostAfterBoost', 0.01, 13, { customKey: 696969, customValue: 'bab' }),
+  payee('longy', 77.22, 21), payee('nmnu', 19.8, 22), payee('MSP 2.0', 0.99, 23), payee('Podcastindex.org', 0.99, 24),
+];
+const SONG_ONLY = MIX_BLOCK.slice(3);
+const MIX_VECTORS = [
+  { label: 'the channel\'s block of HGH 165 → the song 99, the show\'s three inside', args: { block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '99|3' },
+  { label: '…also when it says 100 in words', args: { remotePercentage: 100, block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '99|3' },
+  { label: '…a block that names its share keeps it', alsoNaive: true, args: { remotePercentage: 91, block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '91|0' },
+  { label: '…a 0% block → the show, as before', alsoNaive: true, args: { remotePercentage: 0, block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '0|0' },
+  { label: 'a track\'s own block from its own feed, no share → the spec\'s 100', alsoNaive: true, args: { block: MIX_BLOCK, host: MIX_SHOW, mixes: false }, expect: '100|0' },
+  { label: 'nobody of the show in the block, no share → not told', args: { block: SONG_ONLY, host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'nobody of the show in the block, and it says 100 → 100', alsoNaive: true, args: { remotePercentage: 100, block: SONG_ONLY, host: MIX_SHOW, mixes: true }, expect: '100|0' },
+  { label: 'the show has no block of its own → not told', args: { block: MIX_BLOCK, host: [], mixes: true }, expect: 'null|0' },
+  { label: 'only one of the show\'s payees in the block (an app\'s fee) → not told', args: { block: [MIX_BLOCK[2], ...SONG_ONLY], host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'one of the show\'s payees twice: for the show, and for the song → not told', args: { block: [...MIX_BLOCK, payee('MaryKateUltra', 5, 11)], host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'the same node with another sub-account is somebody else → not told', args: { block: MIX_BLOCK.map((r) => (r.customValue ? { ...r, customValue: 'other' } : r)), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'the block is the show\'s own payees and nobody else → not told', args: { block: MIX_BLOCK.slice(0, 3), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'a sub-account is told apart by capitals too → not told', args: { block: MIX_BLOCK.map((r) => (r.customValue ? { ...r, customValue: 'BAB' } : r)), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'a weight that is no finite number counts as 0', args: { block: [...MIX_BLOCK, payee('endless', Infinity, 32)], host: MIX_SHOW, mixes: true }, expect: '99|3' },
+  { label: 'a payee of the show at weight 0 need not be in the block', args: { block: MIX_BLOCK, host: [...MIX_SHOW, payee('Nobody', 0, 31)], mixes: true }, expect: '99|3' },
+  { label: 'a Lightning address in other capitals is the same payee', args: { block: [{ ...payee('A', 10, 1), type: 'lnaddress', address: 'Show@Example.com' }, payee('B', 90, 2)], host: [{ ...payee('A', 100, 1), type: 'lnaddress', address: 'show@example.com' }], mixes: true }, expect: '90|1' },
+];
+const sharesText = ({ trackPct, hostInside }) => `${trackPct === null ? null : Number(trackPct.toFixed(2))}|${hostInside.length}`;
+console.log('\npayeeWeight — the weight that splitSats counts, also for a text of digits');
+{
+  const weights = [90, '10', 0, -5, NaN, Infinity, undefined, 'x', ' 7 '];
+  const block = weights.map((split, i) => ({ type: 'node', address: `a${i}`, split }));
+  check('each kind of weight', JSON.stringify(block.map(payeeWeight)), '[90,10,0,0,0,0,0,0,7]');
+  check('…and a payee has a weight exactly when it is paid', JSON.stringify(splitSats(10_700, block).map((n) => n / 100)), JSON.stringify(block.map(payeeWeight)));
+}
+
+console.log('\nboostShares — a block that mixes the song\'s payees and the show\'s');
+for (const v of MIX_VECTORS) check(v.label, sharesText(boostShares(v.args)), v.expect);
+replayVectors({
+  vectors: MIX_VECTORS,
+  invoke: (which, v) => (which === 'real'
+    ? sharesText(boostShares(v.args))
+    : `${trackSharePct(v.args.remotePercentage, v.args.host.length > 0)}|0`),
+  fail: failHold,
+});
+const LINE_VECTORS = [
+  { label: 'HGH 165, the show\'s three left out', args: [MIX_BLOCK, MIX_BLOCK.slice(0, 3)], expect: 'longy 77%, nmnu 20% and 2 more' },
+  { label: 'HGH 165, the whole block', args: [MIX_BLOCK], expect: 'longy 77%, nmnu 20% and 5 more' },
+  { label: 'feed order is not the order: the biggest first', args: [[payee('small', 10, 1), payee('big', 90, 2)]], expect: 'big 90% and small 10%' },
+  { label: 'one payee: the name, and no 100%', args: [[payee('solo', 100, 1)]], expect: 'solo' },
+  { label: 'a payee at weight 0 gets nothing, and is not counted', args: [[payee('solo', 100, 1), payee('none', 0, 2)]], expect: 'solo' },
+  { label: 'two payees: nobody reads 100%, nobody reads 0%', args: [[payee('big', 99.8, 1), payee('tiny', 0.2, 2)]], expect: 'big 99% and tiny <1%' },
+  { label: 'no name: the address, as the list shows it', args: [[payee(undefined, 60, 1), payee('  ', 40, 2)]], expect: '02010101…01010101 60% and 02020202…02020202 40%' },
+  { label: 'nobody', args: [[]], expect: '' },
+  { label: 'a name that turns the text after it around, and a name of 60 letters', args: [[payee('tur\u202en', 60, 1), payee('x'.repeat(60), 40, 2)]], expect: `turn 60% and ${'x'.repeat(39)}… 40%` },
+  { label: 'a weight that is no finite number counts as 0, as in splitSats', args: [[payee('solo', 100, 1), payee('endless', Infinity, 2)]], expect: 'solo' },
+];
+console.log('\npayeeLine — who shares it, in one line');
+for (const v of LINE_VECTORS) check(v.label, payeeLine(...v.args), v.expect);
+// Words only. These legs were written down from the code before the header looked
+// into a block: a mixed block is ONE leg, and no payee and no sat moves.
+console.log('\nthe legs beside those words, as before them');
+const LEG_VECTORS = [
+  ['the mixed block, 100 sats', 100, undefined, MIX_BLOCK, '1,1,1,75,20,1,1 / '],
+  ['the mixed block, 333 sats', 333, undefined, MIX_BLOCK, '2,2,1,256,66,3,3 / '],
+  ['the mixed block, 1,000 sats', 1000, undefined, MIX_BLOCK, '5,5,1,771,198,10,10 / '],
+  ['a block that says 91, 333 sats', 333, 91, SONG_ONLY, '236,61,3,3 / 14,15,1'],
+  ['a song window of 95, 333 sats', 333, 95, SONG_ONLY, '247,63,3,3 / 8,8,1'],
+];
+for (const [label, totalSats, remotePercentage, block, expect] of LEG_VECTORS) {
+  const { track, host } = redirectLegs({ totalSats, remotePercentage, trackRecipients: block, hostRecipients: MIX_SHOW });
+  check(label, `${track.splits} / ${host.splits}`, expect);
 }
 
 if (failures) {

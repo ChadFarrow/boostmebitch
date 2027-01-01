@@ -16,8 +16,8 @@ import { NoteQueueButton } from './note-queue-button';
 import { DownloadButton } from './download-button';
 import { CollapsibleHeading, useCollapsedGroups } from './lists/grouping';
 import { NewEpisodesBatch } from './favorites-new-episodes-batch';
-import { EarlierEpisodes, EpisodeWhen } from './earlier-episodes';
-import { keepAsEarlier } from '@/lib/earlier-episodes';
+import { EarlierEpisodes, EpisodeWhen, showLine } from './earlier-episodes';
+import { keepAsEarlier, showOfRow } from '@/lib/earlier-episodes';
 import {
   removeNewEpisodeRow, skipNewEpisodesBatchRows, useNewEpisodesBatch,
 } from '@/lib/new-episodes-batch';
@@ -220,6 +220,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     return m;
   }, [favorites]);
   const showTitle = (e: Episode) => e.feedTitle || feedTitles.get(e.feedId ?? 0);
+  /** The row's second line: the show, and the playlist that brought the row. */
+  const line = (e: Episode) => showLine(showTitle(e), e, favorites);
   /** This page's half of the list — the only rows it paints, counts or presses on. */
   const painted = useMemo(() => splitNewEpisodeRows(rows, favorites).podcasts, [rows, favorites]);
   /**
@@ -529,11 +531,11 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                           {/* No `block` beside `line-clamp-2`: Tailwind emits `block` after the
                               clamp, so its display wins and the title ran to five lines. */}
                           <span className="text-sm sm:text-base font-display leading-tight line-clamp-2 break-words">{e.title}</span>
-                          {showTitle(e) && (
-                            <span className="text-[11px] sm:text-xs text-muted line-clamp-2 break-words sm:mt-0.5">{showTitle(e)}</span>
+                          {line(e) && (
+                            <span className="text-[11px] sm:text-xs text-muted line-clamp-2 break-words sm:mt-0.5">{line(e)}</span>
                           )}
                           <span className="block text-[11px] sm:text-xs text-muted">
-                            <EpisodeWhen episode={e} show={feedsById.get(e.feedId ?? 0)} now={now} />
+                            <EpisodeWhen episode={e} show={feedsById.get(e.feedId ?? 0) ?? showOfRow(e)} now={now} />
                           </span>
                         </span>
                       </button>
@@ -548,11 +550,11 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                         />
                         <div className="min-w-0 flex-1">
                           <div className="text-sm sm:text-base font-display leading-tight line-clamp-2 break-words">{e.title}</div>
-                          {showTitle(e) && (
-                            <div className="text-[11px] sm:text-xs text-muted line-clamp-2 break-words sm:mt-0.5">{showTitle(e)}</div>
+                          {line(e) && (
+                            <div className="text-[11px] sm:text-xs text-muted line-clamp-2 break-words sm:mt-0.5">{line(e)}</div>
                           )}
                           <div className="block text-[11px] sm:text-xs text-muted">
-                            <EpisodeWhen episode={e} show={feedsById.get(e.feedId ?? 0)} now={now} />
+                            <EpisodeWhen episode={e} show={feedsById.get(e.feedId ?? 0) ?? showOfRow(e)} now={now} />
                           </div>
                         </div>
                       </>

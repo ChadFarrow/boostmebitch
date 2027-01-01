@@ -5,6 +5,7 @@
 //   npm run dev                  # in another terminal (or build && npm start)
 //   CHROME_PATH=/usr/bin/google-chrome npm run e2e:queue
 //   npm run e2e:queue -- --headed --keep
+//   SHOTS=<dir> saves section 9 at phone and at desktop size, for the review gate.
 //
 // WHY THIS EXISTS. PR #132 shipped with no test of any kind, and its own body
 // says where the hole is: "Everything above ran signed out (`:guest`). The four
@@ -31,6 +32,8 @@
 // is the same in-memory NIP-01 one `npm run relay` starts, imported rather than
 // copied. NOTHING REACHES A PUBLIC RELAY.
 
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { REST_MS } from './page-clock.mjs';
@@ -526,9 +529,43 @@ section('9. The play history: a minute of LISTENING puts an episode there, and B
   check('its row has BOOST, and the mark counts only the leg that PAID', row, { boost: true, mark: '90' });
 
   // BOOST loads the episode from its feed again, then opens the modal on it.
-  await js4(`document.querySelector('[role="tabpanel"] li button[aria-label^="Boost "]').click()`);
+  // Two presses in a row: the button reads the feed first, and then opens one window.
+  await js4(`(() => { const b = document.querySelector('[role="tabpanel"] li button[aria-label^="Boost "]'); b.click(); b.click(); return 1; })()`);
   const modal = await q4.until(`!!document.querySelector('[role="dialog"]')`, 20000);
   check('BOOST opens the boost modal (no wallet here, so nothing can be paid)', modal, true);
+
+  const shot = async (name) => {
+    if (!process.env.SHOTS) return;
+    // No wallet here: the wallet window opened on top, once.
+    await js4(`[...document.querySelectorAll('[role="dialog"]')].find((d) => /Connect a wallet/.test(d.innerText))?.querySelector('button[aria-label="Close"]')?.click()`);
+    for (const [kind, width, height, deviceScaleFactor, mobile] of [['phone', 390, 844, 3, true], ['desktop', 1280, 800, 1, false]]) {
+      await q4.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile });
+      await wait(400);
+      const r = await q4.send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(process.env.SHOTS, `${name}-${kind}.png`), Buffer.from((r.result ?? r).data, 'base64'));
+      console.log(`  ${name} ${kind}: scrollWidth ${await js4('document.documentElement.scrollWidth')} clientWidth ${await js4('document.documentElement.clientWidth')}`);
+    }
+    await q4.send('Emulation.clearDeviceMetricsOverride');
+  };
+
+  // The window is not the row's: the 51st episode heard takes the oldest row away by itself.
+  // Here the row's own ✕, under the window, stands in for that; then the header of a show.
+  const AMOUNT = `document.querySelector('[role="dialog"] input[inputmode="numeric"]')`;
+  await q4.until(`!!${AMOUNT}`, 15000);
+  await shot('history-boost');
+  await js4(`document.querySelector('[role="tabpanel"] li button[aria-label^="Remove "]').click()`);
+  await wait(800);
+  await shot('history-row-gone');
+  check('the row leaves the history: the window stays', await js4(`[document.querySelectorAll('[role="tabpanel"] li').length, !!${AMOUNT}]`), [0, true]);
+  await openShow(q4, PC20);
+  await js4(`(() => { const b = [...document.querySelectorAll('main button, section button')].find((x) => /^BOOST$/.test(x.textContent.trim()) && x.getClientRects().length); b?.click(); b?.click(); return 1; })()`);
+  await q4.until(`!!${AMOUNT}`, 20000);
+  check('two presses of BOOST on a show: one window', await js4(`document.querySelectorAll('[role="dialog"] input[inputmode="numeric"]').length`), 1);
+  await shot('show-boost');
+  await js4(`document.querySelector('header a[href="/"]').click()`);
+  await wait(1500);
+  await shot('show-page-gone');
+  check('the show page goes: the window stays', await js4(`[!!document.querySelector('li button[data-row-play]'), !!${AMOUNT}]`), [false, true]);
   await q4.close();
 }
 
