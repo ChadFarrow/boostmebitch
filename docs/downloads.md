@@ -1200,7 +1200,9 @@ the one before ended, joined to the record's `sizeBytes`, and each Blob the
 length its row states. Anything else forgets the record AND deletes what is left
 of the parts, because nothing can ever play them. **A parts database that will
 not OPEN is not an eviction**: the episode streams and the record stays, for the
-next play (`e2e:downloadsread` section 5).
+next play (`e2e:downloadsread` section 5). **So is a part that cannot be read**: a
+Blob states its size also when its file is gone, so each open reads one byte of each
+part and writes `dl.read` to the playback log.
 
 ---
 
