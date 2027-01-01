@@ -120,6 +120,7 @@ export const TESTS = {
   headerpicturewebkit: { needs: ['webkit'] },
   covertapwebkit: { needs: ['webkit'] },
   askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
+  livechannelwebkit: { needs: ['webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },

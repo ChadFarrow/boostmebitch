@@ -165,9 +165,12 @@ streamed and said nothing. When that leg is the band's 97 of 100, the count was 
 - **The meter says who got nothing** (`missedText`). A leg whose wallet never answered may have paid, so it is never
   "did not reach": "3 sats to Ada may or may not have arrived (no answer came)". It is not counted as streamed,
   because that is not known either. Which legs those are is the line that `settleMayHavePaid` draws for a refund
-  (`missedLegs`), so the words and the list promise no more than the engine itself dares to send again.
+  (`missedLegs`), so the words and the list promise no more than the engine itself dares to send again. **On alpha, where a
+  press pays the share again, an error that this app does not know is no proof either** (`exact`; a bare `PAYMENT_FAILED`, a
+  wallet that says nothing): "may or may not have arrived (no clear answer came)", and never on the list. A node's last word on
+  a payment that is over (`PAYMENT_OVER`) is proof. LND's `FAILURE_REASON_ERROR`, `…_TIMEOUT` and `…_NONE` are not.
 - **On alpha the shares wait on a list with ONE button, "Try all again once"** (`<MissedRow>`, Settings › Wallet and
-  payments). Each is tried one time, and then the list is empty, whatever came of it; the row says it once: "Sent 14 of
+  payments). Each is tried one time, and then it is off the list, whatever came of it; the row says it once: "Sent 14 of
   17 sats. 3 sats did not reach Ada: the address does not answer." No button per line, and nothing is ever sent
   again by itself: most of these wallets are gone for good, so a second automatic try would only fail again.
 - **Nothing pays twice.** `tryMissedAgain` takes the list off the disk before the first payment, and holds a browser lock
@@ -176,7 +179,12 @@ streamed and said nothing. When that leg is the band's 97 of 100, the count was 
   rest, which is the safe direction. A payment that reached nobody is not on the list: its sats
   are back in the balance (`refund`) and go out with the next one.
 - **A press that cannot start is not the one try**: offline, no wallet, or another tab's NWC wallet. The list stays and the
-  row says why. The same for the shares after a wallet that changed in the middle.
+  row says why. The same for the shares after a wallet that changed in the middle, and for a share that the wallet has too few
+  sats or too little budget for: that one stays, and the next one, which can be smaller, is still tried.
+- **What stops the round or keeps a share is a word about OUR wallet, never the receiver's text.** An address that gives no
+  invoice can answer with any words, on more than one line, and "no wallet" among them stopped the round and put every share
+  back, at each press. So the leg carries a fact from the code, `BoostResult.noInvoice`: no wallet was asked. It is also the
+  proof that the share did not arrive, whatever the text looks like (`missedCode`, `missedLegs`).
 - **The receiver is asked fresh, and is never somebody else** (`payeeToday`): a new address counts only when the old one is
   gone from the item's block and exactly one receiver there has the same name, which nobody else had in the first payment.
   With no answer from the feed in 10 s, the stored receiver is asked.
@@ -185,7 +193,7 @@ streamed and said nothing. When that leg is the band's 97 of 100, the count was 
 - **The reason tells a dead node from a silent address** (`missedWhy`): "no route to this wallet" also for the two texts of
   Alby Hub ("Failed to send the given payment", "payment failed event: RouteNotFound"), "the address does not answer" for
   an LNURL read that failed. The list keeps a fixed word, never a wallet's or a server's own text.
-- It holds 50 entries and 14 days at most, for a person who never presses.
+- It holds 50 entries at most, each for 14 days after the last miss, for a person who never presses.
 
 ### Whose name a streamed payment carries
 
@@ -263,7 +271,15 @@ The RSS-rewriting signals below are the **fallback** for shows that don't run Sp
 - **Nostr kind:30311 streams are still excluded from streaming sats.** The original reason is gone: their boosts were NIP-57 zaps, and since 2026-09-25 they pay by keysend or LNURL like every other boost (boost-flow invariant 0, [`../CLAUDE.md`](../CLAUDE.md)). Turning streaming on for them is a separate decision, not made there.
 - **Known limitation, pinned in `check:stream`: a live source whose `currentTime` never advances bills nothing.** `accrue` charges `min(wall Δ, position Δ)` and there is no live wall-clock mode — deliberately, because wall-alone would bill a sleeping laptop. A live clock in step with the wall bills correctly, a jump to the live edge bills one tick, a re-source to 0 bills nothing for that tick. A stuck `≋ 0` in `<StreamMeter>` is the tell; check `useApp.getState().positionSec` in devtools.
 
-**Pressing play is a poll trigger, and it has to be.** The timer, `focus` and `visibilitychange` are none of them fired by starting playback, so hitting play on a live show left the Split Kit socket unopened for up to a full 20 s interval — during which the RSS fallback answered "the show's own block" and the host was paid while an artist was on. `onCurrentItemChange` is a **vanilla `useApp.subscribe`**, not a hook: it runs outside React and renders nothing, so it doesn't touch `<Player>`'s render path. It fires on every store write including the 1 Hz position tick, so its body must stay a guid comparison and nothing more.
+**Pressing play is a poll trigger, and it has to be.** The timer, `focus` and `visibilitychange` are none of them fired by starting playback, so hitting play on a live show left the Split Kit socket unopened for up to a full 20 s interval — during which the RSS fallback answered "the show's own block" and the host was paid while an artist was on. `onCurrentItemChange` is a **vanilla `useApp.subscribe`**, not a hook: it runs outside React and renders nothing, so it doesn't touch `<Player>`'s render path. It fires on every store write including the 1 Hz position tick, so its body must stay two comparisons (the guid, and a press on PLAY) and nothing more.
+
+**PLAY, and the app that comes back to the screen, connect the channel again at once (`wake`, `lib/v4v/live-block.ts`), unless it is surely alive.** A phone can take the connection of a page that is away, for example while other audio plays, and say nothing. Until 2027-01 the app waited for the library: up to 45 s to notice (the server's ping), then 20 s for each new connection that hung, with up to 30 s between two tries. In that time no second counts, or it counts for the song before.
+- **Surely alive (`surelyAlive`) = heard after the page left the screen, and in the last 12 s.** Split Kit says its block again about every 5 s. It looks one more time 12 s later: a page that wakes can get words that came while it slept, over a channel that is dead by now. A channel that is quiet for 12 s gets one new connection for it.
+- **One connection, and one in 5 s.** The old one is closed before the new one is asked for, and an app that comes and goes does not start a row of them. A server that refuses is asked once in a second at most. A return that is too early for a new one is looked at again when its 5 s are over, and not dropped: a page can leave right after it connected.
+- **A try has 5 s (it was the library's 20 s), and the next one comes at most 5 s later** (`openMs`). The 5th to the 8th have 10 s and the later ones 20 s, because a slow link can need more than 5 s, and then short tries never end well. After 12 tries the wait between two goes up to 30 s again: then the server is down. Each connection that opens puts the short times back.
+- **Nothing changes in what a silent channel means.** What played goes on until a try fails (`connect_error`, `silent`), and the time in which nobody names a block is still paid to nobody per track, and never later.
+- **The playback log has the channel's times** (`chan.open`, `chan.lost`, `chan.fail`, `chan.block`), so a bug report shows when it was away and how many tries it took. At most 30 lines in 10 minutes, and never an address, a title or a name.
+- **Measured on the old code, with a stand-in, in Chrome and WebKit:** after other audio and a sleeping page the right song came 1 s after PLAY (the server had closed the connection), 40 s (it was dead, and nobody said so) or 71 to 79 s (new connections hung for a minute). Which of these a real phone does is not proved; the log lines are for that. `npm run e2e -- only livechannel,livechannelwebkit`.
 
 **The poller** (`lib/v4v/live-value.ts`) is a module singleton with its own 20 s timer, 15 s floor, `document.hidden` gate and `visibilitychange`/`focus` triggers — the `nostr-live-streams.tsx` pattern — started from the same `<Player>` mount effect as the engine and **deliberately not a hook**, for the same reason: a store subscription there would re-render the player subtree on every poll. `useLiveTarget` (`live-now-playing.tsx`) subscribes to it directly, and the boost modal's `<BoostTargetHeader>` (`components/boost-modal/boost-target.tsx`) names the target from it, because a live boost that silently pays someone other than the artist on screen is the failure this feature exists to prevent.
 
