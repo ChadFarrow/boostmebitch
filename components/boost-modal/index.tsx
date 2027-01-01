@@ -10,7 +10,7 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { boostWrites, storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
+import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, boostShares, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, payeeLine, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -642,12 +642,19 @@ export function BoostModal(props: Props) {
   // block typed `music`; and on air, only one the boost note itself would name
   // (`liveNoteSplit`, which drops host segments and the show's own block).
   const trackArtist = useTrackArtist(trackSplit, liveTarget);
-  const trackPct = trackSplit ? trackSharePct(trackSplit.remotePercentage, hostRecipients.length > 0) : 0;
+  // What the header SAYS about the shares. A live block can hold the show's payees beside the
+  // song's (`boostShares`), and then its one leg pays both: the show's sats are read off that leg.
+  const mixes = !!liveSplit && (liveTarget!.signal === 'live-value' || liveTarget!.signal === 'value');
+  const shares = trackSplit
+    ? boostShares({ remotePercentage: trackSplit.remotePercentage, block: primaryValue.recipients, host: hostRecipients, mixes })
+    : null;
+  const sharers = primaryValue.recipients.filter((r) => r.split > 0 && !shares?.hostInside.includes(r)).length;
+  const insideSats = primaryLeg.recipients.reduce((n, r, i) => (shares?.hostInside.includes(r) ? n + primaryLeg.splits[i] : n), 0);
   const blockType = liveSplit ? liveTarget?.blockType : undefined;
   const named = !!trackSplit
     && (!!trackSplit.remoteItem?.itemGuid || blockType === 'music')
     && (!liveSplit || !!liveNoteSplit(liveTarget, episode?.guid, podcast.podcastGuid));
-  const target: BoostTargetInfo | null = trackSplit && trackPct > 0
+  const target: BoostTargetInfo | null = trackSplit && shares && shares.trackPct !== 0
     ? {
         split: trackSplit,
         label: splitTargetLabel(trackSplit),
@@ -655,9 +662,11 @@ export function BoostModal(props: Props) {
         live: !!liveSplit,
         artist: trackArtist,
         artistPending: !trackArtist && !!trackSplit.remoteItem?.feedGuid && !!trackSplit.remoteItem?.itemGuid,
-        trackPct,
-        trackSats: sats > 0 && primaryLeg.payable ? primarySats : null,
-        hostSats: sats > 0 && showsHostLeg ? hostSats : null,
+        trackPct: shares.trackPct,
+        // One payee shares with nobody, and the row above the line names the song already.
+        payees: shares.trackPct === null || sharers > 1 ? payeeLine(primaryValue.recipients, shares.hostInside) : '',
+        trackSats: sats > 0 && primaryLeg.payable ? primarySats - insideSats : null,
+        hostSats: sats > 0 && (showsHostLeg || insideSats > 0) ? hostSats + insideSats : null,
         follows: !!liveSplit && !sentView,
       }
     : null;
