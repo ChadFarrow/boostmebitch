@@ -30,7 +30,8 @@ import { createObservable } from '../pubsub';
 import { hasValueRecipients, fnvHash } from '../util';
 import { recordLivePlay, livePlayedSnapshot } from '../live-played';
 import { endedVerdict, STREAM_ENDED_OBSERVATIONS, trackBucket } from './stream-ledger';
-import { connectLiveValue, dropHolds, type LiveBlock, type NoPayee } from './live-block';
+import { connectLiveValue, dropHolds, type LiveBlock, type LiveChannel, type LiveChannelEvent, type NoPayee } from './live-block';
+import { logPlayback } from '../playback-log';
 
 const POLL_MS = 20_000;
 /** Overlapping triggers (interval + focus + visibilitychange) debounce to this. */
@@ -180,6 +181,8 @@ let watching: {
   showFeedGuid?: string;
   /** Disposer for a <podcast:liveValue> socket, when the show publishes one. */
   closeSocket?: () => void;
+  /** Connects that socket again, unless it is surely alive. */
+  wakeSocket?: LiveChannel['wake'];
   /** True once the socket has delivered a block. The RSS poll stops writing a
    *  target while this holds: a push channel the show is actively driving is
    *  strictly better evidence than anything we can infer from re-reading XML,
@@ -375,7 +378,21 @@ function attachSocket(w: NonNullable<typeof watching>, episode: Episode) {
   if (w.closeSocket) return;
   const lv = episode.liveValue;
   if (!lv || lv.protocol !== 'socket.io') return;
-  w.closeSocket = connectLiveValue(lv.uri, (block, why) => onLiveBlock(w, block, why));
+  const channel = connectLiveValue(lv.uri, (block, why) => onLiveBlock(w, block, why), logChannel);
+  w.closeSocket = channel.close;
+  w.wakeSocket = channel.wake;
+}
+
+/** When the channel's last lines were written. A channel that comes and goes must not push the player's own lines out of the log. */
+let channelLines: number[] = [];
+
+/** The channel's times, for "Report a bug": `chan.open`, `chan.lost`, `chan.fail`, `chan.block`. Never its address, a title or a payee. */
+function logChannel({ what, ...fields }: LiveChannelEvent) {
+  const now = Date.now();
+  channelLines = channelLines.filter((t) => now - t < 600_000);
+  if (channelLines.length >= 30) return;
+  channelLines.push(now);
+  logPlayback(`chan.${what}`, fields);
 }
 
 async function poll(force = false) {
@@ -528,13 +545,20 @@ async function poll(force = false) {
   }
 }
 
+/** When the app last left the screen, or 0. */
+let leftMs = 0;
+
 function onVisibility() {
+  if (typeof document === 'undefined') return;
+  if (document.hidden) { leftMs = Date.now(); return; }
   // Coming back from the background has almost certainly missed a track.
-  if (typeof document !== 'undefined' && !document.hidden) void poll();
+  watching?.wakeSocket?.('back', leftMs);
+  void poll();
 }
 
 /**
- * Poll the moment a different item starts playing.
+ * Poll the moment a different item starts playing, and see to the channel at each PLAY: another app
+ * can have had the sound for an hour, and the channel of a page that slept can be gone.
  *
  * Without this the watcher's only triggers are its own 20 s timer, `focus` and
  * `visibilitychange` — and **pressing play is none of those**. So hitting play
@@ -546,14 +570,17 @@ function onVisibility() {
  * A VANILLA store subscription, not a hook: this runs outside React and renders
  * nothing, so it doesn't touch `<Player>`'s render path — the same reason the
  * watcher isn't a hook in the first place. The listener fires on every store
- * write (including the 1 Hz position tick), so its body must stay a guid
- * comparison and nothing more.
+ * write (including the 1 Hz position tick), so its body must stay two
+ * comparisons and nothing more.
  */
 function onCurrentItemChange(
-  s: { current: { episode: Episode } | null },
-  prev: { current: { episode: Episode } | null },
+  s: { current: { episode: Episode } | null; isPlaying: boolean },
+  prev: { current: { episode: Episode } | null; isPlaying: boolean },
 ) {
-  if (s.current?.episode.guid === prev.current?.episode.guid) return;
+  if (s.current?.episode.guid === prev.current?.episode.guid) {
+    if (s.isPlaying && !prev.isPlaying) watching?.wakeSocket?.('play', leftMs);
+    return;
+  }
   // Forced: the whole point is not to wait out the interval.
   void poll(true);
 }

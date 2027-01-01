@@ -51,6 +51,10 @@ import type { Episode } from './types';
 // character set, so it is not their safety: every value is a closed word or a
 // bounded number. They are rate-bounded so the ring keeps its playback lines.
 //
+// CHANNEL LINES too (`logChannel`, `lib/v4v/live-value.ts`): `chan.open`, `chan.lost`, `chan.fail` and
+// `chan.block` say when a live show's push channel connected, went and named its first block: a fixed
+// word, a number of tries, a time in ms. Never its address or what it sent. At most 30 in 10 minutes.
+//
 // Browser-only. Every write goes to disk at once, because the case this is for
 // is a page the OS froze or discarded with the screen off, and the lines
 // before that are the point.
