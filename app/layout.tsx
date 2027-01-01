@@ -371,7 +371,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             `keep`: on the admin dashboard the player and the tab bar are hidden,
             never unmounted, or a visit there would stop the music. */}
         <ListenerChrome keep>
-        {/* Before the player in the page too: it stands on the player's bar (alpha only). */}
+        {/* A pop-up that opens by itself, over every page but the admin ones (alpha only). */}
         {PLACE_SYNC && <ErrorBoundary label="OtherDeviceCard"><OtherDeviceCard /></ErrorBoundary>}
         <ErrorBoundary label="Player">
           <Player />
