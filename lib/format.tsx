@@ -113,6 +113,15 @@ export function timeAgo(unixSec: number): string {
   return fmtDate(unixSec);
 }
 
+/** `timeAgo` in words, for a sentence that a screen reader says too: "12 min ago", "2 hours ago". */
+export function timeAgoWords(unixSec: number): string {
+  const min = Math.floor((Date.now() / 1000 - unixSec) / 60);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const [n, unit] = min < 1440 ? [Math.floor(min / 60), 'hour'] : [Math.floor(min / 1440), 'day'];
+  return n > 30 ? fmtDate(unixSec) : `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}
+
 // ─── Link parsing & rendering ─────────────────────────────────────────────────
 
 const LINK_RE = /(https?:\/\/[^\s]+)/gi;
