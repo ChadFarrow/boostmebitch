@@ -212,7 +212,7 @@ Three more things ride on it. **`escapeDanglingLt`**: the sanitizer keeps two gr
 
 Pinned by `npm run check:feedscan`: parity vectors (the scanner and the old regexes agree on ordinary feeds), bite vectors (the regexes were wrong — `<item-decoy>`, a `>` in a quoted attribute, `</item >`, an unclosed `<script>`), and timing vectors (1 MB of `<!--` under 250 ms, with the regexes deliberately NOT run on them). **Never add a `[\s\S]*?` or `<tag\b[^>]*>` regex over feed data or show-notes HTML**; if a new tag needs reading, it goes through the scanner.
 
-**The same for the slashes at the end of an address: `/(^|[^/])\/+$/` → `$1`, never `/\/+$/`.** Both give the same text for every input. The short one takes 1,300 ms on a row of 60,000 slashes that does not end the text. The pattern stands in each of the six leaves, because a leaf imports no other file; `npm run check:slashes` holds them alike and refuses the short one in every other file.
+**The same for the slashes at the end of an address: `/(^|[^/])\/+$/` → `$1`, never `/\/+$/`.** Both give the same text for every input. The short one takes 1,300 ms on a row of 60,000 slashes that does not end the text. The pattern stands in each of the six leaves, because a leaf imports no other file; `npm run check:slashes` holds them alike and refuses the short one in every file of the app (tests may use it).
 
 ### A secret key must be refused at the input, not by a parser returning `null`
 

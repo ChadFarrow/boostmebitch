@@ -4,7 +4,7 @@
 // the text, and runs to the end of the row each time: 1,300 ms for 60,000 slashes. The long one starts
 // at a row's first slash alone. Most of these addresses are a stranger's (a feed, a Nostr event).
 //
-// The seven places have no shared helper: each is a leaf that a check loads under plain Node, so none
+// The six places have no shared helper: each is a leaf that a check loads under plain Node, so none
 // of them imports another file (scripts/import-free.mjs). The scan below is what keeps them alike.
 // `bare` (lib/nostr/boost-relay.ts) does it with a loop: `check:boostrelay`.
 //
@@ -59,12 +59,14 @@ for (const { name, run, ends: texts, want, row } of PLACES) {
   check(ms < 100, `...and a long row takes no time`, `${Math.round(ms)} ms`);
 }
 
-console.log('\nNo file has the short one');
-const SHORT = /\(\/\\\/[+*]\$\//; // `(/\/+$/` and `(/\/*$/`, as the start of an argument
-const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', 'app', 'components', 'lib', 'services'], { encoding: 'utf8' }).split('\n').filter((f) => /\.tsx?$/.test(f));
+console.log('\nNo file of the app has the short one');
+const SHORT = /(?<!`)\/(?:\\\/|\[\/\])[+*]\$\//; // `/\/+$/`, `/\/*$/` and `/[/]+$/`, but not one that a comment quotes
+const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.ts', '*.tsx', '*.js', '*.mjs'], { encoding: 'utf8' }).split('\n').filter((f) => f && !f.startsWith('scripts/'));
 const hits = files.filter((f) => { try { return SHORT.test(readFileSync(f, 'utf8')); } catch { return false; } });
 check(files.length > 200 && !hits.length, `${files.length} files`, hits.join(', '));
-check(SHORT.test(readFileSync('lib/util.ts', 'utf8').replace("(/(^|[^/])\\/+$/, '$1')", "(/\\/+$/, '')")), 'mutant: the short one in lib/util.ts is caught');
+const LONG = "(/(^|[^/])\\/+$/, '$1')";
+const util = readFileSync('lib/util.ts', 'utf8');
+check(util.includes(LONG) && ["(/\\/+$/, '')", "(/[/]+$/, '')", "(ENDS, ''); const ENDS = /\\/*$/;"].every((m) => SHORT.test(util.replace(LONG, () => m))), 'mutants: three ways to write it in lib/util.ts are caught');
 
 if (failed) {
   console.error(`\ncheck:slashes FAILED (${failed})\nFix the code, never the vector.`);
