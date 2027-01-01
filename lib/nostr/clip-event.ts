@@ -206,7 +206,7 @@ export function clipNostrState(own: OwnClipEvent<{ tags: string[][] }> | undefin
  * is cut and shown as text only.
  */
 export function relayRefusal(relay: string, why: string): string {
-  const host = relay.replace(/^wss?:\/\//i, '').replace(/\/+$/, '');
+  const host = relay.replace(/^wss?:\/\//i, '').replace(/(^|[^/])\/+$/, '$1');
   const w = oneLine(why);
   if (/timed out/i.test(w)) return `${host}: no answer`;
   if (!w || /connection|websocket|closed|errored/i.test(w)) return `${host}: could not connect`;

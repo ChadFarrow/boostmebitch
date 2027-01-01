@@ -1,3 +1,4 @@
+import { OWN_RELAY } from '../beta';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, resolvePublishRelays, sanitizeRelays } from './relays';
 import { storage } from '../storage';
 import {
@@ -26,9 +27,9 @@ export interface ProfileRead {
  * That is fine for a name and an avatar, where a missing profile and an
  * unreachable relay both just mean "no name yet". It is NOT fine for a caller
  * that turns the same null into a claim on screen or a routing decision, which
- * is what `resolveStreamV4V` does: an absent `lud16` is the only thing gating
- * BOOST. Same rule as `fetchRawProfile` states for the write path — "no
- * event" and "no answer" are the same null without this flag.
+ * is what `readMaker` does: an absent `lud16` takes the ZAP tile away. Same
+ * rule as `fetchRawProfile` states for the write path — "no event" and "no
+ * answer" are the same null without this flag.
  */
 export async function fetchProfileDetailed(
   pubkey: string,
@@ -83,7 +84,16 @@ export async function fetchProfile(
   pubkey: string,
   relays?: string[],
 ): Promise<ProfileMetadata | null> {
-  return (await fetchProfileDetailed(pubkey, relays)).profile;
+  const { profile, trustworthy } = await fetchProfileDetailed(pubkey, relays);
+  if (profile || trustworthy || relays || !OWN_RELAY) return profile;
+  // The relays did not answer. What this device knows goes first: the index can hold an older
+  // profile, and the Lightning address of the signed-in person's own is the reply address of a boost.
+  const known = storage.profile.get(pubkey);
+  if (known) return known;
+  // The read index knows the people who boosted. A dynamic import, as in discover.ts, which that
+  // file imports.
+  const { indexProfiles } = await import('./index-client');
+  return (await indexProfiles([pubkey])).get(pubkey) ?? null;
 }
 
 /** The newest kind:0's content exactly as its author wrote it, plus whether the

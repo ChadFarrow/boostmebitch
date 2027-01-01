@@ -52,7 +52,8 @@ export function MutedAccountsSection() {
       // batch records a miss only when the query that failed to find it was
       // demonstrably healthy, and it writes through to `storage.profile`
       // itself, so neither cache write belongs here any more.
-      const found = await fetchProfilesFor(unresolved).catch(
+      // `index: false`: a mute can be private, so its key goes to no server of ours.
+      const found = await fetchProfilesFor(unresolved, undefined, { index: false }).catch(
         () => new Map<string, ProfileMetadata>(),
       );
       if (cancelled) return;

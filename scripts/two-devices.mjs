@@ -87,7 +87,8 @@ export const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
 export const AU = `document.querySelector('${MINI_BAR} audio')`;
 export const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 
-/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. */
+/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. `wake`:
+ *  awaited before the answer to `connect`, as a phone that must wake up. `refuse`: that answer is no. */
 export async function makeSigner(RELAY, p, time = REAL) {
   const sk = generateSecretKey(); const pk = getPublicKey(sk);
   const clientSk = generateSecretKey(); const client = getPublicKey(clientSk);
@@ -107,7 +108,7 @@ export async function makeSigner(RELAY, p, time = REAL) {
     if (work && s.mode === 'no') a.error = 'user rejected';
     else if (work && s.mode === 'pending') a.error = 'permission denied';
     else if (q.method === 'sign_event') { const e = finalizeEvent(JSON.parse(q.params[0]), p.sk); s.kinds.push(e.kind); a.result = JSON.stringify(e); }
-    else if (q.method === 'connect') a.result = 'ack';
+    else if (q.method === 'connect') { await s.wake?.(); if (s.refuse) a.error = s.refuse; else a.result = 'ack'; }
     else if (q.method === 'get_public_key') a.result = p.pk;
     else if (q.method === 'ping') a.result = 'pong';
     else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], own(p));
@@ -120,8 +121,8 @@ export async function makeSigner(RELAY, p, time = REAL) {
 }
 
 /**
- * One device. `answer(path, query, d)` answers an /api/ request: a value, null for a 404, a
- * number for that status, undefined for `{}`. `source` runs first on each page. `time`: the
+ * One device. `answer(path, query, d, request)` answers an /api/ request: a value, null for a 404, a
+ * number for that status, undefined for `{}` (a 503 under /api/nostr and /api/lightning). `source` runs first on each page. `time`: the
  * `worldTime()` that this device shares with the others of its world.
  */
 export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '', time = REAL }) {
@@ -134,8 +135,8 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
     if (m.method !== 'Fetch.requestPaused') return;
     const { requestId, request } = m.params;
     const u = new URL(request.url);
-    const a = answer(u.pathname, [...u.searchParams.values()], d);
-    const code = /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : typeof a === 'number' ? a : a === null ? 404 : 200;
+    const a = answer(u.pathname, [...u.searchParams.values()], d, request);
+    const code = typeof a === 'number' ? a : a === null ? 404 : a === undefined && /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : 200;
     const body = a === null || typeof a === 'number' ? { error: 'e2e' } : a ?? {};
     await send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body)).toString('base64') }).catch(() => {});
   });

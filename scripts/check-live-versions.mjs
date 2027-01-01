@@ -21,6 +21,9 @@
 // morning (scripts/fixtures/live-versions-nmnu.json). Freshness is NOT replayed:
 // it reads the clock, and these events are hours old by the time this runs. The
 // question pinned is the one that is not about time — which version wins.
+//
+// The last part reads the source of `<NostrLiveStreams>`: what it paints, how often it
+// shapes the list, and which shows it asks for first.
 import { readFileSync } from 'node:fs';
 import { keepNewestVersions, streamAddrOf } from '../lib/nostr/live-versions.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -111,6 +114,26 @@ console.log('\nThe merge rules every other copy already followed');
   const lateD = { ...base, id: 'e2', tags: [['title', 't'], ['d', 'late'], ['status', 'live']] };
   check(streamAddrOf(lateD) === `${base.pubkey}:late`, 'a d tag behind other tags is still the address');
   check(streamAddrOf({ ...base, id: 'e3', tags: [['d', '']] }) === `${base.pubkey}:`, 'd: "" is a real address, not absent');
+}
+
+console.log('\nThe list uses them so');
+{
+  const list = readFileSync('components/nostr-live-streams.tsx', 'utf8');
+  // A pass that waited draws what is there at its end: `e2e:livepayees`, section 12.
+  const good = (s) => /const paint = \(\) => shapedRef\.current\.map\(/.test(s);
+  // A shape can check a signature per show: one for each pass, and none for a paint.
+  const once = (s) => (s.match(/\bshapeLiveStreams\(/g) ?? []).length === 1;
+  // The shows on the air take the relay places first: `e2e:payeeread`.
+  const asks = (s) => /\breadShowPayees\(pending\)/.test(s) && !/\breadPayees\(/.test(s);
+  check(good(list), 'a paint draws the versions of that moment');
+  check(once(list), 'one pass shapes the list once');
+  check(asks(list), 'the payees of the row are asked with the shows on the air first');
+  const mutants = [
+    [good, 'shapedRef.current.map(', 'merged.map('],
+    [once, 'shapedRef.current.map(', 'shapeLiveStreams([...seenRef.current.values()]).map('],
+    [asks, 'readShowPayees(pending)', 'readPayees(pending.flatMap((s) => s.payees))'],
+  ];
+  check(mutants.every(([is, from, to]) => list.includes(from) && !is(list.replace(from, to))), 'mutants: each is caught');
 }
 
 console.log('\nlive-versions.ts stays loadable under plain Node');

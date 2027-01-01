@@ -1,5 +1,6 @@
 import { nip19, type Event, type EventTemplate } from 'nostr-tools';
 import { signAndPublish, type PublishedNote } from './publish';
+import { ownSendPost } from './own-relay';
 import { mentionParts, type MentionNpub } from './mention-tags';
 import { clientTag } from '../brand';
 import { siteLandingUrl } from './boost-notes';
@@ -73,8 +74,10 @@ export async function publishReply(args: {
    *  `parent`, which anyone can write; left out, that tag is all there is. See
    *  `threadRootId`. */
   threadAbove?: string | null;
+  /** CANCEL: fired before the signer has answered, nothing goes out (`signAndPublish`). */
+  signal?: AbortSignal;
 }): Promise<PublishedNote> {
-  const { parent, content, relays, mentions, threadAbove } = args;
+  const { parent, content, relays, mentions, threadAbove, signal } = args;
   const relayHint = relays[0] ?? '';
   const { person, pTag } = personTag(parent);
   const { content: body, pTags } = mentionParts(content, mentions, true, person);
@@ -93,7 +96,7 @@ export async function publishReply(args: {
     tags,
     content: body,
   };
-  return signAndPublish(template, relays);
+  return signAndPublish(template, relays, { signal, own: ownSendPost(tags) });
 }
 
 /**
@@ -157,7 +160,7 @@ export async function publishEpisodeComment(args: {
     tags,
     content,
   };
-  return signAndPublish(template, relays);
+  return signAndPublish(template, relays, { own: ownSendPost(tags) });
 }
 
 /**
@@ -172,8 +175,10 @@ export async function publishQuoteRepost(args: {
   relays: string[];
   /** People the sender picked with `@`. See `mentionParts`. */
   mentions?: readonly MentionNpub[];
+  /** As for `publishReply`. */
+  signal?: AbortSignal;
 }): Promise<PublishedNote> {
-  const { parent, comment, relays, mentions } = args;
+  const { parent, comment, relays, mentions, signal } = args;
   const relayHint = relays[0] ?? '';
 
   const nevent = nip19.neventEncode({
@@ -204,7 +209,7 @@ export async function publishQuoteRepost(args: {
     tags,
     content,
   };
-  return signAndPublish(template, relays);
+  return signAndPublish(template, relays, { signal, own: ownSendPost(tags) });
 }
 
 /**

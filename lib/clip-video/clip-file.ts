@@ -10,7 +10,7 @@ import { plainLine, type ClipFile } from '@/lib/nostr/clip-event';
 import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
 import { readTranscript } from '@/lib/transcript';
 import { EXTRA_MS, loadCover } from './cover';
-import { LOOKS, tooLongForVideo, type LookId, type MakeStep, type Picture, type SpokenLine } from './looks';
+import { LOOKS, tooLongForVideo, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
 import type { MadeClip } from './make';
 import type { PostProblem } from './post';
 
@@ -56,9 +56,11 @@ async function letterTile(clip: StoredClip): Promise<Picture> {
   return { image: plain, w: 1080, h: 1080 };
 }
 
-/** The names that are drawn into the picture. The clip's maker can be anybody. */
-export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: StoredClip): { title: string; show: string } {
-  return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: plainLine([showTitle, episodeTitle].filter(Boolean).join(' · ')) };
+/** The names that are drawn into the picture. The clip's maker can be anybody. A clip from before a name was
+ *  asked for has none, and an episode with no show stands as the heading. */
+export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: StoredClip): Pick<LookWords, 'title' | 'show' | 'episode'> {
+  const [show, episode] = [showTitle, episodeTitle].map((s) => plainLine(s ?? ''));
+  return { title: clipTitleShows(title) ? plainLine(title) : '', show: show || episode, episode: show ? episode : '' };
 }
 
 /** See `EXTRA_MS`. */
@@ -92,7 +94,7 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
   const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
   const names = clipFileWords(clip);
   const [{ makeClipVideo }, displayFont, { picture, why }, { lines, missing }] = await orStop(Promise.all([
-    import('./make'), canvasFont('--font-display', `${names.title} ${names.show}`),
+    import('./make'), canvasFont('--font-display', `${Object.values(names).join(' ')} CLIP`),
     size ? loadCover(clipCoverUrls(clip.snapshot, !!soundOnly), signal) : { picture: null, why: '' },
     size && !soundOnly && spoken ? spokenOf(clip) : { lines: [] } as Spoken,
   ]), signal);

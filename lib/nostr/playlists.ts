@@ -11,6 +11,8 @@
 // relays for the player.
 
 import { nip19, type Event } from 'nostr-tools';
+import { OWN_RELAY } from '../beta';
+import { storage } from '../storage';
 import type { Episode, Podcast } from '../types';
 import type { PlaylistResponse } from '../podcast-meta';
 import { fnvHash, httpUrl, playlistRowId } from '../util';
@@ -18,9 +20,10 @@ import { songIdsFit } from '../community/rules';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '../nostr-playlists-flag';
 import { classifyPlaylist, type PointerTrust } from '../playlist-pointer';
 import { textHoldsSecret } from './npub-input';
-import { DEFAULT_RELAYS, fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
-import { collectEventsDetailed } from './event-queries';
+import { DEFAULT_RELAYS, besideOwn, fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
+import { collectBesideOwn, ownSend } from './own-relay';
 import { QUERY_MAX_WAIT_MS } from './pool';
+import { afterList, asSigned, assertRemoved } from './own-list';
 import { assertPublished, publishSignedEvent, signAndPublish } from './publish';
 import type { NostrIdentity } from './auth';
 import { BRAND, clientTag } from '../brand';
@@ -105,23 +108,28 @@ export function encodePlaylistNaddr(pubkey: string, d: string, relays: string[] 
 
 export type NostrPlaylistRead =
   /** `answered`: the relays that answered the read (a write sends the new version there too). */
-  | { state: 'found'; playlist: ParsedNostrPlaylist; event: Event; answered: string[]; complete: boolean }
+  | { state: 'found'; playlist: ParsedNostrPlaylist; event: Event; answered: string[]; complete: boolean;
+      /** Only the app's own relay gave this version (`dateOver`, own-list.ts). */
+      ownAlone?: boolean }
   /** `at`: the newest `created_at` seen for the address (a version or a kind 5), for a writer's next version. */
   | { state: 'deleted'; at?: number }
-  /** Every relay asked answered, and none holds it (`at`: a version it refuses, if one was seen). */
-  | { state: 'missing'; at?: number }
+  /** Every relay asked answered, and none holds it (`at`: a version it refuses, if one was seen).
+   *  `ownSilent`: the app's own relay did not answer, and it can hold one that was saved in an outage. */
+  | { state: 'missing'; at?: number; ownSilent?: boolean }
   /** Not every relay answered, and none that did holds it: NOT "there is none". */
   | { state: 'unreadable' };
 
-interface RelayRead { events: Event[]; kind5s: Event[]; complete: boolean; answeredRelays: string[] }
+interface RelayRead { events: Event[]; kind5s: Event[]; complete: boolean; answeredRelays: string[]; ownOnly: Set<string>; ownSilent: boolean }
 
-async function readOn(relays: string[], p: NostrPlaylistPointer): Promise<RelayRead> {
-  if (!relays.length) return { events: [], kind5s: [], complete: true, answeredRelays: [] };
+async function readOn(asked: string[], p: NostrPlaylistPointer): Promise<RelayRead> {
+  const relays = besideOwn(asked);
+  if (!relays.length) return { events: [], kind5s: [], complete: true, answeredRelays: [], ownOnly: new Set(), ownSilent: false };
+  // `before` true: a write can follow, so the app's own relay always gets its second.
   const [mine, dels] = await Promise.all([
-    collectEventsDetailed(relays, { kinds: [NOSTR_PLAYLIST_KIND], authors: [p.pubkey], '#d': [p.d] }, QUERY_MAX_WAIT_MS,
-      { pubkey: p.pubkey, kinds: [NOSTR_PLAYLIST_KIND], dTag: p.d }),
-    collectEventsDetailed(relays, { kinds: [5], authors: [p.pubkey], '#a': [p.address] }, QUERY_MAX_WAIT_MS,
-      { pubkey: p.pubkey, kinds: [5] }),
+    collectBesideOwn(relays, { kinds: [NOSTR_PLAYLIST_KIND], authors: [p.pubkey], '#d': [p.d] }, QUERY_MAX_WAIT_MS,
+      { pubkey: p.pubkey, kinds: [NOSTR_PLAYLIST_KIND], dTag: p.d }, true),
+    collectBesideOwn(relays, { kinds: [5], authors: [p.pubkey], '#a': [p.address] }, QUERY_MAX_WAIT_MS,
+      { pubkey: p.pubkey, kinds: [5] }, true),
   ]);
   return {
     events: mine.events,
@@ -129,13 +137,15 @@ async function readOn(relays: string[], p: NostrPlaylistPointer): Promise<RelayR
     // A delete we could not ask about is not an answer either.
     complete: mine.complete && dels.complete,
     answeredRelays: mine.answeredRelays,
+    ownOnly: mine.ownOnly,
+    ownSilent: mine.ownSilent,
   };
 }
 
 /** Each address's settled read, kept a minute (an `unreadable` is never kept). */
 const READ_TTL_MS = 60_000;
 const reads = new Map<string, { at: number; p: Promise<NostrPlaylistRead> }>();
-/** Addresses whose newest version this tab already sent to the relays that lacked it. */
+/** The versions (event ids) that this tab already sent to the relays that lacked them. */
 const rebroadcast = new Set<string>();
 
 /**
@@ -182,7 +192,7 @@ function readCached(p: NostrPlaylistPointer, opts: { fresh?: boolean }): Promise
   if (!opts.fresh && held && Date.now() - held.at < READ_TTL_MS) return held.p;
   const run = readPlaylist(p);
   reads.set(p.address, { at: Date.now(), p: run });
-  void run.then((r) => { if (r.state === 'unreadable' && reads.get(p.address)?.p === run) reads.delete(p.address); });
+  void run.then((r) => { if (cannotTell(r) && reads.get(p.address)?.p === run) reads.delete(p.address); });
   return run;
 }
 
@@ -207,25 +217,45 @@ async function readPlaylist(p: NostrPlaylistPointer): Promise<NostrPlaylistRead>
     .map((e) => e.created_at);
   if (!newest) {
     if (!(a.complete && b.complete)) return { state: 'unreadable' };
-    return deletes.length ? { state: 'missing', at: Math.max(...deletes) } : { state: 'missing' };
+    return { state: 'missing', ...(deletes.length ? { at: Math.max(...deletes) } : a.ownSilent && { ownSilent: true }) };
   }
   const at = Math.max(newest.created_at, ...deletes);
+  const complete = a.complete && b.complete;
+  const answered = [...a.answeredRelays, ...b.answeredRelays];
+  const gone = kind5s.find((k) => deletedByKind5(newest, p.address, [k]));
+  // Only the app's own relay holds a version: the others were gone when it was saved, or this one
+  // was when a newer one or the delete went out.
+  const ofOwn = (e: Event) => [a, b].every((x) => x.ownOnly.has(e.id) || !x.events.some((o) => o.id === e.id));
+  const onlyOwn = events.some(ofOwn);
+  const word = gone ?? newest;
+  /** The newest word on this address, once per tab, to the relays that answered. The app's own
+   *  gets it only when it holds a version: it takes 10 new keys a day from one address, and the
+   *  playlists that a visitor opens are of strangers.
+   *
+   *  It is a copy of the others, so it gets the word of a read that is not whole too: a playlist
+   *  that was removed on a site that does not write there must not stay because one relay is down. */
+  const passOn = () => {
+    const once = complete ? word.id : `own ${word.id}`;
+    if (rebroadcast.has(once) || (!complete && (!onlyOwn || (!gone && ofOwn(newest))))) return;
+    // Somebody asked to remove it, and no relay did. It stays where it is until the next press.
+    if (!gone && !newest.tags.some((t) => t[0] === 'deleted') && storage.askedGone.has(p.address)) return;
+    rebroadcast.add(once);
+    void publishSignedEvent(asSigned(word), complete ? answered : [], 'all', undefined, onlyOwn ? ownSend() : null).catch(() => {});
+  };
   const playlist = parsePlaylistEvent(newest, READ_DEPS);
   // A version the reader refuses (a secret in its text, a title past its cap) is
   // not shown, and is not "deleted" either: to this reader there is none.
   if (!playlist) return { state: 'missing', at };
-  if (playlist.deleted || deletedByKind5(newest, playlist.address, kind5s)) return { state: 'deleted', at };
-  const complete = a.complete && b.complete;
-  const answered = [...a.answeredRelays, ...b.answeredRelays];
+  if (playlist.deleted || gone) {
+    if (onlyOwn) passOn();
+    return { state: 'deleted', at };
+  }
   // Two versions seen means some relay holds an old one: hand it the newest,
   // once per tab, on the relays that answered. A replaceable event a relay
   // already holds is a no-op there. Only after a WHOLE read: a relay whose kind 5
   // answer timed out may have honoured a delete we did not see.
-  if (complete && new Set(events.map((e) => e.id)).size > 1 && !rebroadcast.has(playlist.address)) {
-    rebroadcast.add(playlist.address);
-    void publishSignedEvent(newest, answered).catch(() => {});
-  }
-  return { state: 'found', playlist, event: newest, answered, complete };
+  if (onlyOwn || new Set(events.map((e) => e.id)).size > 1) passOn();
+  return { state: 'found', playlist, event: newest, answered, complete, ownAlone: ofOwn(newest) };
 }
 
 // ---- writing ------------------------------------------------------------------
@@ -281,14 +311,15 @@ export function nostrDraftFits(draft: PlaylistDraft, feed: string | null = null)
 function nowSec(): number { return Math.floor(Date.now() / 1000); }
 
 async function send(template: PlaylistTemplate | { kind: number; created_at: number; tags: string[][]; content: string },
-  identity: NostrIdentity, also: string[], signal?: AbortSignal, what = 'music playlist'): Promise<Event> {
+  identity: NostrIdentity, also: string[], signal?: AbortSignal, what = 'music playlist', assert = assertPublished): Promise<Event> {
   const relays = sanitizeRelays([...resolvePublishRelays(identity), ...also]).slice(0, 20);
-  const note = assertPublished(await signAndPublish(template, relays, { owner: identity.pubkey, signal }), what);
+  const note = assert(await signAndPublish(template, relays, { owner: identity.pubkey, signal, own: assert === assertRemoved ? afterList(ownSend()) : ownSend() }), what);
   return note.event;
 }
 
 /** The read cache now holds what this tab just wrote. */
 function remember(address: string, r: NostrPlaylistRead): void {
+  storage.askedGone.set(address, false);
   reads.set(address, { at: Date.now(), p: Promise.resolve(r) });
 }
 
@@ -326,14 +357,18 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
   const template = buildPlaylistTemplate(nostrDraftFrom(p.d, draft), nextCreatedAt(nowSec(), base.createdAt), clientTag());
   if (overBudget(template)) throw new PlaylistTooLargeError();
   const r = await fetchNostrPlaylist(naddr, { fresh: true });
-  if (r.state === 'unreadable') throw new PlaylistUnreadableError();
+  if (cannotTell(r)) throw new PlaylistUnreadableError();
   if (r.state !== 'found') throw new PlaylistGoneError();
   if (r.playlist.feed) throw new PlaylistIsCopyError(r.playlist.feed);
   if (r.event.id !== base.id) throw new PlaylistChangedError(r.playlist, base);
-  const ev = await send(template, identity, r.answered, signal);
+  // Over a version that the app's own relay alone gave: a newer one on a relay that is down wins.
+  const ev = await send(r.ownAlone ? { ...template, created_at: base.createdAt + 1 } : template, identity, r.answered, signal);
   remember(p.address, found(ev, r.answered));
   return { base: { createdAt: ev.created_at, id: ev.id } };
 }
+
+/** Nobody can say "it is not there": a relay did not answer, the app's own one included. */
+export const cannotTell = (r: NostrPlaylistRead): boolean => r.state === 'unreadable' || (r.state === 'missing' && !!r.ownSilent);
 
 /** What the playlist form knows about a playlist's own entry on Nostr. */
 export type NostrEntry = 'on-nostr' | 'not-on-nostr' | 'unknown';
@@ -356,7 +391,7 @@ export async function playlistOnNostr(pubkey: string, d: string): Promise<NostrE
 export async function playlistEntry(pubkey: string, d: string, now?: PointerDraft):
   Promise<{ state: NostrEntry; current: boolean }> {
   const r = await readOwn(pubkey, d);
-  if (r.state !== 'found') return { state: r.state === 'unreadable' ? 'unknown' : 'not-on-nostr', current: false };
+  if (r.state !== 'found') return { state: cannotTell(r) ? 'unknown' : 'not-on-nostr', current: false };
   const image = r.event.tags.find((t) => t[0] === 'image')?.[1] ?? null;
   return { state: 'on-nostr', current: !!now && pointerIsCurrent(r.event, now) && image === now.image };
 }
@@ -365,7 +400,8 @@ export async function playlistEntry(pubkey: string, d: string, now?: PointerDraf
  * DELETE the playlist at (`identity`, `d`): first a tombstone (a newer version
  * with no songs and `['deleted','1']`, which a relay that ignores NIP-09 still
  * serves), then a NIP-09 kind 5 naming the address, no older than the
- * tombstone. Both must reach a relay. It does not refuse on a changed base:
+ * tombstone. Both must reach a relay, and not only the app's own: the playlist would still
+ * stand on every other one. It does not refuse on a changed base:
  * the maker asked to delete whatever version is newest. A read that could not
  * finish still deletes, after now, unless `unread: 'skip'`.
  *
@@ -379,19 +415,26 @@ export async function playlistEntry(pubkey: string, d: string, now?: PointerDraf
 export async function deleteNostrAddress(d: string, identity: NostrIdentity, signal?: AbortSignal,
   opts: { onlyIfPresent?: boolean; unread?: 'delete' | 'skip' } = {}): Promise<'sent' | 'none' | 'unknown'> {
   const address = playlistAddress(identity.pubkey, d);
+  // Before the read, so that the read does not send the playlist to a relay first.
+  if (OWN_RELAY) storage.askedGone.set(address, true);
   const r = await readOwn(identity.pubkey, d);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
   // gets no tombstone; a read that could not finish still deletes, unless told not to.
-  if (opts.onlyIfPresent && (r.state === 'missing' || r.state === 'deleted')) return 'none';
-  if (opts.unread === 'skip' && r.state === 'unreadable') return 'unknown';
+  const unread = cannotTell(r);
+  if (opts.onlyIfPresent && !unread && (r.state === 'missing' || r.state === 'deleted')) {
+    // Nobody has it, nor a removal of it, and the app's own relay answered: nothing to hold back.
+    if (r.state === 'missing' && r.at === undefined) storage.askedGone.set(address, false);
+    return 'none';
+  }
+  if (opts.unread === 'skip' && unread) return 'unknown';
   const also = r.state === 'found' ? r.answered : [];
-  const tomb = await send(buildTombstoneTemplate(d, nextCreatedAt(nowSec(), writeBase(r)), clientTag()), identity, also, signal);
+  const tomb = await send(buildTombstoneTemplate(d, nextCreatedAt(nowSec(), writeBase(r)), clientTag()), identity, also, signal, undefined, assertRemoved);
   const kind5 = await send({
     kind: 5,
     created_at: Math.max(tomb.created_at, nowSec()),
     content: '',
     tags: [['a', address], ['k', String(NOSTR_PLAYLIST_KIND)], clientTag()],
-  }, identity, also, signal);
+  }, identity, also, signal, undefined, assertRemoved);
   remember(address, { state: 'deleted', at: kind5.created_at });
   return 'sent';
 }
@@ -537,8 +580,8 @@ export async function loadNostrPlaylistPage(source: { feedUrl: string; offset?: 
   if (!NOSTR_PLAYLISTS_ON) return { error: 'Nostr playlists are off on this site' };
   const r = await fetchNostrPlaylist(source.feedUrl);
   if (r.state === 'deleted') return { error: 'This playlist was deleted' };
-  if (r.state === 'missing') return { error: 'This playlist was not found on the relays' };
-  if (r.state === 'unreadable') return { error: 'The relays did not answer. Try again.' };
+  if (cannotTell(r)) return { error: 'The relays did not answer. Try again.' };
+  if (r.state !== 'found') return { error: 'This playlist was not found on the relays' };
   // A hide on this site (spec, "Moderation without the database"). A hide list
   // that cannot be read shows the playlist: the link was shared on purpose, and
   // withholding it on a flaky relay reads as "gone" (plan, Task 4 ruling).
@@ -644,7 +687,7 @@ export type ModerationRead =
 async function moderationRelays(mods: string[]): Promise<string[]> {
   const lists = await Promise.all(mods.map((m) => fetchRelayList(m).catch(() => null)));
   const extra = lists.flatMap((l) => (l?.write ?? []).filter((u) => relayHintAllowed(u)));
-  return sanitizeRelays([...DEFAULT_RELAYS, ...extra]).slice(0, MAX_READ_RELAYS);
+  return besideOwn(sanitizeRelays([...DEFAULT_RELAYS, ...extra])).slice(0, MAX_READ_RELAYS);
 }
 
 const MOD_TTL_MS = 60_000;
@@ -662,9 +705,10 @@ export function readModeration(opts: { fresh?: boolean } = {}): Promise<Moderati
   if (!opts.fresh && modRead && Date.now() - modRead.at < MOD_TTL_MS) return modRead.p;
   const run = (async (): Promise<ModerationRead> => {
     const relays = await moderationRelays(mods);
-    const r = await collectEventsDetailed(relays,
+    const r = await collectBesideOwn(relays,
       { kinds: [PLAYLIST_MODERATION_KIND], authors: mods, '#d': moderationReadD() }, QUERY_MAX_WAIT_MS);
-    if (!r.complete) return { state: 'degraded' };
+    // No relay of the list is there: the list that the app's own relay holds is enough, "none" is not.
+    if (!r.complete && (r.reached || !r.events.length)) return { state: 'degraded' };
     // parseModeration checks each event's own pubkey and `d`, not only the filter.
     return { state: 'ok', mod: parseModeration(r.events, mods, moderationReadD()) };
   })().catch((): ModerationRead => ({ state: 'degraded' }));
@@ -690,8 +734,8 @@ export async function moderatePlaylist(action: ModerationAction, identity: Nostr
   if (!playlistModerators().includes(identity.pubkey)) throw new NotModeratorError();
   const d = moderationWriteD();
   const relays = await moderationRelays([identity.pubkey]);
-  const r = await collectEventsDetailed(relays, { kinds: [PLAYLIST_MODERATION_KIND], authors: [identity.pubkey], '#d': [d] },
-    QUERY_MAX_WAIT_MS, { pubkey: identity.pubkey, kinds: [PLAYLIST_MODERATION_KIND], dTag: d });
+  const r = await collectBesideOwn(relays, { kinds: [PLAYLIST_MODERATION_KIND], authors: [identity.pubkey], '#d': [d] },
+    QUERY_MAX_WAIT_MS, { pubkey: identity.pubkey, kinds: [PLAYLIST_MODERATION_KIND], dTag: d }, true);
   if (!r.complete) throw new ModerationUnreadableError();
   const mine = r.events.filter((e) => e.pubkey === identity.pubkey && e.tags.some((t) => t[0] === 'd' && t[1] === d));
   const prev = newestPlaylistEvent(mine);
@@ -735,7 +779,7 @@ export async function scanNostrPlaylists(opts: { authors?: string[]; limit?: num
     for (let i = 0; i < all.length; i += AUTHORS_PER_REQ) authorSets.push(all.slice(i, i + AUTHORS_PER_REQ));
   } else authorSets.push(undefined);
   const reads = await Promise.all(authorSets.map((authors) =>
-    collectEventsDetailed(relays, { kinds: [NOSTR_PLAYLIST_KIND], ...(authors ? { authors } : {}), limit }, QUERY_MAX_WAIT_MS)));
+    collectBesideOwn(relays, { kinds: [NOSTR_PLAYLIST_KIND], ...(authors ? { authors } : {}), limit }, QUERY_MAX_WAIT_MS)));
   const events = reads.flatMap((x) => x.events);
   let complete = reads.every((x) => x.complete);
   const addresses = [...new Set(events.map((e) => {
@@ -743,7 +787,7 @@ export async function scanNostrPlaylists(opts: { authors?: string[]; limit?: num
     return d ? playlistAddress(e.pubkey, d) : null;
   }).filter((a): a is string => !!a))];
   const delReads = await Promise.all(Array.from({ length: Math.ceil(addresses.length / ADDRESSES_PER_REQ) }, (_, i) =>
-    collectEventsDetailed(relays, { kinds: [5], '#a': addresses.slice(i * ADDRESSES_PER_REQ, (i + 1) * ADDRESSES_PER_REQ) }, QUERY_MAX_WAIT_MS)));
+    collectBesideOwn(relays, { kinds: [5], '#a': addresses.slice(i * ADDRESSES_PER_REQ, (i + 1) * ADDRESSES_PER_REQ) }, QUERY_MAX_WAIT_MS)));
   if (!delReads.every((x) => x.complete)) complete = false;
   const parsed = playlistsFromScan(events, delReads.flatMap((x) => x.events), READ_DEPS).filter((pl) => !pl.feed);
   const rows = await Promise.all(parsed.map(async (pl) => {

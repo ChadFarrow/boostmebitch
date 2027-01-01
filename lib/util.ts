@@ -2416,9 +2416,8 @@ export function streamAction(
 }
 
 /**
- * Can the code PROVE that a song plays now? With both streaming amounts on, a song pays the
- * fixed amount per track and all else pays per minute (`streamTick`, stream-ledger.ts), so
- * this picks which of the listener's two amounts counts. **It never picks who is paid.**
+ * Can the code PROVE that a song plays now? A proven song earns the amount per track however short
+ * it is; all else needs its 30 seconds (`endSong`, stream-ledger.ts). **It never picks who is paid.**
  *
  * `leg` is the redirect that is open now, absent when the show's own block is paid. In order:
  *
@@ -2445,6 +2444,45 @@ export function isProvenSong(
   const { remoteItem, feedMedium, parentFeedGuid } = leg.split;
   const ownFeed = parentFeedGuid === undefined || parentFeedGuid === remoteItem?.feedGuid;
   return playsAsTracks({ medium: remoteItem?.medium }) || (ownFeed && playsAsTracks({ medium: feedMedium }));
+}
+
+/**
+ * Does the item play MUSIC? The amount per track is only for what does (Chad, 2026-12-30: "This per
+ * track setting should only apply to Podcast that play music. And then anything that doesn't... play
+ * music should just be a per minute if the user wants"). `legs` = its song windows, or on a live show
+ * the blocks that have played.
+ *
+ * An album, a playlist, or one leg that is a song. **A leg that names a track and no medium counts as
+ * one here**, and not in `isProvenSong`: hosts write none on their windows, and a lookup can fail
+ * (`mayBeMusic`). A leg that a feed or Split Kit calls something else is none, and neither is one that
+ * names no track: a share for another podcast, or for a guest, makes no music show.
+ */
+export function playsMusic(
+  podcast: Pick<Podcast, 'medium'>,
+  live: boolean,
+  legs: ReadonlyArray<{ blockType?: string; split: Pick<ValueTimeSplit, 'remoteItem' | 'feedMedium' | 'parentFeedGuid'> }>,
+): boolean {
+  return playsAsTracks(podcast) || legs.some((leg) => (
+    isProvenSong(podcast, live, leg) || (!leg.blockType && !!leg.split.remoteItem?.feedGuid && mayBeMusic(leg.split))));
+}
+
+/**
+ * For the window of one show, before anything of it plays: is there no music in any of these items?
+ * False while nobody can say it: a live show tells it with its first song, and a feed that was not
+ * read has no windows yet.
+ *
+ * `answered` = the answer of `/api/value-splits` about the ONE item that the surface shows, null
+ * without it. The feed's own list names no medium, so without the answer a share for another
+ * podcast may be a song. The engine reads the same answer (`playsMusicNow`), so the window and the
+ * player say one thing. The page of a show asks nothing for its hundred episodes.
+ */
+export function noMusicIn(
+  podcast: Pick<Podcast, 'medium'> | null | undefined,
+  episodes: ReadonlyArray<Pick<Episode, 'valueTimeSplits' | 'liveStatus' | 'value' | 'guid' | 'unresolved'>>,
+  answered: readonly ValueTimeSplit[] | null = null,
+): boolean {
+  return !!podcast && episodes.length > 0 && episodes.every((e) => (
+    !e.liveStatus && !valueNotRead(e) && !playsMusic(podcast, false, (answered ?? e.valueTimeSplits ?? []).map((split) => ({ split })))));
 }
 
 /**
@@ -3721,6 +3759,8 @@ export function mergeSearchLanes<T extends Pick<Podcast, 'id' | 'medium'>>(
  * make two different feeds one. An unparseable or non-http(s) value is returned
  * trimmed, so it can only ever equal itself; a blank one is `''`, which the
  * caller must treat as "no URL", never as a key.
+ *
+ * The pattern for the slash is the one that `check:slashes` asks for everywhere.
  */
 export function feedUrlKey(url: string | undefined): string {
   const raw = url?.trim() ?? '';
@@ -3728,7 +3768,7 @@ export function feedUrlKey(url: string | undefined): string {
   try {
     const u = new URL(raw);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return raw;
-    return `${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    return `${u.host}${u.pathname.replace(/(^|[^/])\/+$/, '$1')}${u.search}`;
   } catch {
     return raw;
   }
@@ -5715,14 +5755,18 @@ type MusicHoldMarker = Pick<ValueTimeSplit, 'startTime' | 'duration'> & Partial<
 /** A stretch of an episode that plays at 1×, half-open: [start, end). */
 export interface MusicHoldSpan { start: number; end: number }
 
+/** Its medium is a music one, or nobody says it. The lookup outranks what the host declared: the
+ *  first is the feed's own record, and the second is usually not there at all. */
+function mayBeMusic(m: Pick<MusicHoldMarker, 'feedMedium' | 'remoteItem'>): boolean {
+  const medium = (m.feedMedium ?? m.remoteItem?.medium)?.toLowerCase();
+  return !medium || MUSIC_HOLD_MEDIUMS.has(medium);
+}
+
 /** How long one marker holds 1×, in seconds. 0 means it does not hold. */
 function musicHoldLength(m: MusicHoldMarker): number {
   const d = m.duration;
   if (!Number.isFinite(m.startTime) || !Number.isFinite(d) || d <= 0) return 0;
-  // The lookup outranks what the host declared: the first is the feed's own
-  // record, and the second is usually not there at all.
-  const medium = (m.feedMedium ?? m.remoteItem?.medium)?.toLowerCase();
-  if (medium && !MUSIC_HOLD_MEDIUMS.has(medium)) return 0;
+  if (!mayBeMusic(m)) return 0;
   const played = (m.trackDuration ?? 0) - (m.remoteStartTime ?? 0);
   if (Number.isFinite(played) && played > 0) return Math.min(d, played);
   return d <= MUSIC_HOLD_UNVERIFIED_MAX_SEC ? d : 0;
