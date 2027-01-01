@@ -35,7 +35,7 @@
 // Keep it that way.
 
 import {
-  missedLegs, missedText, missedWhy, paidSats, payeeToday, triedAgainText,
+  missedCode, missedLegs, missedText, missedWhy, paidSats, payeeToday, triedAgainText,
   boostCelebrates,
   boostClosesItself,
   boostOutcome,
@@ -984,7 +984,25 @@ console.log('\nboostOutcome');
       'Sent 14 of 17 sats. 3 sats did not reach Ada: the address does not answer.', 'Sent all 17 sats.', 'Sent 0 of 1 sat. 1 sat did not reach A: no route to this wallet.',
       'Sent 1,200 of 1,214 sats. 6 sats did not reach C and A: no route to this wallet. 3 sats did not reach B: the address does not answer. 5 sats to D may or may not have arrived (no answer came).',
     ]);
+    check('a share stays on the list: not "all"', [triedAgainText([leg('A', 17)], true), triedAgainText([leg('A', 14), leg('Ada', 3, SILENT)], true)], ['Sent 17 sats.', 'Sent 14 of 17 sats. 3 sats did not reach Ada: the address does not answer.']);
     check('a word that this build does not know', missedWhy('from a later build'), 'the payment failed');
+
+    // `exact`: alpha, where a press pays the share again. The words of every other site stay as they are.
+    const odd = [leg('A', 10, 'PAYMENT_FAILED'), leg('B', 5), leg('C', 2, 'something new')];
+    check('an error that nobody knows is no proof that nothing was paid', [missedLegs(odd, true), missedText(odd, true)], [[], '12 sats to A and C may or may not have arrived (no clear answer came)']);
+    check('…on alpha only', [missedLegs(odd).length, missedText(odd)], [2, '12 sats did not reach A and C']);
+    check("…and a node's last word on a payment that is over is one", ['received payment failed event: RecipientRejected', '400: FAILURE_REASON_NO_ROUTE', 'keysend: no route found; LNURL retry: payment failed event: UnexpectedError'].map((e) => missedLegs([leg('A', 10, e)], true).length), [1, 1, 1]);
+    check('…but not the words of LND that leave it open', ['ERROR', 'TIMEOUT', 'NONE', 'INCORRECT_PAYMENT_DETAILS'].map((w) => missedLegs([leg('A', 10, `400: FAILURE_REASON_${w}`)], true).length), [0, 0, 0, 0]);
+    // What the Spark SDK throws for too few sats (0.16.0), before it asks for the payment of the invoice. "insufficient available balance" is in its debug log only.
+    const few = leg('A', 30, 'Total target amount exceeds available balance [field: targetAmounts, value: 30, expected: less than or equal to 2, clientEnv: js-spark-sdk/0.16.0 browser]');
+    check('a Spark wallet with too few sats: the receiver got nothing, and it is our wallet', [missedCode(few), missedLegs([few, leg('B', 1)], true).length, missedText([few, leg('B', 1)], true), settleMayHavePaid([few])], ['balance', 1, '30 sats did not reach A', false]);
+    check('the words after the try say the same', triedAgainText([leg('A', 10, 'PAYMENT_FAILED'), leg('B', 5)]), 'Sent 5 of 15 sats. 10 sats to A may or may not have arrived (no clear answer came).');
+    // The address gave no invoice, and its own text has a second line, or our own words in it.
+    const page = ['No payment provider available', 'the wallet changed before this was paid', 'insufficient balance', 'context canceled', 'timed out', 'what is this'];
+    const noInvoice = page.map((e) => leg('A', 10, `LNURL callback failed (400): Sorry.\n${e}`, { noInvoice: true }));
+    check('no invoice is no payment, whatever the address wrote', noInvoice.map((r) => [missedLegs([r], true).length, missedCode(r)]), page.map(() => [1, 'lnurl_refused']));
+    check('…and a better word about the address stays', [SILENT, 'LNURL lookup failed for a@x.example', 'LNURL invoice amount mismatch for a@x.example'].map((e) => missedCode(leg('A', 1, e, { noInvoice: true }))), ['lnurl_silent', 'lnurl_bad', 'bad_invoice_amount']);
+    check('an invoice that a wallet was asked to pay: the words decide, as before', [missedCode(leg('A', 1, 'insufficient balance')), missedLegs([leg('A', 1, 'timed out')], true).length], ['balance', 0]);
 
     console.log('\npayeeToday — the one who missed it, at the address of today, and never somebody else');
     const was = { name: 'Ada', type: 'lnaddress', address: 'old@x.example', split: 100 };
