@@ -59,6 +59,7 @@
     "check:latefix": "node --experimental-strip-types scripts/check-late-fix.mjs",
     "check:vts": "node --experimental-strip-types scripts/check-value-time-split.mjs",
     "check:feedxml": "node --experimental-strip-types scripts/check-feedxml.mjs",
+    "check:slashes": "node --experimental-strip-types scripts/check-slashes.mjs",
     "check:feedscan": "node --experimental-strip-types scripts/check-feedscan.mjs",
     "check:cappedbody": "node --experimental-strip-types scripts/check-capped-body.mjs",
     "community:schema": "node scripts/community-db-tool.mjs schema",

@@ -3759,6 +3759,8 @@ export function mergeSearchLanes<T extends Pick<Podcast, 'id' | 'medium'>>(
  * make two different feeds one. An unparseable or non-http(s) value is returned
  * trimmed, so it can only ever equal itself; a blank one is `''`, which the
  * caller must treat as "no URL", never as a key.
+ *
+ * The pattern for the slash is the one that `check:slashes` asks for everywhere.
  */
 export function feedUrlKey(url: string | undefined): string {
   const raw = url?.trim() ?? '';
@@ -3766,7 +3768,7 @@ export function feedUrlKey(url: string | undefined): string {
   try {
     const u = new URL(raw);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return raw;
-    return `${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    return `${u.host}${u.pathname.replace(/(^|[^/])\/+$/, '$1')}${u.search}`;
   } catch {
     return raw;
   }
