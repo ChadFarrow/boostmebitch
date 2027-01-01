@@ -993,9 +993,9 @@ console.log('\nboostOutcome');
     check('…on alpha only', [missedLegs(odd).length, missedText(odd)], [2, '12 sats did not reach A and C']);
     check("…and a node's last word on a payment that is over is one", ['received payment failed event: RecipientRejected', '400: FAILURE_REASON_NO_ROUTE', 'keysend: no route found; LNURL retry: payment failed event: UnexpectedError'].map((e) => missedLegs([leg('A', 10, e)], true).length), [1, 1, 1]);
     check('…but not the words of LND that leave it open', ['ERROR', 'TIMEOUT', 'NONE', 'INCORRECT_PAYMENT_DETAILS'].map((w) => missedLegs([leg('A', 10, `400: FAILURE_REASON_${w}`)], true).length), [0, 0, 0, 0]);
-    // What the Spark SDK throws for too few sats (0.16.0), before it moves a coin. "insufficient available balance" is in its debug log only.
+    // What the Spark SDK throws for too few sats (0.16.0), before it asks for the payment of the invoice. "insufficient available balance" is in its debug log only.
     const few = leg('A', 30, 'Total target amount exceeds available balance [field: targetAmounts, value: 30, expected: less than or equal to 2, clientEnv: js-spark-sdk/0.16.0 browser]');
-    check('a Spark wallet with too few sats: nothing was sent, and it is our wallet', [missedCode(few), missedLegs([few, leg('B', 1)], true).length, missedText([few, leg('B', 1)], true), settleMayHavePaid([few])], ['balance', 1, '30 sats did not reach A', false]);
+    check('a Spark wallet with too few sats: the receiver got nothing, and it is our wallet', [missedCode(few), missedLegs([few, leg('B', 1)], true).length, missedText([few, leg('B', 1)], true), settleMayHavePaid([few])], ['balance', 1, '30 sats did not reach A', false]);
     check('the words after the try say the same', triedAgainText([leg('A', 10, 'PAYMENT_FAILED'), leg('B', 5)]), 'Sent 5 of 15 sats. 10 sats to A may or may not have arrived (no clear answer came).');
     // The address gave no invoice, and its own text has a second line, or our own words in it.
     const page = ['No payment provider available', 'the wallet changed before this was paid', 'insufficient balance', 'context canceled', 'timed out', 'what is this'];

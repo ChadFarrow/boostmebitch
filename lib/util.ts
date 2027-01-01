@@ -4640,7 +4640,8 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
-  // The last one is Spark's (`selectLeavesAndExecute`), from before it moves a coin.
+  // The last one is Spark's (`selectLeavesAndExecute`), from before it asks anybody to pay the invoice. It can come
+  // after a swap of its own coins, so it is no proof that no sats moved: `nothingSent` stays false.
   if (has(/insufficient|not enough (?:balance|funds)|exceeds available balance/i)) {
     return {
       code: 'balance',

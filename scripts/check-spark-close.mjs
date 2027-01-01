@@ -691,7 +691,7 @@ for (const words of ['No payment provider available', 'the wallet changed before
 }
 refuses = {};
 three();
-// The real words of the SDK (0.16.0, `SparkValidationError`), and nothing was sent when it says them.
+// The real words of the SDK (0.16.0, `SparkValidationError`), from before it asks for the payment of the invoice.
 const TOO_FEW = 'Total target amount exceeds available balance [field: targetAmounts, value: 30, expected: less than or equal to 2, clientEnv: js-spark-sdk/0.16.0 browser]';
 wallets.at(-1).says = { x: TOO_FEW, y: TOO_FEW };
 const onDisk = [];

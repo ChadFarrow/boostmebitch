@@ -1359,7 +1359,7 @@ export function MissedRow({ npub }: { npub?: string | null }) {
               <button type="button" className="btn-bolt min-h-11 disabled:opacity-40" disabled={trying} onClick={() => tryMissedAgain(npub ?? null)}>Try all again once</button>
               <button type="button" className="btn-ghost min-h-11 disabled:opacity-40" disabled={trying} onClick={clear}>Clear</button>
             </div>
-            <p className="mt-2 text-[11px] text-muted">Each one is tried one time, and then it is off the list, also when it fails again. If your wallet has too few sats or budget for one, it stays.</p>
+            <p className="mt-2 text-[11px] text-muted">Each one is tried one time, and then it is off the list, also when it fails again. If your wallet has too few sats or too little budget for one, it stays.</p>
           </>
         )}
       </UnderRow>
