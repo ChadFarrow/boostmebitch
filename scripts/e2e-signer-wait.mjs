@@ -102,7 +102,7 @@ async function world(section) {
 
   const d = await openDevice(browser, { name: 'phone', width: 390, signerRelay: SIGNERS, relays: [RELAY], answer, source: `
     { const Real = window.WebSocket; window.__dead = localStorage.getItem('e2e:dead') === '1';
-      const inside = localStorage.getItem('e2e:inside') === '1'; // an episode's thread is read from the public relays: here that is the local one
+      const inside = localStorage.getItem('e2e:inside') === '1'; // an episode's thread and the address of a zap are read from the public relays: here that is the local one
       window.WebSocket = class extends Real { constructor(u, p) { super(window.__dead && String(u).startsWith('${SIGNERS}') ? 'ws://127.0.0.1:9/' : inside && /^wss:/.test(u) ? '${RELAY}' : u, p); } }; }
     ${PICK_WEBLN}
     window.__paid = [];
@@ -194,7 +194,7 @@ async function world(section) {
       await comes('a follow', 3, () => out(me, 3).some((e) => e.tags.length === 2 && e.tags.some((x) => x[1] === author.pk)));
     },
     async zap() {
-      await signedIn(); await card(); await press(`${CARD}.querySelector('button[aria-label="Zap"]')`);
+      await signedIn({ extra: { 'e2e:inside': '1' } }); await card(); await press(`${CARD}.querySelector('button[aria-label="Zap"]')`);
       await wait(900); await press(worded('/^Send \\d+ sats$/', DIALOG));
       await comes('a zap', 9734, () => js(`window.__paid.length === 1`));
       t.equal('...one invoice, signed by the person, and one payment', [invoices.map((e) => e.pubkey), await js('window.__paid.length')], [[me.pk], 1]);

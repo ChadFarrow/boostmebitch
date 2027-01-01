@@ -20,7 +20,7 @@ import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import { announcedBoost } from '@/lib/nostr/boost-echo';
 import { threadRootId } from '@/lib/nostr/thread-tags';
 import { offersZap } from '@/lib/nostr/zap-request';
-import { ZapDialog } from './zap-dialog';
+import { NoteZap } from './note-zap';
 import { clipNoteText, clipOfNote, noteFiles } from '@/lib/nostr/clip-event';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { clipRangeLabel } from '@/lib/community/clip-rules';
@@ -823,18 +823,7 @@ function NoteCardImpl({
         )}
 
         {zapOpen && identity && person && (
-          <ZapDialog
-            recipient={{
-              pubkey: person.pubkey,
-              npub: person.npub,
-              name: person.profile?.display_name || person.profile?.name,
-              lud16: person.profile?.lud16,
-              lud06: person.profile?.lud06,
-            }}
-            eventId={note.id}
-            identity={identity}
-            onClose={() => setZapOpen(false)}
-          />
+          <NoteZap person={person} eventId={note.id} identity={identity} onClose={() => setZapOpen(false)} />
         )}
       </div>
     </article>
