@@ -529,6 +529,20 @@ section('9. The play history: a minute of LISTENING puts an episode there, and B
   await js4(`document.querySelector('[role="tabpanel"] li button[aria-label^="Boost "]').click()`);
   const modal = await q4.until(`!!document.querySelector('[role="dialog"]')`, 20000);
   check('BOOST opens the boost modal (no wallet here, so nothing can be paid)', modal, true);
+
+  // The window is not the row's: the 51st episode heard takes the oldest row away by itself.
+  // Here the row's own ✕, under the window, stands in for that; then the header of a show.
+  const AMOUNT = `document.querySelector('[role="dialog"] input[inputmode="numeric"]')`;
+  await q4.until(`!!${AMOUNT}`, 15000);
+  await js4(`document.querySelector('[role="tabpanel"] li button[aria-label^="Remove "]').click()`);
+  await wait(800);
+  check('the row leaves the history: the window stays', await js4(`[document.querySelectorAll('[role="tabpanel"] li').length, !!${AMOUNT}]`), [0, true]);
+  await openShow(q4, PC20);
+  await js4(`[...document.querySelectorAll('main button, section button')].find((b) => /^BOOST$/.test(b.textContent.trim()) && b.getClientRects().length)?.click()`);
+  await q4.until(`!!${AMOUNT}`, 20000);
+  await js4(`document.querySelector('header a[href="/"]').click()`);
+  await wait(1500);
+  check('the show page goes: the window stays', await js4(`[!!document.querySelector('li button[data-row-play]'), !!${AMOUNT}]`), [false, true]);
   await q4.close();
 }
 

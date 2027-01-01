@@ -189,6 +189,9 @@ interface Props {
   episode?: Episode;       // omit for show-level boosts
   positionSec?: number;    // only meaningful when episode is present
   onClose: () => void;
+  /** True from the press of Send; false again when the send stopped before its first leg.
+   *  A parent whose own state can take this window away keeps it while this is true. */
+  onSent?: (sent: boolean) => void;
 }
 
 /**
@@ -240,7 +243,8 @@ export function BoostModal(props: Props) {
   const episode = sentView ? sentView.episode : props.episode;
   const podcast = sentView ? sentView.podcast : props.podcast;
   const positionSec = sentView ? sentView.positionSec : (props.positionSec ?? 0);
-  const { onClose } = props;
+  const { onClose, onSent } = props;
+  useEffect(() => { onSent?.(!!sentView); }, [onSent, sentView]);
 
   // The exact set the published note will `p`-tag, from the one function that
   // decides it. MEMOIZED, and that is load-bearing rather than tidiness: this
@@ -1081,7 +1085,7 @@ export function BoostModal(props: Props) {
     };
     sentRef.current = sent;
     // The typed draft goes AT THE PRESS, here in the send path, not in a render
-    // effect: HIDE (or a live hand-over) unmounts the sheet while the legs are
+    // effect: HIDE unmounts the sheet while the legs are
     // still going out, and this function runs on after it. A draft left behind
     // came back beside an armed SEND on the next open, so one tap paid every
     // recipient again and posted a second note. `settleDraft` puts it back

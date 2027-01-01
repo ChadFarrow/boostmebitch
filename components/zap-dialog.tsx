@@ -113,8 +113,8 @@ export function ZapDialog({
   // The ref answers the close handler at once; the state re-renders the shell.
   const stopRef = useRef<AbortController | null>(null);
   const payingRef = useRef(false);
-  // A dialog can also go away with no close: its note card leaves the list, or
-  // the reader goes back a page. Same rule, so the same stop runs on unmount.
+  // A dialog can also go away with no close: the playlist's header or the clip's
+  // page that drew it goes (a note's stands in <PayWindows>). Same rule, so the same stop runs on unmount.
   // And a zap that ends later may not call the parent's `onClose` then: it would
   // close the next dialog that the reader opened on the same note.
   const goneRef = useRef(false);

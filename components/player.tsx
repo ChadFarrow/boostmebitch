@@ -42,7 +42,7 @@ import { valueNotRead, artGateOpen, backgroundPausesVideo, boostButtonTitle, boo
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
-import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
+import { liveTargetSnapshot, startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { noteHeard, startNowSync } from '@/lib/now-sync-run';
 import { startQueueSync } from '@/lib/queue-sync-run';
@@ -347,6 +347,8 @@ export function Player() {
   // and came back, blank, for the NEW track once its block arrived (#551). See
   // `boostFollows` below for when the modal still reads `current`.
   const [boostFor, setBoostFor] = useState<{ episode: Episode; podcast: Podcast; positionSec: number } | null>(null);
+  // Send was pressed in it: the window stays, whatever plays (`<BoostModal>` shows the boost as sent).
+  const [boostSent, setBoostSent] = useState(false);
   const [audioErr, setAudioErr] = useState<string | null>(null);
   // Whether the active <video> can enter Picture-in-Picture (the <audio> can't).
   // Recomputed per item and when its picture is known; gates the PiP button.
@@ -2565,7 +2567,14 @@ export function Player() {
   // BOOST, from the mini-bar and from <FullscreenPlayer>. The position is the
   // press's: it is the `ts` a held copy's boostagram names, a second of the
   // track the modal was opened for.
-  const openBoost = () => setBoostFor({ episode, podcast, positionSec: isLive ? 0 : positionSec });
+  const openBoost = () => {
+    // The copy of a live item has the show's OWN block: while a song is on the air `current` has
+    // the song's, and the song ends with the item.
+    const on = isLive ? liveTargetSnapshot() : null;
+    const own = on?.split && on.guid === episode.guid ? { ...episode, value: on.hostValue ?? undefined } : episode;
+    setBoostSent(false);
+    setBoostFor({ episode: own, podcast, positionSec: isLive ? 0 : positionSec });
+  };
   // The open modal reads `current` while `current` is still the item it was
   // opened for, with its payee read, and the press's copy otherwise (#551).
   // Following the SAME item is what it always did: the boostagram's `ts` is the
@@ -2574,17 +2583,17 @@ export function Player() {
   // the test because the same item played again from a playlist row arrives
   // with its payee unread, which is the case that unmounted the modal.
   //
-  // A LIVE item is never held. Its payee is the watcher's on-air block, and the
-  // watcher stops with the item, so a held copy would carry the last swapped-in
-  // TRACK block where the show's own block belongs. A live boost therefore pays
-  // what it paid before this existed, and unmounts when its block goes, as
-  // before; `<BoostModal>` itself holds what a press of Send paid.
-  const boostFollows = !!boostFor && (boostFor.episode.liveStatus === 'live'
-    || (hasValue && epKey(boostFor.episode) === epKey(episode)));
+  // A LIVE item is followed for as long as it plays, also while nobody is named:
+  // its payee is what the watcher (or the relays) say now, never the press's copy.
+  // When another item plays, the copy holds it, with the show's own block
+  // (`openBoost`). It used to follow into the next item, and named that one's payee.
+  const boostFollows = !!boostFor && epKey(boostFor.episode) === epKey(episode)
+    && (hasValue || boostFor.episode.liveStatus === 'live');
   const boostTarget = boostFollows ? { episode, podcast, positionSec: isLive ? 0 : positionSec } : boostFor;
-  // `<BoostModal>` asserts the block is there, so a followed item needs
-  // `hasValue`. A held copy passed the same gate when BOOST was pressed.
-  const boostShown = !!boostTarget && (!boostFollows || hasValue);
+  // `<BoostModal>` asserts that somebody is named, so before Send the window needs
+  // that. From the press on it shows what it sent, and stays until it is closed.
+  const boostShown = !!boostTarget
+    && (boostSent || boostGate(boostTarget.episode, boostTarget.podcast).hasValue);
 
   function seekMedia(v: number) {
     // The listener moved the playhead on purpose: licenses a large rewind that
@@ -3558,6 +3567,7 @@ export function Player() {
           podcast={boostTarget!.podcast}
           positionSec={boostTarget!.positionSec}
           onClose={() => setBoostFor(null)}
+          onSent={setBoostSent}
         />
       )}
     </>

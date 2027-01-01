@@ -1,7 +1,7 @@
 'use client';
 import { create } from 'zustand';
 import type { Episode, Podcast, FavoriteEpisode, FavoritePodcast, HistoryItem, QueueItem, ValueBlock, ValueTimeSplit, AlternateEnclosure } from './types';
-import type { FavoritesPrivacy, NostrIdentity, PublishReason } from './nostr';
+import type { FavoritesPrivacy, NostrIdentity, ProfileMetadata, PublishReason } from './nostr';
 
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
@@ -28,6 +28,12 @@ import { downloadManager } from './downloads/download-manager';
 
 /** Which view the sign-in modal opens on. See `signInIntent` below. */
 export type SignInIntent = 'default' | 'google';
+
+/** A window that pays, as a list opened it (`openPayWindow`). What it pays is taken at the press. */
+export type PayWindow =
+  | { kind: 'boost'; podcast: Podcast; episode?: Episode; positionSec?: number }
+  | { kind: 'zap'; person: { pubkey: string; npub: string; profile: ProfileMetadata | null }; eventId: string; identity: NostrIdentity };
+let payWindowId = 0;
 
 /** A listener clip in play — see `AppState.clip`. */
 export interface ClipPlay {
@@ -837,6 +843,12 @@ interface AppState {
    *  a card that is gone the moment the block lands, and from every route. */
   blockAsk: { pubkey: string; name: string } | null;
   askBlock: (who: { pubkey: string; name: string } | null) => void;
+  /** The pay windows that a card or a row of a list opened, drawn by `<PayWindows>` in the layout:
+   *  a list changes by itself, and a window inside it went with its row, or with the whole list.
+   *  A list of them: two rows can each read their feed and then open. */
+  payWindows: (PayWindow & { id: number })[];
+  openPayWindow: (w: PayWindow) => void;
+  closePayWindow: (id: number) => void;
   /** The "Muted accounts" window, for a visitor with no account menu. */
   blockedOpen: boolean;
   setBlockedOpen: (open: boolean) => void;
@@ -2199,6 +2211,9 @@ export const useApp = create<AppState>((set, get) => ({
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   blockAsk: null,
   askBlock: (who) => set({ blockAsk: who }),
+  payWindows: [],
+  openPayWindow: (w) => set((s) => ({ payWindows: [...s.payWindows, { ...w, id: ++payWindowId }] })),
+  closePayWindow: (id) => set((s) => ({ payWindows: s.payWindows.filter((w) => w.id !== id) })),
   blockedOpen: false,
   setBlockedOpen: (open) => set({ blockedOpen: open }),
   mutePubkey: (pubkey) => set((s) => {

@@ -1,5 +1,4 @@
 'use client';
-import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -24,16 +23,6 @@ import { hasValueRecipients } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { settleStream } from '@/lib/nostr/settle-stream';
 import { useApp } from '@/lib/store';
-import type { Episode, Podcast } from '@/lib/types';
-// DEFERRED. It is already rendered conditionally at the site below, so its code
-// was in the bundle for a modal most readers never open — `dynamic()` makes the
-// download match that condition. `.then((m) => m.BoostModal)` because it is a
-// NAMED export and a `dynamic()` resolving the wrong shape renders nothing and
-// throws no error.
-const BoostModal = dynamic(
-  () => import('./boost-modal').then((m) => m.BoostModal),
-  { ssr: false },
-);
 import { BlockButton } from './block-button';
 import { LiveCard, LiveTabCount, LIVE_ACTION, LIVE_GRID, LIVE_PLAY, LIVE_TAB, LIVE_TABS } from './live-card';
 import { CopyLinkButton } from './copy-link-button';
@@ -79,7 +68,7 @@ export function NostrLiveStreams() {
   // Said out loud: a failed relay pass and "nobody is live" rendered the same
   // nothing, with no way to retry. Every peer surface offers ↻ RETRY.
   const [failed, setFailed] = useState(false);
-  const [boostTarget, setBoostTarget] = useState<{ episode: Episode; podcast: Podcast } | null>(null);
+  const openPayWindow = useApp((s) => s.openPayWindow);
   const play = useApp((s) => s.play);
   const router = useRouter();
   const mountedRef = useRef(true);
@@ -312,7 +301,7 @@ export function NostrLiveStreams() {
         onBoost={() => {
           const podcast = streamToPodcast(stream, profile);
           podcast.value = v4v?.value ?? null;
-          setBoostTarget({ episode: streamToEpisode(stream, v4v), podcast });
+          openPayWindow({ kind: 'boost', episode: streamToEpisode(stream, v4v), podcast });
         }}
       />
     );
@@ -381,14 +370,6 @@ export function NostrLiveStreams() {
           leaves nothing off-screen). The hook itself stays; `<Podroll>` is
           still a rail and still needs it. */}
       <div className={LIVE_GRID}>{active.items.map(renderCard)}</div>
-
-      {boostTarget && (
-        <BoostModal
-          episode={boostTarget.episode}
-          podcast={boostTarget.podcast}
-          onClose={() => setBoostTarget(null)}
-        />
-      )}
     </section>
   );
 }

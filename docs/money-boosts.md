@@ -564,10 +564,31 @@ Reported from the boostmebuddy.com Android app on a `musicL` playlist: BOOST pre
 
 **Two layers held it, and each needs its own rule.**
 
-- **`<Player>` keeps the modal on the ITEM it was opened for** (`boostFor`). It rendered the modal from the store's live `current`, gated on that item's `hasValue`. A playlist row's payee is not read until it plays (`valueNotRead`), so the next track's gate went false and the modal unmounted, mid-send included, then came back blank for the NEW track once its block arrived. On a feed whose rows carry their block the gate held instead, and by the code the modal stayed up with the NEW track's props, the rows changing under the old legs' results. The modal now follows `current` while it is still that item with its payee read — the boostagram's `ts` is the position at Send, as before — and holds the press's copy once another item plays. **A live item is never held**: its payee is the watcher's on-air block, swapped into `current.episode` by `live-value.ts`, and the watcher stops with the item, so a held copy would carry the last swapped-in TRACK block where the show's own block belongs.
+- **`<Player>` keeps the modal on the ITEM it was opened for** (`boostFor`). It rendered the modal from the store's live `current`, gated on that item's `hasValue`. A playlist row's payee is not read until it plays (`valueNotRead`), so the next track's gate went false and the modal unmounted, mid-send included, then came back blank for the NEW track once its block arrived. On a feed whose rows carry their block the gate held instead, and by the code the modal stayed up with the NEW track's props, the rows changing under the old legs' results. The modal now follows `current` while it is still that item with its payee read — the boostagram's `ts` is the position at Send, as before — and holds the press's copy once another item plays. **A live item is followed for as long as it plays, and held after that with the show's OWN block**: its payee is the watcher's on-air block, swapped into `current.episode` by `live-value.ts`, so the press's copy would have the SONG's block. `openBoost` therefore takes the copy with `hostValue` of the live target. Until 2026-12-31 a live item was followed into the next item too: the window then named that item and its payee.
 - **`<BoostModal>` renders the boost AS SENT from the press on** (`sentView`: the props, the position and the live target `go()` paid from). `results` is paired with the rows BY INDEX, and on a live show the target is subscribed (`useLiveTarget`), so a song change during a send put the ✓ beside the next song's payee. It changes no payee: before the press everything follows the props and the on-air block exactly as before, `retryFailed` already read only `sentRef`, and a send that throws before its first leg lets go so the next press follows again. It also closes the one wrong RECORD the old code could write: a retry whose first send paid nothing logs the `StoredBoost` and posts the note from the render it runs in, which, with the modal re-rendered on the next track's props, named that track (found by reading the code, not reproduced).
 
-Not covered: a live item that ENDS while a send is in flight and hands over to an item whose payee is unread still unmounts the modal, because a live item is followed, never held; the legs still finish. A fully paid boost still closes itself 1.5 s after the last leg, as before.
+**From the press of Send the player's window stays, whatever plays and whoever is named** (`boostSent`, which `<BoostModal>` reports by `onSent`). Before Send it needs a payee: a live item that plays on and names nobody has no window, as before. A fully paid boost still closes itself 1.5 s after the last leg, as before. `e2e:boosttrack`, section 6, ends a live item under an open window before and after Send.
+
+### A window that a list opened (`components/pay-windows.tsx`)
+
+**A window that pays is not drawn inside a list. The list opens it with `openPayWindow` (`lib/store.ts`), and `<PayWindows>` in the layout draws it.** A list changes by itself, and React removes a window with the row that drew it. The payment goes on, and its answer has no place on the screen: no ✓, no ✗, no `?` of a wallet that did not answer. And a target that the list keeps in its own state opened an empty window again when its rows came back.
+
+The places, looked at 2026-12-31:
+
+| Window | What took it away |
+| --- | --- |
+| BOOST on a card of "Live on Nostr" | the last show ends, or a refresh brings no show: the whole list is gone |
+| BOOST in the history | the row goes: the 51st episode pushes the oldest one out |
+| BOOST of a show, and of a row of its page | the page goes, or a mute list that arrives hides the playlist |
+| ⚡ zap on a note | the note goes: a mute, the spam filter, a feed that reads again |
+| BOOST of the player, on a live item | the next item starts (the section above) |
+
+- **The window keeps what the press gave it**: the episode, the show, the position, or the person, the note and the account. A list that reads again changes none of it. `<NoteZap>` still reads the address from the relays when it opens.
+- **Only the person closes it**, or the window itself, 1.5 s after a boost that paid everybody.
+- **A press that first reads a feed opens no window after its row is gone** (`history-boost-button.tsx`, `episode-list.tsx`): the person is somewhere else then.
+- **Each window has its own `<ErrorBoundary>`.** In a list an error took the list; in the layout it would take the page.
+- **Not moved, because only the person's own step takes them away:** BOOST and BOOST ALL of the episode page (`episode-detail-view.tsx`), ⚡ ZAP of a playlist and of a clip. A BOOST ALL window holds its page in place while it pays (`<ModalShell>` is a history entry).
+- Pinned by `e2e:livepayees` (13), `e2e:queue` (9), `e2e:zappayee` (5) and `e2e:boosttrack` (6), each with a wallet that is still paying, and by a scan in `check:livepayees` of the files that draw a `<BoostModal>`.
 
 ### A typed boostagram is kept until it is sent (`components/boost-modal/draft.ts`)
 
