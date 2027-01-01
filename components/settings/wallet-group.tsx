@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useSyncExternalStore } from 'react';
+import { IS_ALPHA } from '@/lib/beta';
 import { sparkBackupOn } from '@/lib/nostr';
 import { plainPress, putStep } from '@/lib/page-step';
 import { useApp } from '@/lib/store';
@@ -12,7 +13,7 @@ import { DefaultAmounts } from '../boost-modal/default-amounts';
 import { MenuRowFrame, RowChevron } from '../menu-row';
 import { NwcBackupRow } from '../nostr-auth/nostr-settings';
 import { useKnownBackup } from '../spark-backup-switch';
-import { StreamRate, StreamedRow } from '../streaming-settings';
+import { MissedRow, StreamRate, StreamedRow } from '../streaming-settings';
 import { Section } from './parts';
 
 const RAIL_NAME = { nwc: 'NWC', spark: 'Spark', webln: 'WebLN' } as const;
@@ -55,6 +56,7 @@ export function WalletGroup() {
       <Section title="While you listen">
         <StreamRate hasWallet={!!wallet || restoring} />
         <StreamedRow npub={identity?.npub} />
+        {IS_ALPHA && <MissedRow npub={identity?.npub} />}
       </Section>
       <Section title="Amounts to start with">
         <DefaultAmounts />
