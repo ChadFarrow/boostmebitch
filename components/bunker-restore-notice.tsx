@@ -77,7 +77,8 @@ export function BunkerRestoreNotice({ className = '' }: { className?: string }) 
   // reason the phase is carried. During `probing` the session's adapter is
   // still installed and still signs — `pingBunkerAdapter` only asks it a
   // question. `connecting` begins after `closeStaleBunkerTransport`, so from
-  // there a signature has nothing to reach.
+  // there a signature has nothing to reach, and a press waits (`lateSigner`). NEVER "press
+  // again" here: under a boost the sats have moved, and it reads as "boost again".
   const probing = stage.phase === 'probing';
 
   return (
@@ -89,7 +90,7 @@ export function BunkerRestoreNotice({ className = '' }: { className?: string }) 
       <span className="text-[11px] text-muted leading-snug">
         {probing
           ? 'Your signer still works while this runs.'
-          : 'Anything that needs your signature will fail until this finishes.'}
+          : 'What needs your signature waits a few seconds for it. If that fails, retry when this notice is gone.'}
       </span>
     </div>
   );

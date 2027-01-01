@@ -40,9 +40,13 @@ export interface BoostTargetInfo {
   artist?: string;
   /** Whether an artist lookup can still answer — the line keeps its height meanwhile. */
   artistPending: boolean;
-  /** `trackSharePct`: what the track gets, in percent. Above 0 whenever this renders. */
-  trackPct: number;
-  /** The sats each leg sends at the typed amount, or null where that leg pays nobody. */
+  /** `boostShares`: what the track gets, in percent, above 0 whenever this renders. Null when the
+   *  block mixes payees and does not say whose they are: then the header claims no share. */
+  trackPct: number | null;
+  /** `payeeLine`: who shares the track's part, biggest first, and how many they are. */
+  payees: string;
+  sharers: number;
+  /** The sats each side gets at the typed amount, or null where nobody there is paid. */
   trackSats: number | null;
   hostSats: number | null;
   /** A live block before Send: the target moves with the song on air. */
@@ -65,6 +69,10 @@ export interface BoostTargetInfo {
  * Everything here is derived from the legs the sheet pays (`primaryLeg`,
  * `hostLeg`) and the rendered target (which follows `sentView` after the
  * press), so it can never name a different payee from the rows below it.
+ *
+ * A live block can hold the show's payees too. `boostShares` tells them apart,
+ * and where it cannot, no name here gets a percent: on 2026-12-31 this said
+ * "<song> gets 100%" over a block that paid seven, the show's three among them.
  */
 export function BoostTargetHeader({
   target,
@@ -76,7 +84,7 @@ export function BoostTargetHeader({
   showTitle: string;
 }) {
   const { split, label, noun, live, artist, trackPct } = target;
-  const hostPct = 100 - trackPct;
+  const hostPct = trackPct === null ? 0 : 100 - trackPct;
   const NOUN = noun?.toUpperCase();
   const stamp = live
     ? (NOUN ? `● LIVE · BOOST THE ${NOUN} ON AIR` : '● LIVE · BOOST WHAT IS ON AIR')
@@ -120,11 +128,22 @@ export function BoostTargetHeader({
       <div className="mt-3" data-boost-shares>
         {/* The shares as a bar, for the eye; the words under it carry them for
             everyone, so nothing here depends on colour. */}
-        <div className="flex h-1.5 rounded-full overflow-hidden bg-bone/20" aria-hidden>
-          <span className="bg-bolt" style={{ width: `${trackPct}%` }} />
-        </div>
+        {trackPct !== null && (
+          <div className="flex h-1.5 rounded-full overflow-hidden bg-bone/20" aria-hidden>
+            <span className="bg-bolt" style={{ width: `${trackPct}%` }} />
+          </div>
+        )}
         <ul className="mt-2 text-xs space-y-1">
-          <ShareRow dot="bg-bolt" name={by ? `${label} by ${by}` : label} pct={trackPct} sats={target.trackSats} />
+          {/* One payee shares with nobody: a row that names it has no line, and a row that names
+              the song needs none. */}
+          <ShareRow
+            dot="bg-bolt"
+            name={trackPct !== null ? (by ? `${label} by ${by}` : label)
+              : target.sharers > 1 ? `Shared by ${target.sharers} payees` : `Goes to ${target.payees}`}
+            pct={trackPct}
+            sats={target.trackSats}
+            payees={target.sharers > 1 ? target.payees : ''}
+          />
           {hostPct > 0 && (
             <ShareRow dot="bg-bone/40" name={showTitle} pct={hostPct} sats={target.hostSats} />
           )}
@@ -145,16 +164,23 @@ export function BoostTargetHeader({
  * One share: who, "gets N%", and the sats. Only the name gives way on a narrow
  * phone — it ends in "…" on one line (the whole name is in `title`, and in the
  * header above it) — so the percent and the sats are never the part cut off.
+ * A null `pct` is a share that nobody can tell: the row is the words alone.
+ * `payees` is the line under it: who shares this part, when two or more do. It
+ * has a line of its own, because names that wrap beside the sats read as one
+ * sentence with them ("nmnu 20% and 333 sats").
  */
-function ShareRow({ dot, name, pct: share, sats }: { dot: string; name: string; pct: number; sats: number | null }) {
+function ShareRow({ dot, name, pct: share, sats, payees }: { dot: string; name: string; pct: number | null; sats: number | null; payees?: string }) {
   return (
-    <li className="flex items-baseline gap-2">
-      <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${dot}`} />
-      <span className="min-w-0 flex-1 flex items-baseline">
-        <span className="text-bone truncate" title={name}>{name}</span>
-        <span className="shrink-0 whitespace-pre"> gets {pct(share)}</span>
-      </span>
-      {sats !== null && <span className="tabular-nums text-bone shrink-0">{fmtSats(sats)}</span>}
+    <li>
+      <div className="flex items-baseline gap-2">
+        <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${dot}`} />
+        <span className="min-w-0 flex-1 flex items-baseline">
+          <span className="text-bone truncate" title={name}>{name}</span>
+          {share !== null && <span className="shrink-0 whitespace-pre"> gets {pct(share)}</span>}
+        </span>
+        {sats !== null && <span className="tabular-nums text-bone shrink-0">{fmtSats(sats)}</span>}
+      </div>
+      {payees && <p className="pl-4 text-muted break-words" data-boost-payees>{payees}</p>}
     </li>
   );
 }

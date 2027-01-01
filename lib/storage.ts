@@ -22,7 +22,7 @@ import type { Heard, HeardHere } from './now-sync';
 import { keepNotes, readLog, type Change, type OpenedNote, type RelayWord } from './queue-sync';
 import type { Event as NostrEvent } from 'nostr-tools';
 // An import-free leaf (`check:stream` runs it under plain Node).
-import { parseStreamBalance, readStreamMode, readStreamName, type StreamBalance, type StreamMode, type StreamName } from './v4v/stream-ledger';
+import { addMissed, parseStreamBalance, readMissed, readStreamMode, readStreamName, type MissedShare, type StreamBalance, type StreamMode, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
@@ -37,6 +37,7 @@ import {
   STREAM_RATE_MAX_PER_MIN,
 } from './v4v/stream-ledger';
 import { coerceProfileMetadata } from './nostr/profile-metadata';
+import type { PayeeAddress } from './nostr/live-payees';
 import { readWaitingRecord, type RecordAs, type WaitingRecord } from './nostr/quiet-record';
 import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
@@ -189,6 +190,7 @@ const KEYS = {
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
   ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
+  askedGone: 'bmb:asked_gone', // string[] — the addresses (`<kind>:<pubkey>:<d>`) of clips and playlists that somebody asked to remove here and that no relay removed yet. After an outage the app does not hand these to the other relays (lib/nostr/clips.ts, playlists.ts). Only on a site that uses the app's own relay. Not evictable.
   listSeenPrefix: 'bmb:list_seen', // + ':<pubkey>:<kind>[:<d>]' — { id, created_at }: the newest version of a list on Nostr that this device saw, for the lists that also live on the app's own relay (lib/nostr/own-list.ts). An older copy there is then no answer. No content, so it stays after a sign-out. Not evictable: without it an old copy can come back while the other relays are down.
   siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
@@ -220,6 +222,7 @@ const KEYS = {
   playbackLogPrefix: 'bmb:plog',      // string[] — the last PLAYBACK_LOG_CAP lines of lib/playback-log.ts, one key (`bmb:plog:device`). DEVICE-wide. A DIAGNOSTIC, so it is the FIRST namespace EVICTABLE_PREFIXES drops: losing it costs a bug report some detail and nothing else.
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
+  payeePrefix: 'bmb:payee',           // + ':<pubkey>' — `PayeeAddress`: where a relay said this person is paid. NOT `profilePrefix`, which the read index fills too and which keeps no date.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
   mutesEditsPrefix: 'bmb:mutes_edits', // + ':<npub>' — what this device blocked and unblocked that no relay has yet, and the version `mutedPrefix` is (`MuteEdits`). A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
@@ -268,7 +271,7 @@ const KEYS = {
   // switching streaming off doesn't destroy the number the user typed. Also the
   // prefixes for the per-show overrides `…:<podcastGuid|feedId>`.
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
-  streamMode: 'bmb:stream_mode',      // which of the two amounts are on: 'rate' (per minute), 'track', 'both', 'none'; absent = 'rate'. Show-scope entry overrides the global one, same precedence as the rate.
+  streamMode: 'bmb:stream_mode',      // which amount is on: 'rate' (per minute), 'track' or 'none'; absent = 'rate', and so is a 'both' of 2026-12-29 to 31 (`readStreamMode`). Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   streamName: 'bmb:stream_name',      // 'name' | 'anonymous' | 'none': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -278,6 +281,7 @@ const KEYS = {
   streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamRecordAs: 'bmb:stream_record_as', // + ':<npub>' or ':guest' — 'self' | 'site' | 'none': who signs the public record of a streamed payment ("Streamed sats" on Settings › Nostr, alpha only). Absent = not chosen yet, which sends nothing. Per account and per device: a user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   streamRecord: 'bmb:stream_record',   // + ':<id>' — one public record (kind 3369) of a streamed payment that waits for the signer or for a relay (lib/nostr/quiet-record.ts). Gone when it is sent, when the choice changes, and after 7 days. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
+  streamMissed: 'bmb:stream_missed',   // + ':<npub>' or ':guest' — the shares of streamed payments that did not arrive, for "Try all again once" (alpha only). 50 at most, 14 days at most, and gone with the press. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamedPrefix: 'bmb:streamed',     // + ':<npub>' — settled-stream log. Deliberately NOT bmb:boosts (see the accessor note).
   // The amount each boost surface OPENS with, saved by its SET AS DEFAULT control. Three keys, never one: boost-all multiplies its number by the track count, so a single-boost default read there is an album spend N times larger. Digits only; absent = the surface's own start (blank for the single boost, 100 for the other two). Device settings, not caches — deliberately absent from EVICTABLE_PREFIXES.
   boostDefault: 'bmb:boost_default',        // the single boost modal
@@ -684,6 +688,7 @@ const EVICTABLE_PREFIXES = [
   // One feed read per followed artist to rebuild, once.
   KEYS.artistFacesPrefix,
   KEYS.profilePrefix,
+  KEYS.payeePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
   // Last: one entry per account, and dropping it costs a signer decrypt.
@@ -1193,10 +1198,20 @@ const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : K
 interface SignedEvent { id: string; pubkey: string; created_at: number; kind: number; tags: string[][]; content: string; sig: string }
 /** Every kept removal of this account but the one of the list that `e` belongs to, and `more`. */
 function saveOwnRemovals(e: SignedEvent, more: SignedEvent[]): void {
-  const list = ({ kind, tags }: SignedEvent) => `${kind}:${tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
-  const left = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
+  // A kind 5 is about its own few events: each one stays.
+  const list = ({ kind, tags, id }: SignedEvent) => `${kind}:${kind === 5 ? id : tags.find((t) => t[0] === 'd')?.[1] ?? ''}`;
+  const all = [...storage.ownRemovals.get(e.pubkey).filter((x) => list(x) !== list(e)), ...more];
+  // Counted apart: many likes that were taken back must not push out the removal of a list.
+  const left = [...all.filter((x) => x.kind !== 5).slice(-50), ...all.filter((x) => x.kind === 5).slice(-50)];
   const key = `${KEYS.ownRemovalsPrefix}:${e.pubkey}`;
   if (left.length) safeSet(key, JSON.stringify(left)); else safeRemove(key);
+}
+
+function askedGone(): string[] {
+  try {
+    const v: unknown = JSON.parse(safeGet(KEYS.askedGone) ?? '[]');
+    return Array.isArray(v) ? v.filter((a): a is string => typeof a === 'string') : [];
+  } catch { return []; }
 }
 
 const listSeenKey = (pubkey: string, kind: number, d?: string) => [KEYS.listSeenPrefix, pubkey, kind, ...(d === undefined ? [] : [d])].join(':');
@@ -2390,7 +2405,7 @@ export const storage = {
     set: (pubkey: string, kind: number, d: string | undefined, v: { id: string; created_at: number }): boolean =>
       safeSet(listSeenKey(pubkey, kind, d), JSON.stringify(v)),
   },
-  /** The removals of a list that the app's own relay does not have yet: signed events, one per list. */
+  /** The removals that the app's own relay does not have yet: signed events, one per list, and each kind 5. */
   ownRemovals: {
     get: (pubkey: string): SignedEvent[] => {
       try {
@@ -2400,6 +2415,16 @@ export const storage = {
     },
     put: (e: SignedEvent): void => saveOwnRemovals(e, [e]),
     drop: (e: SignedEvent): void => saveOwnRemovals(e, []),
+  },
+  /** What somebody asked to remove and that still stands somewhere, by address. */
+  askedGone: {
+    has: (address: string): boolean => askedGone().includes(address),
+    set: (address: string, on: boolean): void => {
+      const was = askedGone();
+      if (was.includes(address) === on) return;
+      const left = [...was.filter((a) => a !== address), ...(on ? [address] : [])].slice(-200);
+      if (left.length) safeSet(KEYS.askedGone, JSON.stringify(left)); else safeRemove(KEYS.askedGone);
+    },
   },
   /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
   siteSettings: {
@@ -2709,6 +2734,22 @@ export const storage = {
   },
 
   /**
+   * The Lightning address of a person who is paid (a live show's payee, the author of a zapped note,
+   * the signed-in person for a reply), from the newest kind:0 that a RELAY gave this device. Read and
+   * written in lib/nostr/live-streams.ts alone (`readPayees`, `keptPayee`). It answers when the relays
+   * do not, for as long as a cached profile lives.
+   */
+  payee: {
+    get: (pubkey: string): PayeeAddress | null => {
+      const v = getTimed<Partial<PayeeAddress>>(`${KEYS.payeePrefix}:${pubkey}`, PROFILE_TTL_MS);
+      if (!v || typeof v.at !== 'number') return null;
+      const text = (x: unknown) => (typeof x === 'string' && x ? x : undefined);
+      return { at: v.at, name: text(v.name), address: text(v.address), lud06: text(v.lud06) };
+    },
+    set: (pubkey: string, v: PayeeAddress) => setTimed(`${KEYS.payeePrefix}:${pubkey}`, v),
+  },
+
+  /**
    * NIP-51 kind:10000 mute-list cache. Trafficks in `MuteListState` directly
    * (public + private p-tags, preserved non-`p` tags on each side, and any
    * opaque private-content blob we couldn't decrypt). Read also tolerates
@@ -2913,8 +2954,8 @@ export const storage = {
     //
     // The rate path pays `rate × time`, so a six-minute song earns three times
     // what a two-minute one does. Per-track pays both the same, which is how a
-    // listener thinks about what a song is worth. The mode says which of the
-    // two are ON: either, both or neither (`streamTick` has the rule for both).
+    // listener thinks about what a song is worth. The mode says which one is
+    // ON, or neither. Never both (Chad, 2026-12-30; docs/streaming.md).
     //
     // Mode and amount are their own keys, and the amount is deliberately NOT
     // stored in `streamRate`: the two numbers mean different things and each
@@ -3065,6 +3106,27 @@ export const storage = {
       return safeGet(key) === null;
     },
     drop: (npub: string | null) => { for (const { id } of storage.streamRecords.list(npub)) storage.streamRecords.take(id); },
+  },
+
+  /**
+   * The shares of streamed payments that did not arrive, newest first (`MissedShare`, lib/v4v/stream-ledger.ts).
+   * Per account, like the log below: another person on this browser neither sees nor pays them.
+   *
+   * **Take the list before you pay it** (`take`): a payment of it is made only by whoever took it off the disk, so
+   * two presses, or two tabs, pay it once. One key and not one for each entry, because the press takes them all.
+   */
+  streamMissed: {
+    list: (npub: string | null | undefined): MissedShare[] => readMissed(safeGet(identityKey(KEYS.streamMissed, npub)), Date.now()),
+    add: (npub: string | null | undefined, more: readonly MissedShare[]) => {
+      if (more.length) safeSet(identityKey(KEYS.streamMissed, npub), JSON.stringify(addMissed(storage.streamMissed.list(npub), more, Date.now())));
+    },
+    /** All of them, off the disk. None when they are gone already, or do not go: then pay nothing. */
+    take: (npub: string | null | undefined): MissedShare[] => {
+      const key = identityKey(KEYS.streamMissed, npub);
+      const all = storage.streamMissed.list(npub);
+      safeRemove(key);
+      return safeGet(key) === null ? all : [];
+    },
   },
 
   /**

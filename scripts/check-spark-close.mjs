@@ -401,7 +401,7 @@ for (const [how, pay] of [['an invoice', () => real.nwcPayInvoice('lnbc1x')], ['
 }
 
 console.log('\n9. Streaming: another account while an item plays');
-const { startStreamingEngine, stopStreamingEngine, streamingStatus } = await load('lib/v4v/streaming.ts');
+const { startStreamingEngine, stopStreamingEngine, settlePlayedOut, streamingStatus, tryMissedAgain, missedStatus } = await load('lib/v4v/streaming.ts');
 const item = {
   podcast: { id: 7, podcastGuid: 'feed-7', title: 'Show', value: block('x') },
   episode: { id: 70, guid: 'ep-70', feedId: 7, podcastGuid: 'feed-7', title: 'Episode', value: block('x') },
@@ -555,6 +555,118 @@ eq('this page asks that wallet for nothing', sent, ['a']);
 eq('...and what it heard waits for its own account', [ofA().reduce((n, [x]) => n + x, 0) > 1300, ofA().some(([, only]) => only), streamingStatus().lastError ?? null], [true, false, null]);
 stopStreamingEngine();
 nwc.clearNwcUri();
+
+console.log('\n10f. Streaming per track: the account changes in the middle of a song');
+const song = {
+  podcast: { id: 9, podcastGuid: 'feed-9', title: 'Album', medium: 'music', value: block('x') },
+  episode: { id: 90, guid: 'song-90', feedId: 9, podcastGuid: 'feed-9', title: 'Song', duration: 60, value: block('x') },
+};
+const nextSong = { podcast: song.podcast, episode: { ...song.episode, id: 91, guid: 'song-91', title: 'Next song' } };
+/** Sats that a wallet was asked for. */
+const paidBy = (w) => w.paid.map((i) => Number(/^lnbc(\d+)n/.exec(i)[1]) / 10);
+/** `current` plays to its end, and then the next one is in the player, as `<Player>` does it. */
+const endsAt = async (current, sec, after) => { settlePlayedOut(current, sec); useApp.setState({ current: after, positionSec: 0 }); await hear(1); await wait(30); };
+const perTrack = async () => {
+  await listen();
+  storage.streaming.setMode('track');
+  storage.streaming.setAmount(100);
+  useApp.setState({ current: song });
+};
+await fresh();
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false });
+await perTrack();
+await hear(40);
+void spark.sparkDisconnect();
+signIn(B);
+await open(B, SEED_B);
+await hear(20);
+await endsAt(song, 60, nextSong);
+eq('the one who hears it end pays it, once; the other pays nothing for it', [paidBy(wallets[0]), paidBy(wallets[1]), ofA().reduce((n, [x]) => n + x, 0)], [[], [100], 0]);
+void spark.sparkDisconnect();
+signIn(A);
+await open(A, SEED_A);
+useApp.setState({ current: song, positionSec: 0 });
+await hear(60);
+await endsAt(song, 60, nextSong);
+eq('the first account plays it whole later: one amount from its own wallet', [paidBy(wallets[0]), paidBy(wallets[1]), paidBy(wallets[2])], [[], [100], [100]]);
+stopStreamingEngine();
+
+console.log('\n10g. Streaming per track: the amount of a song stands in line while the account changes');
+await fresh();
+next = { pay: gate() };
+const songLine = next.pay;
+await open(A, SEED_A);
+useApp.setState({ isPlaying: false });
+await perTrack();
+await hear(60);
+await endsAt(song, 60, nextSong);
+await hear(59);
+await endsAt(nextSong, 60, other);
+eq('the amount of the first song is on its way, and that of the second stands in line', paidBy(wallets[0]), [100]);
+void spark.sparkDisconnect();
+signIn(B);
+await open(B, SEED_B);
+songLine.open();
+await wait(30);
+await hear(5);
+eq('the second one waits whole for the account that heard it, and the next account pays nothing', [paidBy(wallets[0]), paidBy(wallets[1]), ofA().filter(([n]) => n > 0)], [[100], [], [[100, false]]]);
+stopStreamingEngine();
+
+console.log('\n10h. Streaming: "Try all again once" is for the account that missed the shares');
+/** One share of `sats` for `who`, as the engine puts it on the list. */
+const missed = (who, sats) => {
+  const value = { ...block(who), recipients: [{ ...block(who).recipients[0], split: 100 }] };
+  const now = Date.now();
+  return { id: who, why: 'no_route', times: 1, alone: true, balance: { key: 'feed-7::ep-70', buckets: { '': sats * 1000 }, creditedAt: {}, anonMsat: {}, noneMsat: {}, lastPositionSec: 30, lastTickMs: now, lastSettleMs: now, savedMs: now, item: { episode: { ...item.episode, value: undefined }, podcast: { ...item.podcast, value: undefined } }, payees: { '': { value } } } };
+};
+const listOf = (id) => storage.streamMissed.list(id.npub).map((m) => [m.id, m.balance.buckets['']]);
+await fresh();
+storage.streamMissed.add(A.npub, [missed('x', 30), missed('y', 20)]);
+eq('the list is on the disk', listOf(A).sort(), [['x', 30_000], ['y', 20_000]]);
+void spark.sparkDisconnect();
+signIn(B);
+await open(B, SEED_B);
+tryMissedAgain(A.npub);
+tryMissedAgain(B.npub);
+await wait(40);
+eq('another account on this browser cannot pay it, and does not take it away', [paidBy(wallets[0]), listOf(A).length, listOf(B), missedStatus()], [[], 2, [], { trying: false, said: null }]);
+void spark.sparkDisconnect();
+signIn(A);
+tryMissedAgain(A.npub);
+eq('no wallet: the press is not the one try', [missedStatus().said, listOf(A).length], ['No wallet is connected, so nothing was sent. The list stays.', 2]);
+storage.npub.set(B.npub); // another tab: one NWC connection for the whole device, and it is B's now
+void nwc.saveNwcUri(NWC_B);
+sent.length = 0;
+tryMissedAgain(A.npub);
+await wait(40);
+eq('another tab signed in with its own NWC wallet: neither', [missedStatus().said, listOf(A).length, sent], ['Another tab signed in with another account, so nothing was sent. The list stays.', 2, []]);
+nwc.clearNwcUri();
+storage.npub.set(A.npub);
+const firstTry = gate();
+next = { pay: firstTry };
+await open(A, SEED_A);
+tryMissedAgain(A.npub);
+tryMissedAgain(A.npub);
+const mine = wallets[1];
+await until(() => mine.paid.length === 1);
+eq('the list is off the disk when the first payment goes out', [listOf(A), missedStatus().trying], [[], true]);
+void spark.sparkDisconnect();
+signIn(null);
+signIn(B);
+await open(B, SEED_B);
+firstTry.open();
+await until(() => !missedStatus().trying);
+const [firstPaid] = payees(mine);
+eq('the account changes in the middle: the wallet of the next one pays nothing', [payees(mine).length, paidBy(wallets[2])], [1, []]);
+eq('...what was not tried goes back to its own account, and the next one reads nothing of it', [listOf(A).map(([who]) => who), listOf(B), missedStatus().said], [['x', 'y'].filter((who) => who !== firstPaid), [], null]);
+void spark.sparkDisconnect();
+signIn(A);
+await open(A, SEED_A);
+tryMissedAgain(A.npub);
+await until(() => !missedStatus().trying);
+eq('the next press of that account pays the rest, once', [payees(wallets[3]), listOf(A), /^Sent all \d\d sats\.$/.test(missedStatus().said)], [['x', 'y'].filter((who) => who !== firstPaid), [], true]);
+eq('both count as sent, in its own log', [storage.streamed.get(A.npub).reduce((n, e) => n + (e.ok ? e.sats : 0), 0), storage.streamed.get(B.npub)], [50, []]);
 
 console.log('\n11. The callers, read from their source');
 const source = (path) => readFileSync(new URL(path, ROOT), 'utf8');

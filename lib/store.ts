@@ -1,7 +1,7 @@
 'use client';
 import { create } from 'zustand';
 import type { Episode, Podcast, FavoriteEpisode, FavoritePodcast, HistoryItem, QueueItem, ValueBlock, ValueTimeSplit, AlternateEnclosure } from './types';
-import type { FavoritesPrivacy, NostrIdentity, PublishReason } from './nostr';
+import type { FavoritesPrivacy, NostrIdentity, ProfileMetadata, PublishReason } from './nostr';
 
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
@@ -28,6 +28,16 @@ import { downloadManager } from './downloads/download-manager';
 
 /** Which view the sign-in modal opens on. See `signInIntent` below. */
 export type SignInIntent = 'default' | 'google';
+
+/** A window that pays, as a list opened it (`openPayWindow`). What it pays is taken at the press. */
+export type PayWindow =
+  | { kind: 'boost'; podcast: Podcast; episode?: Episode; positionSec?: number }
+  | { kind: 'zap'; person: { pubkey: string; npub: string; profile: ProfileMetadata | null }; eventId: string; identity: NostrIdentity };
+let payWindowId = 0;
+/** What a pay window is for: two presses of one button give the same one. */
+const payWindowKey = (w: PayWindow) => w.kind === 'zap'
+  ? `zap|${w.eventId}`
+  : `boost|${w.podcast.id}|${w.podcast.podcastGuid ?? ''}|${w.episode ? epKey(w.episode) : ''}`;
 
 /** A listener clip in play — see `AppState.clip`. */
 export interface ClipPlay {
@@ -236,6 +246,9 @@ interface AppState {
   // for free. A no-op unless `guid` is the item playing now, so a resolve that
   // lands after the user moved on can't retarget their payment.
   syncCurrentValue: (guid: string, value: ValueBlock | null) => void;
+  /** The payee of the Nostr stream in the player, read after the press that played it: its value
+   *  block and what is known of it, and nothing else, for the reason above. */
+  settleCurrentStream: (read: Pick<Episode, 'guid' | 'value' | 'liveValueState'>) => void;
   // Refresh both `value` and `valueTimeSplits` from a live feed read.
   // A downloaded episode's stored block may name a payee the feed has since
   // dropped; `payableValue` reads `episode.value` first, so the stale copy
@@ -834,6 +847,13 @@ interface AppState {
    *  a card that is gone the moment the block lands, and from every route. */
   blockAsk: { pubkey: string; name: string } | null;
   askBlock: (who: { pubkey: string; name: string } | null) => void;
+  /** The pay windows that a card or a row of a list opened, drawn by `<PayWindows>` in the layout:
+   *  a list changes by itself, and a window inside it went with its row, or with the whole list.
+   *  A list of them: two rows can each read their feed and then open. One for each thing to pay:
+   *  the windows are `dynamic()`, so a second press can come before the first one is drawn. */
+  payWindows: (PayWindow & { id: number })[];
+  openPayWindow: (w: PayWindow) => void;
+  closePayWindow: (id: number) => void;
   /** The "Muted accounts" window, for a visitor with no account menu. */
   blockedOpen: boolean;
   setBlockedOpen: (open: boolean) => void;
@@ -1633,6 +1653,11 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current.episode.value === value) return {};
       return { current: { ...s.current, episode: { ...s.current.episode, value } } };
     }),
+  settleCurrentStream: ({ guid, value, liveValueState }) =>
+    set((s) => {
+      if (!s.current || !guid || s.current.episode.guid !== guid) return {};
+      return { current: { ...s.current, episode: { ...s.current.episode, value, liveValueState } } };
+    }),
   refreshCurrentValue: (guid, value, vts) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
@@ -2191,6 +2216,10 @@ export const useApp = create<AppState>((set, get) => ({
   isMuted: (pubkey) => !!pubkey && get().mutedPubkeys.has(pubkey),
   blockAsk: null,
   askBlock: (who) => set({ blockAsk: who }),
+  payWindows: [],
+  openPayWindow: (w) => set((s) => (s.payWindows.some((o) => payWindowKey(o) === payWindowKey(w))
+    ? s : { payWindows: [...s.payWindows, { ...w, id: ++payWindowId }] })),
+  closePayWindow: (id) => set((s) => ({ payWindows: s.payWindows.filter((w) => w.id !== id) })),
   blockedOpen: false,
   setBlockedOpen: (open) => set({ blockedOpen: open }),
   mutePubkey: (pubkey) => set((s) => {

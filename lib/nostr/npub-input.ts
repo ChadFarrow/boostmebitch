@@ -47,7 +47,7 @@ export function parseNpubInput(raw: string): ParsedNpubInput | null {
   // query string and failed the bech32 decode, the second gave an empty last
   // segment and returned null. Handling a pasted link is the reason this
   // function does string surgery at all, so it has to handle the real shapes.
-  token = token.split(/[?#]/)[0].replace(/\/+$/, '');
+  token = token.split(/[?#]/)[0].replace(/(^|[^/])\/+$/, '$1');
   const slash = token.lastIndexOf('/');
   if (slash !== -1) token = token.slice(slash + 1);
   // After the path split, so `…/nostr:npub1…` works as well as a bare

@@ -73,6 +73,7 @@ import {
   episodeContentsLabel,
   splitsShownAt,
   hasValueRecipients,
+  noMusicIn,
   payableValue,
   boostGate,
   boostButtonTitle,
@@ -836,6 +837,7 @@ export function FullscreenPlayer({
   const { button: streamButton, dialog: streamDialog } = useStreamPanel(
     current?.podcast,
     hasValueRecipients(payableValue(current?.episode, current?.podcast)),
+    noMusicIn(current?.podcast, current ? [current.episode] : [], splits),
   );
 
   // Above the early return, like useStreamPanel — it takes an optional guid and

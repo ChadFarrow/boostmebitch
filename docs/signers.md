@@ -181,6 +181,42 @@ not wait, so in that window `getNip44()` now answers `null` instead of the
 extension, and its private half stays shut for that load — what it already did
 on a phone with no extension — instead of asking another signer.
 
+### A press waits for a signer that is on its way
+
+**The page is on the screen seconds before a remote signer has answered.** Measured 2026-12-31 with
+every relay there: LIKE can be pressed 0.6 s after the load, and a signer that needs 3 s (a phone that a
+push must wake) is there at 3.2 s. A press in between said "No Nostr signer available", about a signer
+that worked some seconds later. In an outage of the relays Chrome holds the socket back, and the same gap
+was up to 8 s.
+
+`lateSigner(signal)` (`lib/nostr/publish.ts`) is the one place that waits, for 10 s at most.
+`signAndPublish` has it, so each like, comment, reply, repost, follow, favorite, playlist and clip has it;
+`prepareZap`, `requestSigner` (`lib/community/client.ts`: a playlist or a clip saved on the site, a cover)
+and `uploadVideo` call it too. **A new press that signs reads `activeNostr() ?? (await lateSigner(signal))`,
+never `activeNostr()` alone, and in that form**: with a signer present nothing may stand before the
+request, because `askSignerOnce` covers only what is called before the first `await`.
+
+- **"On its way" is a fact, not a hope** (`signerOnItsWay`, `auth.ts`): a restore runs, or its next try is
+  planned. No signer, a signer that said no, a ladder that is over: the press says so at once, as before.
+  `waitForListSigner()` is not enough for it: between two tries no restore runs, and it answers no there.
+  A key that this app holds and that did not open yet (a locked phone) counts too: a press waits for its
+  next read, and says after 10 s that nothing signed.
+- **A press belongs to the session that made it.** The wait ends when the person signs out, or when the
+  account or the kind of signer changes. A sign-in installs its signer BEFORE `newSession()`, so the
+  session number alone lets the next account's signer through: the key of the signer that came is compared
+  too. That one is never asked, so no prompt comes up for a press of somebody else.
+- **The wait is not in `trackPending`**, so a sign-out does not ask to stay for it. A follow, and a
+  favorites or mute save that is scheduled, count from their press, as before.
+- **Nothing is asked twice.** The button stays busy in the wait. The reply box did not: REPLY closed it and
+  opened it again with SEND on, over a reply that was still with the signer. It stays as it is now until the
+  answer. CANCEL there ends a reply that the signer has not answered.
+- **A zap keeps the wallet of its press**: the wallet is read before the wait, and compared before the payment.
+- A request that nobody pressed (`askSignerOnce`) waits for nothing here. Those look for the signer
+  themselves, and a request after the wait would no longer be the "once" that they ask for.
+
+Pinned by `npm run e2e:signerwait`; `e2e:outage` presses without a look for the signer, and
+`e2e:lockedphone` (section 7) has the key that opens during the wait.
+
 ### A bunker that answers with an error is not a bunker that is gone
 
 `trackBunkerCall` (`lib/nostr/bunker.ts`) flipped `bunkerStale` on **any**
@@ -1225,8 +1261,10 @@ contradict it.
 do.** During `'probing'` the session's own adapter is still installed and still
 signs — `pingBunkerAdapter` only asks it a question. `'connecting'` begins after
 `closeStaleBunkerTransport`, so from there a signature has nothing to reach, and
-*"anything that needs your signature will fail until this finishes"* is the
-sentence the notice can then honestly say. One setter,
+a press waits for the new one, for 10 s at most (`lateSigner`): the notice says
+*"waits a few seconds for it. If that fails, retry"*. It said "will fail until this
+finishes" until #1157, beside a tile that said WAITING. **Never "press again"
+there**: the same notice stands under a boost whose sats have moved. One setter,
 `setBunkerRestorePhase(phase | null)`, so `restoring` cannot disagree with
 `phase`.
 
