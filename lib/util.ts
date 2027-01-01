@@ -2416,9 +2416,8 @@ export function streamAction(
 }
 
 /**
- * Can the code PROVE that a song plays now? With both streaming amounts on, a song pays the
- * fixed amount per track and all else pays per minute (`streamTick`, stream-ledger.ts), so
- * this picks which of the listener's two amounts counts. **It never picks who is paid.**
+ * Can the code PROVE that a song plays now? A proven song earns the amount per track however short
+ * it is; all else needs its 30 seconds (`endSong`, stream-ledger.ts). **It never picks who is paid.**
  *
  * `leg` is the redirect that is open now, absent when the show's own block is paid. In order:
  *
@@ -2445,6 +2444,45 @@ export function isProvenSong(
   const { remoteItem, feedMedium, parentFeedGuid } = leg.split;
   const ownFeed = parentFeedGuid === undefined || parentFeedGuid === remoteItem?.feedGuid;
   return playsAsTracks({ medium: remoteItem?.medium }) || (ownFeed && playsAsTracks({ medium: feedMedium }));
+}
+
+/**
+ * Does the item play MUSIC? The amount per track is only for what does (Chad, 2026-12-30: "This per
+ * track setting should only apply to Podcast that play music. And then anything that doesn't... play
+ * music should just be a per minute if the user wants"). `legs` = its song windows, or on a live show
+ * the blocks that have played.
+ *
+ * An album, a playlist, or one leg that is a song. **A leg that names a track and no medium counts as
+ * one here**, and not in `isProvenSong`: hosts write none on their windows, and a lookup can fail
+ * (`mayBeMusic`). A leg that a feed or Split Kit calls something else is none, and neither is one that
+ * names no track: a share for another podcast, or for a guest, makes no music show.
+ */
+export function playsMusic(
+  podcast: Pick<Podcast, 'medium'>,
+  live: boolean,
+  legs: ReadonlyArray<{ blockType?: string; split: Pick<ValueTimeSplit, 'remoteItem' | 'feedMedium' | 'parentFeedGuid'> }>,
+): boolean {
+  return playsAsTracks(podcast) || legs.some((leg) => (
+    isProvenSong(podcast, live, leg) || (!leg.blockType && !!leg.split.remoteItem?.feedGuid && mayBeMusic(leg.split))));
+}
+
+/**
+ * For the window of one show, before anything of it plays: is there no music in any of these items?
+ * False while nobody can say it: a live show tells it with its first song, and a feed that was not
+ * read has no windows yet.
+ *
+ * `answered` = the answer of `/api/value-splits` about the ONE item that the surface shows, null
+ * without it. The feed's own list names no medium, so without the answer a share for another
+ * podcast may be a song. The engine reads the same answer (`playsMusicNow`), so the window and the
+ * player say one thing. The page of a show asks nothing for its hundred episodes.
+ */
+export function noMusicIn(
+  podcast: Pick<Podcast, 'medium'> | null | undefined,
+  episodes: ReadonlyArray<Pick<Episode, 'valueTimeSplits' | 'liveStatus' | 'value' | 'guid' | 'unresolved'>>,
+  answered: readonly ValueTimeSplit[] | null = null,
+): boolean {
+  return !!podcast && episodes.length > 0 && episodes.every((e) => (
+    !e.liveStatus && !valueNotRead(e) && !playsMusic(podcast, false, (answered ?? e.valueTimeSplits ?? []).map((split) => ({ split })))));
 }
 
 /**
@@ -3721,6 +3759,8 @@ export function mergeSearchLanes<T extends Pick<Podcast, 'id' | 'medium'>>(
  * make two different feeds one. An unparseable or non-http(s) value is returned
  * trimmed, so it can only ever equal itself; a blank one is `''`, which the
  * caller must treat as "no URL", never as a key.
+ *
+ * The pattern for the slash is the one that `check:slashes` asks for everywhere.
  */
 export function feedUrlKey(url: string | undefined): string {
   const raw = url?.trim() ?? '';
@@ -3728,7 +3768,7 @@ export function feedUrlKey(url: string | undefined): string {
   try {
     const u = new URL(raw);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return raw;
-    return `${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    return `${u.host}${u.pathname.replace(/(^|[^/])\/+$/, '$1')}${u.search}`;
   } catch {
     return raw;
   }
@@ -4117,8 +4157,8 @@ export function episodeWithoutValue(e: Episode): Episode {
  * Whether BOOST is open for this item, and what to say when it is not.
  *
  * ONE answer for every surface that shows a BOOST button or opens
- * `<BoostModal>` — the modal asserts `value!` on the assumption that whoever
- * opened it asked this same question. The mini-bar used to ask a different
+ * `<BoostModal>` — a window with nobody to pay can only say so, with SEND off, so
+ * whoever opens it asks this question first. The mini-bar used to ask a different
  * one (`hasValueRecipients(episode.value)`) while the fullscreen player asked
  * `payableValue`, so an episode whose block comes from its show got an ENABLED
  * fullscreen BOOST that opened nothing, because `<Player>` gated the modal's
@@ -5715,14 +5755,18 @@ type MusicHoldMarker = Pick<ValueTimeSplit, 'startTime' | 'duration'> & Partial<
 /** A stretch of an episode that plays at 1×, half-open: [start, end). */
 export interface MusicHoldSpan { start: number; end: number }
 
+/** Its medium is a music one, or nobody says it. The lookup outranks what the host declared: the
+ *  first is the feed's own record, and the second is usually not there at all. */
+function mayBeMusic(m: Pick<MusicHoldMarker, 'feedMedium' | 'remoteItem'>): boolean {
+  const medium = (m.feedMedium ?? m.remoteItem?.medium)?.toLowerCase();
+  return !medium || MUSIC_HOLD_MEDIUMS.has(medium);
+}
+
 /** How long one marker holds 1×, in seconds. 0 means it does not hold. */
 function musicHoldLength(m: MusicHoldMarker): number {
   const d = m.duration;
   if (!Number.isFinite(m.startTime) || !Number.isFinite(d) || d <= 0) return 0;
-  // The lookup outranks what the host declared: the first is the feed's own
-  // record, and the second is usually not there at all.
-  const medium = (m.feedMedium ?? m.remoteItem?.medium)?.toLowerCase();
-  if (medium && !MUSIC_HOLD_MEDIUMS.has(medium)) return 0;
+  if (!mayBeMusic(m)) return 0;
   const played = (m.trackDuration ?? 0) - (m.remoteStartTime ?? 0);
   if (Number.isFinite(played) && played > 0) return Math.min(d, played);
   return d <= MUSIC_HOLD_UNVERIFIED_MAX_SEC ? d : 0;
@@ -6375,7 +6419,8 @@ export function splitsShownAt(args: {
 
 /**
  * The share of a boost, in percent, that a redirect sends to the track: the
- * number the splits row prints and the boost sheet's header prints. One
+ * number the splits row prints, and the boost sheet's header through `boostShares`
+ * (which reads a live block that mixes two sides off its payees). One
  * function, so the two surfaces a listener reads before paying cannot print
  * two different numbers for one song (2026-12-15: a live boost sent 909 of 999
  * sats to the song on air, and the listener thought they had boosted the show).
@@ -6389,6 +6434,89 @@ export function splitsShownAt(args: {
 export function trackSharePct(remotePercentage: number | undefined, hostHasRecipients: boolean): number {
   if (!hostHasRecipients) return 100;
   return Number.isFinite(remotePercentage) ? Math.min(100, Math.max(0, remotePercentage!)) : 100;
+}
+
+/** One payee, whatever its name or weight: the address, and the sub-account behind it, whose value
+ *  is told apart by case too (one node holds many accounts). */
+function payeeId(r: ValueRecipient): string {
+  const text = (v: unknown) => String(v ?? '').trim();
+  return [text(r.address).toLowerCase(), text(r.customKey), text(r.customValue)].join('|');
+}
+
+/** A payee's weight as `splitSats` counts it: one that is no finite number, or under 0, is 0. */
+export function payeeWeight(r: ValueRecipient): number {
+  return Number.isFinite(r.split) ? Math.max(0, r.split) : 0;
+}
+
+/** What the boost sheet's header says about the shares. Words only: no leg is sized from it. */
+export interface BoostShares {
+  /** The track's share of the boost in percent, or null when the block does not let us tell. */
+  trackPct: number | null;
+  /** The show's own payees INSIDE the block, by reference into `block`. Empty when the show has a leg of its own. */
+  hostInside: readonly ValueRecipient[];
+}
+
+/**
+ * The track's and the show's share of a boost, for a block that may hold both.
+ *
+ * A live show's channel can send a block with no share of its own (`settings.split`), whose
+ * destinations already mix the song's payees and the show's: Homegrown Hits 165 sent seven, the
+ * show's three at 1% and the song's four at 99%. `trackSharePct` reads the missing share as the
+ * whole redirect, and the header said that the song got 100%.
+ *
+ * `mixes` is whether the block came as a plain list of payees (the channel, or a live item's own
+ * rewritten `<podcast:value>`), and not as a track's own block from its own feed. Only such a block
+ * is looked into, and only when it takes the whole boost: a share that the block names stands.
+ *
+ * The show's part is told only when EVERY payee of the show's own block is in the list, once each,
+ * and somebody else is too. A part of them is no proof (an app's fee stands in many blocks), and
+ * a payee that is there twice may be the show's or the song's. Then `trackPct` is null, and the
+ * header names the payees and claims no share. A block that says 100 and holds nobody of the show is
+ * believed.
+ *
+ * Display only, as `trackSharePct` is: `splitTrackAndHost` sizes the legs, and a mixed block is one leg.
+ */
+export function boostShares(args: {
+  remotePercentage: number | undefined;
+  block: readonly ValueRecipient[];
+  host: readonly ValueRecipient[];
+  mixes: boolean;
+}): BoostShares {
+  const host = args.host.filter((r) => payeeWeight(r) > 0);
+  const pct = trackSharePct(args.remotePercentage, args.host.length > 0);
+  if (!args.mixes || pct < 100) return { trackPct: pct, hostInside: [] };
+  const block = args.block.filter((r) => payeeWeight(r) > 0);
+  const show = new Set(host.map(payeeId));
+  const inside = block.filter((r) => show.has(payeeId(r)));
+  if (inside.length === 0) return { trackPct: Number.isFinite(args.remotePercentage) ? pct : null, hostInside: [] };
+  const found = new Set(inside.map(payeeId));
+  if (found.size < show.size || found.size < inside.length || inside.length === block.length) {
+    return { trackPct: null, hostInside: [] };
+  }
+  const sum = (list: readonly ValueRecipient[]) => list.reduce((n, r) => n + payeeWeight(r), 0);
+  return { trackPct: 100 - (sum(inside) / sum(block)) * 100, hostInside: inside };
+}
+
+/**
+ * Who shares a block, biggest first, in one short line: "longy 77%, nmnu 20% and 2 more".
+ *
+ * The percents are those of the list under the form (`<SplitsPreview>`): a payee's part of the
+ * block's whole weight, the ones in `leaveOut` counted in. One payee is a name with no percent, and
+ * with two or more nobody reads 100%. A name is cleaned and capped as in the outcome line
+ * (`payeeLineName`): it stands in a sentence of ours, beside a percent. '' = nobody.
+ */
+export function payeeLine(block: readonly ValueRecipient[], leaveOut: readonly ValueRecipient[] = []): string {
+  const total = block.reduce((n, r) => n + payeeWeight(r), 0);
+  const named = recipientOrder(block).map((i) => block[i]).filter((r) => payeeWeight(r) > 0 && !leaveOut.includes(r));
+  if (named.length === 0) return '';
+  if (named.length === 1) return payeeLineName(named[0]);
+  const part = (r: ValueRecipient) => {
+    const pct = (payeeWeight(r) / total) * 100;
+    return `${payeeLineName(r)} ${pct < 1 ? '<1' : Math.min(99, Math.round(pct))}%`;
+  };
+  return named.length === 2
+    ? `${part(named[0])} and ${part(named[1])}`
+    : `${part(named[0])}, ${part(named[1])} and ${named.length - 2} more`;
 }
 
 /**

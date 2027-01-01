@@ -677,6 +677,20 @@ export function startBunkerRevive(): () => void {
   return stop;
 }
 
+/**
+ * Is the missing signer of this session ON ITS WAY: does a restore run, or is its next try
+ * planned? False: nothing here brings it by itself (no signer at all, one that said no, a ladder
+ * that is over), and a press has nothing to wait for (`lateSigner`, ./publish.ts).
+ *
+ * Ask it in a task of its own, never inside the callback of an observable. A rung that failed
+ * plans the next one some microtasks after it settled, and in between this says false.
+ */
+export function signerOnItsWay(): boolean {
+  if (!ownSignerMissing()) return false;
+  if (storage.signer.get() === 'local') return localKeyOnItsWay();
+  return restoreInFlight !== null || retryTimer !== null;
+}
+
 async function maybeReviveBunker({ throttled }: { throttled: boolean }): Promise<void> {
   if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
   if (storage.signer.get() !== 'bunker') return;
@@ -968,6 +982,8 @@ export function subscribeLocalKeyWait(cb: (waiting: boolean) => void): () => voi
 
 const LOCAL_RETRY_GAPS_MS = [2_000, 8_000, 20_000];
 let stopLocalRestore: (() => void) | null = null;
+/** Does the read of the local key run, or is its next one planned? (`signerOnItsWay`) */
+let localKeyOnItsWay = (): boolean => false;
 
 /**
  * Reinstall the LocalSigner on page load. Async, unlike restoreAmberSigner —
@@ -1016,7 +1032,7 @@ export function startLocalRestore(npub: string, onLate: () => void): void {
       if (!late) logSigner(signerLocalLine(false));
       late = true;
       setLocalKeyWaiting(true);
-      if (pageSeen() && step < LOCAL_RETRY_GAPS_MS.length) timer = setTimeout(() => { void read(); }, LOCAL_RETRY_GAPS_MS[step++]);
+      if (pageSeen() && step < LOCAL_RETRY_GAPS_MS.length) timer = setTimeout(() => { timer = null; void read(); }, LOCAL_RETRY_GAPS_MS[step++]);
     }
   };
   const offSeen = onPageSeen(() => {
@@ -1025,6 +1041,7 @@ export function startLocalRestore(npub: string, onLate: () => void): void {
     void read();
   });
   stopLocalRestore = stop;
+  localKeyOnItsWay = () => !stopped && (reading || timer !== null);
   void read();
 }
 

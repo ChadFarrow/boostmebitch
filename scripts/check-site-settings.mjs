@@ -128,13 +128,13 @@ eq('a name from the prototype is only a name', [Object.getPrototypeOf(evil), fin
 console.log('\n5. The limits of each value are those of the screen');
 const good = {
   theme: ['light', 'dark'], speed: PLAYBACK_RATES, boost: [null, boostMin, 5000], boostAll: [boostMin], zap: [boostMin], from: ['Ann?'], rail: ['nwc', 'spark', 'webln'],
-  streamRate: [1, STREAM_RATE_MAX_PER_MIN], streamAmount: [STREAM_AMOUNT_MIN_SATS, STREAM_AMOUNT_MAX_SATS], streamUnit: ['rate', 'track', 'both'],
+  streamRate: [1, STREAM_RATE_MAX_PER_MIN], streamAmount: [STREAM_AMOUNT_MIN_SATS, STREAM_AMOUNT_MAX_SATS], streamUnit: ['rate', 'track'],
   postBoosts: [true, false], postAs: ['self', 'site'], streamName: ['name', 'anonymous', 'none'], sendPlaylists: [true], hideSpam: [true], newCount: [false],
   favView: ['recent/all/all', 'az/feeds/~music', 'recent/items/podcast'], place: [true, false],
 };
 const bad = {
   theme: ['blue', 1, null], speed: [0, 1.51, 99, '1', NaN], boost: [boostMin - 1, 1.5, -5, '500', 1e300], boostAll: [0], zap: [true], from: ['', 'x'.repeat(101), 5, 'a\nb'], rail: ['cash', null],
-  streamRate: [0, STREAM_RATE_MAX_PER_MIN + 1, 1.5, '10'], streamAmount: [STREAM_AMOUNT_MIN_SATS - 1, STREAM_AMOUNT_MAX_SATS + 1], streamUnit: ['hour', 'none', null],
+  streamRate: [0, STREAM_RATE_MAX_PER_MIN + 1, 1.5, '10'], streamAmount: [STREAM_AMOUNT_MIN_SATS - 1, STREAM_AMOUNT_MAX_SATS + 1], streamUnit: ['hour', 'both', 'none', null],
   postBoosts: [1, 'true'], postAs: ['other'], streamName: ['', 'site'], sendPlaylists: [null], hideSpam: [0], newCount: [2],
   favView: ['recent', 'new/all/all', 'az/all/<b>', 'az/all/'], place: ['on'],
 };
@@ -161,13 +161,20 @@ eq('...and not about the same one', meet({ ...dfl, streamRate: 10 }, { streamRat
   // Per minute and per track, both off (2026-12-29): the main switch under another name, so it
   // stays on its device. A value of another device over it would start payments here.
   const off = { ...dfl, streamUnit: 'none' }; const f = ['streamRate', 'streamAmount', 'streamUnit'];
-  const both = { streamUnit: ['both', NOW - 50] };
+  const track = { streamUnit: ['track', NOW - 50] };
   eq('both amounts off is not sent', begin({ ...off, zap: 500 }, null, true, NOW, find).doc.streamUnit, undefined);
-  eq('...and does not take the place of what the other devices say, with either answer', [true, false].map((keep) => begin(off, both, keep, NOW, find).doc.streamUnit), [both.streamUnit, both.streamUnit]);
-  eq('...and asks no question that no answer could settle', [meet(off, both, find, f), unsettled(both, off, [], f, find)], [{ ask: false, differs: [] }, []]);
-  eq('a device that streams per minute is asked before another one turns the songs on', unsettled(both, dfl, [], f, find), [{ name: 'streamUnit', label: 'Streaming pays', there: 'per minute and per track', here: 'per minute' }]);
-  // A version from before the two amounts knows 'rate' and 'track' only. For it "both" is what a
-  // word that nobody knows is for this one.
+  eq('...and does not take the place of what the other devices say, with either answer', [true, false].map((keep) => begin(off, track, keep, NOW, find).doc.streamUnit), [track.streamUnit, track.streamUnit]);
+  eq('...and asks no question that no answer could settle', [meet(off, track, find, f), unsettled(track, off, [], f, find)], [{ ask: false, differs: [] }, []]);
+  eq('a device that streams per minute is asked before another one makes it pay per track', unsettled(track, dfl, [], f, find), [{ name: 'streamUnit', label: 'Streaming pays', there: 'per track', here: 'per minute' }]);
+  // "Both at once" was a choice for some days from 29 December 2026. A note or a disk can
+  // still say it, and an older build can say it again. It is per minute, with its own time, so it
+  // is no change here, asks nothing of a device that streams per minute, and is not sent again.
+  const both = { streamUnit: ['both', NOW - 50] }; const minute = { streamUnit: ['rate', NOW - 50] };
+  eq('"both" of an older version is per minute, from a note and from the disk', [readNote(JSON.stringify({ v: 1, set: both })), readRecord(JSON.stringify({ ...freshRecord(), joined: true, doc: both })).doc], [minute, minute]);
+  eq('...and is no change and no question', (() => {
+    const theirs = readNote(JSON.stringify({ v: 1, set: both }));
+    return [join(minute, theirs, [], NOW), unsettled(theirs, dfl, [], f, find), meet(dfl, theirs, find, f).ask];
+  })(), [{ ...join(minute, minute, [], NOW) }, [], false]);
   eq('a word that a version does not know is not taken, and is carried on', (() => {
     const theirs = { streamUnit: ['hour', NOW - 50] };
     return [valueOf(theirs, 'streamUnit', find), begin(dfl, theirs, true, NOW, find).doc.streamUnit, join({}, theirs, [], NOW).doc.streamUnit];

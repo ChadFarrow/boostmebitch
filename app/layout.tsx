@@ -37,6 +37,7 @@ const jetbrainsMono = JetBrains_Mono({
 import { ServiceWorkerRegister } from '@/components/sw-register';
 import { UnofficialAppNotice } from '@/components/unofficial-app-notice';
 import { ListenerChrome } from '@/components/listener-chrome';
+import { PayWindows } from '@/components/pay-windows';
 import { Player } from '@/components/player';
 import { TabBar } from '@/components/tab-bar';
 import { NewCheckOnOpen } from '@/components/new-check-on-open';
@@ -407,6 +408,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <AppHeader> — see the file for the dead-control failure this
             avoids. */}
         <WalletModalHost />
+        {/* The boost and zap windows that a list opened. Here, not in the list: it
+            changes by itself, and a payment must not go out of view with a row. */}
+        <PayWindows />
         {/* Mounted in the LAYOUT, beside <Player>, and not in <AppHeader>.
             `onFavoritesModeNeeded` is a single module-level slot that only
             exists while the component registering it is mounted, and

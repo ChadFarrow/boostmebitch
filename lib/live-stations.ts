@@ -100,7 +100,7 @@ export function streamKey(url: string | undefined): string {
   try {
     const u = new URL(bare);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
-    return `${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    return `${u.host.toLowerCase()}${u.pathname.replace(/(^|[^/])\/+$/, '$1')}${u.search}`;
   } catch {
     return '';
   }

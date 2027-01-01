@@ -3,6 +3,7 @@
 import { getToken } from 'nostr-tools/nip98';
 import type { Event, EventTemplate } from 'nostr-tools/pure';
 import { activeNostr } from '@/lib/nostr/signer';
+import { lateSigner } from '@/lib/nostr/publish';
 import { makerLnOf, type CommunityPlaylistSummary, type PlaylistDraft, type StoredPlaylist } from './rules';
 import { useApp } from '@/lib/store';
 
@@ -86,6 +87,18 @@ export async function withSignTimeout<T>(p: Promise<T>, o?: { timeoutMs?: number
 }
 
 /**
+ * Who signs a request to this site or to an upload server: `signer` (a guest key), else the
+ * session's own, waited for when it is on its way (`lateSigner`). The wait is not part of the
+ * sign timeout. Throws `NoSignerError` with none, and `SignFailedError` when the session ended
+ * in the wait: the screens have words for both.
+ */
+export async function requestSigner(signer?: CommunitySigner): Promise<CommunitySigner> {
+  const nostr = signer ?? activeNostr() ?? (await lateSigner().catch((e) => { throw new SignFailedError(e); }));
+  if (!nostr) throw new NoSignerError();
+  return nostr;
+}
+
+/**
  * One request with a NIP-98 `Authorization` header. Only the SIGN step races the
  * timeout; the network call after it has its own life. Rejects with
  * `SignTimeoutError` when the signer is silent, `SignFailedError` when it fails,
@@ -97,8 +110,7 @@ export async function signedFetch(
   body?: unknown,
   o?: SignOptions,
 ): Promise<Response> {
-  const nostr = o?.signer ?? activeNostr();
-  if (!nostr) throw new NoSignerError();
+  const nostr = await requestSigner(o?.signer);
   const url = `${location.origin}${path}`;
   const token = await withSignTimeout(
     getToken(url, method, (e) => nostr.signEvent(e), true, body as Record<string, unknown> | undefined),

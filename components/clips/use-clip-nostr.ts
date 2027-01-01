@@ -233,7 +233,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       const own = new Map(r?.own ?? []); const notes = new Map(r?.notes ?? []);
       if (did.clip) own.set(id, did.clip);
       if (did.notes) notes.set(id, did.notes);
-      return { own, notes, complete: r?.complete ?? false };
+      return { ...r, own, notes, complete: r?.complete ?? false };
     });
   };
 
@@ -356,7 +356,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       }
       // Found nothing, and a relay did not answer. After a delete, a whole read from before that
       // did not have it either is answer enough: most clips were never sent.
-      const before = read?.complete && !isOut(id);
+      const before = !!read && m.noneInRead(read, id);
       if (r.state === 'unknown') return afterDelete && before ? null : { ok: false, line: 'Not every relay answered, so it can still be on Nostr.', refused: [] };
       void check();
       return afterDelete ? null : { ok: true, line: 'It is not on Nostr.', refused: [] };

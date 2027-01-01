@@ -12,7 +12,7 @@ import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
 import { fmtDate, fmtDuration, fmtLiveTime, fmtSats, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, liveItemIsAlwaysOn, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, liveItemIsAlwaysOn, noMusicIn, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { ListSearch } from '@/components/filter-box';
@@ -25,15 +25,6 @@ import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
 import { PlaylistZapButton, playlistMaker } from './playlist-zap';
 import { BlockButton, BlockedNotice } from '../block-button';
 import { playlistAuthor, useBlocked } from '@/lib/use-blocked';
-// DEFERRED. It is already rendered conditionally at the site below, so its code
-// was in the bundle for a modal most readers never open — `dynamic()` makes the
-// download match that condition. `.then((m) => m.BoostModal)` because it is a
-// NAMED export and a `dynamic()` resolving the wrong shape renders nothing and
-// throws no error.
-const BoostModal = dynamic(
-  () => import('../boost-modal').then((m) => m.BoostModal),
-  { ssr: false },
-);
 import { BoltIcon, CoinIcon, RssIcon } from '../icons';
 import { CopyLinkButton } from '../copy-link-button';
 import { PodcastCover } from '../podcast-cover';
@@ -285,13 +276,14 @@ export function EpisodeList({
   // and components/podroll.tsx already use. See the effect below for why this
   // one is not merely a render optimisation.
   const feedGenRef = useRef(0);
-  const [showBoostOpen, setShowBoostOpen] = useState(false);
-  const [boostTrack, setBoostTrack] = useState<Episode | null>(null);
+  const openPayWindow = useApp((s) => s.openPayWindow);
   // What a press of a not-read row's BOOST has found so far, keyed by `e.id`.
   const [rowValue, setRowValue] = useState<Record<number, RowValueState>>({});
   // The latest press. An answer that arrives after a newer press must not swap the
   // payee under a modal the listener is already reading.
   const boostPressRef = useRef(0);
+  // The window is not this list's (`<PayWindows>`): an answer after the reader left opens none.
+  useEffect(() => () => { boostPressRef.current++; }, []);
   const [valueOpen, setValueOpen] = useState(false);
   // Episodes open at 10 rows and reveal PAGE_SIZE more per press of a "Load
   // more" button. The Nostr comments feed sits below this list, so a button
@@ -454,6 +446,7 @@ export function EpisodeList({
   const { button: streamButton, dialog: streamDialog } = useStreamPanel(
     data.podcast,
     hasValueRecipients(data.podcast?.value),
+    useMemo(() => noMusicIn(data.podcast, data.episodes), [data.podcast, data.episodes]),
   );
 
   // A live item's status is fixed at load time otherwise: /api/feed is fetched
@@ -673,7 +666,8 @@ export function EpisodeList({
   // press reads that feed, then opens the modal on what it said.
   async function boostRow(e: Episode) {
     const press = ++boostPressRef.current;
-    if (hasValueRecipients(e.value)) { setBoostTrack(e); return; }
+    const open = (episode: Episode) => openPayWindow({ kind: 'boost', episode, podcast: data.podcast! });
+    if (hasValueRecipients(e.value)) { open(e); return; }
     const gen = feedGenRef.current;
     setRowValue((prev) => ({ ...prev, [e.id]: 'reading' }));
     const answer = await loadItemValue(e, data.podcast);
@@ -696,7 +690,7 @@ export function EpisodeList({
     }));
     if (hasValueRecipients(answer.value)) {
       setRowValue((prev) => { const rest = { ...prev }; delete rest[e.id]; return rest; });
-      if (press === boostPressRef.current) setBoostTrack(read);
+      if (press === boostPressRef.current) open(read);
     } else {
       setRowValue((prev) => ({ ...prev, [e.id]: 'none' }));
     }
@@ -977,7 +971,7 @@ export function EpisodeList({
           {showPays && (<div className="min-w-0 flex flex-col gap-2 empty:hidden">
             {showHasValue && (
               <button
-                onClick={() => { boostPressRef.current++; setShowBoostOpen(true); }}
+                onClick={() => { boostPressRef.current++; openPayWindow({ kind: 'boost', podcast: data.podcast! }); }}
                 className="btn-bolt h-11 w-full"
                 title="Boost the show"
               >
@@ -1550,21 +1544,6 @@ export function EpisodeList({
             }
           />
         </DeferredOnScroll>
-      )}
-
-      {showBoostOpen && data.podcast && showHasValue && (
-        <BoostModal
-          podcast={data.podcast}
-          onClose={() => setShowBoostOpen(false)}
-        />
-      )}
-
-      {boostTrack && data.podcast && (
-        <BoostModal
-          episode={boostTrack}
-          podcast={data.podcast}
-          onClose={() => setBoostTrack(null)}
-        />
       )}
 
     </div>

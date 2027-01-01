@@ -13,7 +13,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { base64Utf8, fetchBlossomServers, serves } from '@/lib/community/blossom';
 import { artUploadServers } from '@/lib/community/rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
-import { unlessStopped, WrongSignerError } from '@/lib/nostr/publish';
+import { lateSigner, unlessStopped, WrongSignerError } from '@/lib/nostr/publish';
 import { activeNostr } from '@/lib/nostr/signer';
 
 const SIGN_WAIT_MS = 120_000;
@@ -78,7 +78,7 @@ function put(server: string, blob: Blob, hash: string, auth: string, onProgress:
  */
 export async function uploadVideo(blob: Blob, identity: NostrIdentity, onAsk: () => void, onProgress: (part: number) => void, signal: AbortSignal):
 Promise<{ url: string; sha256: string; server: string }> {
-  const nostr = activeNostr();
+  const nostr = activeNostr() ?? (await lateSigner(signal));
   if (!nostr) throw new PostError('no-signer');
   const [hash, own] = await unlessStopped(Promise.all([hashOf(blob, signal), fetchBlossomServers(identity)]), signal);
   // Before the call, not only around it: a signer must not open after a STOP.
