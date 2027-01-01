@@ -117,6 +117,9 @@ export const TESTS = {
   },
   askback: { profile: 'switches', needs: ['pi'] },
   headerpicturewebkit: { needs: ['webkit'] },
+  ...Object.fromEntries(['streamfollow', 'streamfollowwebkit'].map((n) => [n, {
+    ...(n.endsWith('webkit') ? { needs: ['webkit'] } : {}), parts: { by: 'ONLY', found: /^if \(runs\((\d+)\)/gm, lists: ['1,6', '2,4', '3', '5'] },
+  }])),
   covertapwebkit: { needs: ['webkit'] },
   askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
   livechannelwebkit: { needs: ['webkit'] },
