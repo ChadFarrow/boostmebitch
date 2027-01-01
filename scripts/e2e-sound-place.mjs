@@ -1,0 +1,216 @@
+// WHERE THE SOUND STARTS, which is not what the bar says (docs/ui.md, "A jump is done when the
+// element says `seeked`"). Chad, iPhone, 2027-01-01: PICK UP moved the bar to 27:25, and the
+// episode played from the beginning.
+//
+// Usage:
+//   NEXT_PUBLIC_ALPHA=1 npm run build && npm run e2e:server -- start -p 4010 -H 127.0.0.1
+//   APP_URL=http://127.0.0.1:4010 npm run e2e:soundplace          (ONLY=same,plain for a part)
+//
+// NO COMPUTER BROWSER LOSES A JUMP, so the page gets an <audio> that does what the iPhone did in
+// its log of 2026-11-20 (scripts/e2e-resume.mjs, 2b): a jump it cannot take is never finished.
+// `currentTime` reads the target, `seeking` stays true, `seeked` and `playing` never come, and
+// the sound runs on from where it was. `window.__real` is the clock under that lie, and
+// `window.__heard` every second that was not muted: the checks read those two, never the bar
+// alone. That the iPhone loses the jump of a PAUSED element after its page was away is a model of
+// Chad's report, not a measurement.
+import { createRelay } from './local-relay.mjs';
+import { MINI_BAR, PICK_WEBLN, checker, exit, launchChrome, wait } from './cdp.mjs';
+import { AU, BAR, HOST, SEC, closeHost, item, now, openDevice, own, payee, person, runWorlds, show, till } from './two-devices.mjs';
+import { createServer } from 'node:http';
+import { finalizeEvent, nip44 } from 'nostr-tools';
+
+const browser = await launchChrome({ name: 'soundplace', args: ['--disable-gpu'], autoplay: true });
+const D = 'boostmebitch:now-playing';
+const SHOW = show(1, 'podcast', 'E2E Sync Show');
+const ROWS = [0, 1, 2].map((k) => item(SHOW, k));
+// A host that does not know ranges: a request for a part gets the whole file.
+const plain = createServer(async (req, res) => {
+  const r = await fetch(`${HOST}/a.wav`);
+  res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': r.headers.get('content-length') });
+  res.end(Buffer.from(await r.arrayBuffer()));
+});
+await new Promise((r) => plain.listen(0, '127.0.0.1', r));
+const NO_RANGE = { ...item(SHOW, 3), enclosureUrl: `http://127.0.0.1:${plain.address().port}/a.wav` };
+const CARD = `[...document.querySelectorAll('[data-other-device]')].find((c) => c.checkVisibility({ visibilityProperty: true }))`;
+
+/** `e2e:lose`: `paused` = each jump of a paused element is lost; `early` = also the first one of
+ *  an element that plays; `n` = also the first n of an element that plays. */
+const IPHONE = `
+  window.__heard = []; window.__lost = [];
+  {
+    const P = HTMLMediaElement.prototype;
+    const ct = Object.getOwnPropertyDescriptor(P, 'currentTime'); const sk = Object.getOwnPropertyDescriptor(P, 'seeking');
+    const mode = () => localStorage.getItem('e2e:lose') ?? '';
+    const lie = new WeakMap(); let early = false; let left = null;
+    Object.defineProperty(P, 'currentTime', { ...ct, get() { return lie.get(this) ?? ct.get.call(this); }, set(v) {
+      if (this instanceof HTMLAudioElement && mode() && Math.abs(v - ct.get.call(this)) > 1) {
+        left ??= Number(/\\d+/.exec(mode())?.[0] ?? 0);
+        const why = this.paused ? 'paused' : /early/.test(mode()) && !early ? 'early' : left > 0 ? 'playing' : '';
+        if (why === 'early') early = true;
+        if (why === 'playing') left -= 1;
+        if (why) { window.__lost.push(why + ':' + Math.round(v)); lie.set(this, v); this.dispatchEvent(new Event('seeking')); return; }
+      }
+      lie.delete(this); ct.set.call(this, v);
+    } });
+    Object.defineProperty(P, 'seeking', { ...sk, get() { return lie.has(this) || sk.get.call(this); } });
+    for (const type of ['seeked', 'playing']) window.addEventListener(type, (e) => { if (lie.has(e.target)) e.stopImmediatePropagation(); }, true);
+    window.addEventListener('emptied', (e) => lie.delete(e.target), true);
+    window.__real = (el) => ct.get.call(el);
+    let last = -1;
+    setInterval(() => {
+      const a = ${AU}; if (!a) return;
+      const t = ct.get.call(a); const runs = !a.paused && a.readyState >= 3 && t !== last; last = t;
+      if (runs && !a.muted) window.__heard.push([t, a.currentSrc.slice(-3)]);
+    }, 40);
+  }`;
+
+async function world(section) {
+  const lines = []; const t = checker((l) => lines.push(l)); const log = (l) => lines.push(l);
+  const relay = createRelay({ port: 0, log: null });
+  const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+  const rows = [...ROWS, NO_RANGE];
+  const d = await openDevice(browser, { name: 'phone', width: 390, signerRelay: RELAY, source: `${IPHONE}
+      if (localStorage.getItem('e2e:wallet')) { ${PICK_WEBLN}
+        window.webln = { enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${payee(99)}' }, methods: ['keysend', 'getBalance'] }), getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
+          sendPayment: async () => { throw new Error('e2e'); }, keysend: async () => { throw new Error('e2e'); } }; }`,
+    answer: (path, q) => ({
+      '/api/by-guid': { podcast: SHOW }, '/api/feed': { podcast: SHOW, episodes: rows }, '/api/audio-probe': { status: 206 }, '/api/value-splits': { splits: [] },
+      '/api/item-value': { read: true, value: rows.find((e) => q.includes(e.guid))?.value ?? null }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
+    })[path] });
+  const { js, until, tap } = d;
+  const press = (re) => tap(`[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`);
+  const ROW = (k) => `[...document.querySelectorAll('ul > li')].find((x) => [...x.querySelectorAll('*')].some((n) => n.textContent.trim() === 'Sync item ${k}'))`;
+  const lose = (mode) => js(`localStorage.setItem('e2e:lose', '${mode}'); window.__heard.length = 0; window.__lost.length = 0; 1`);
+  const me = person();
+  const plant = (k, sec) => relay.events.set('n', { ...finalizeEvent({ kind: 30078, created_at: now() + 5, tags: [['d', D]], content: nip44.v2.encrypt(JSON.stringify({ v: 1, feed: SHOW.podcastGuid, item: `sync-item-${k}`, t: sec, d: SEC, at: now() + 5, app: 'e2e' }), own(me)) }, me.sk) });
+  const setup = (extra = {}) => d.setup(me, { extra: { [`bmb:now_sync:${me.npub}`]: 'bunker', ...extra } });
+  /** Item `k` was played here to `sec` and is paused. */
+  async function here(k, sec, { download = false } = {}) {
+    await d.open(`/?podcast=${SHOW.podcastGuid}`);
+    await until(`!!${ROW(k)}`, 20000); await wait(500);
+    if (download) {
+      await js(`${ROW(k)}.querySelector('button[aria-label^="More actions for "]').click()`); await until(`!!document.querySelector('[role="menu"]')`, 5000);
+      await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
+      t.ok('it is downloaded', await until(`/✓ downloaded/.test(${ROW(k)}?.textContent ?? '')`, 40000));
+      await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    }
+    await tap(`${ROW(k)}.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`);
+    await until(`!!${AU} && !${AU}.paused && ${AU}.currentTime > 0.3`, 15000);
+    await js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${sec}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+    await until(`window.__real(${AU}) > ${sec}`, 8000); await wait(3000);
+    await press('/^Pause$/'); await wait(2500);
+  }
+  const pickUp = async (k) => {
+    t.ok('it asks', await until(`/Sync item ${k}/.test(${CARD}?.textContent ?? '')`, 20000), await js(BAR));
+    await until(`!${CARD}.closest('[data-armed="false"]') && !${CARD}.matches('[data-armed="false"]')`, 5000);
+    await tap(`${CARD}.querySelector('[data-pick-up]')`);
+  };
+  const place = async () => ((await js(BAR)).match(/\b\d+(?::\d\d){1,2}\b/)?.[0] ?? '-1').split(':').reduce((a, n) => a * 60 + Number(n), 0);
+  /** The one question: what was heard, and does the bar say that. */
+  async function sounds(what, sec, { local, lost = 1 } = {}) {
+    await till(async () => (await js(`window.__heard.some(([t]) => t > ${sec - 3}) || ${AU}.paused`)), 20000); await wait(2500);
+    const r = await js(`({ heard: window.__heard.map(([t]) => t), lost: window.__lost, real: window.__real(${AU}), paused: ${AU}.paused, muted: ${AU}.muted, blob: ${AU}.src.startsWith('blob:'), log: JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').slice(-14) })`);
+    const said = JSON.stringify({ first: r.heard[0], n: r.heard.length, real: r.real, bar: await place(), lost: r.lost, paused: r.paused, muted: r.muted });
+    t.ok(`${what}: the stand-in lost a jump, so this measured something`, r.lost.length >= lost, said);
+    t.ok(`${what}: nothing of another place is heard`, r.heard.length > 0 && r.heard.every((x) => x >= sec - 3 && x < sec + 25), said);
+    t.ok(`${what}: it plays at the place, with sound`, !r.paused && !r.muted && r.real >= sec - 3 && r.real < sec + 25, said);
+    t.ok(`${what}: the bar says where the sound is`, Math.abs((await place()) - (await js(`window.__real(${AU})`))) < 2.5, said);
+    if (local !== undefined) t.equal(`${what}: the file on the phone`, r.blob, local);
+    if (t.fails && process.env.LOG) log(r.log.join('\n'));
+  }
+  const reopen = async () => { await d.open('/'); await until(`!!${AU} && /Sync item/.test(${BAR})`, 15000); await wait(1500); };
+
+  const sections = {
+    async same() {
+      log('\nsame: PICK UP of the item that played here before, with its page still open (Chad, 2027-01-01)');
+      await setup(); await here(1, 283);
+      plant(1, 1645); await lose('paused'); await d.front(); await pickUp(1);
+      await sounds('from the network', 1645, { local: false, lost: 0 });
+    },
+    async download() {
+      log('\ndownload: the same, and the sound is a file on the phone');
+      await setup(); await here(1, 283, { download: true });
+      plant(1, 1645); await lose('paused'); await d.front(); await pickUp(1);
+      await sounds('page still open', 1645, { local: true, lost: 0 });
+      await press('/^Pause$/'); await wait(2500); await lose('early');
+      relay.events.clear(); plant(1, 900); await d.open('/'); await pickUp(1);
+      await sounds('after a reload', 900, { local: true });
+    },
+    async reload() {
+      log('\nreload: the item is in the bar and has not played since the app opened');
+      await setup(); await here(1, 283); await lose('early');
+      plant(1, 1645); await d.open('/'); await pickUp(1);
+      await sounds('PICK UP', 1645);
+    },
+    async other() {
+      log('\nother: PICK UP of another item, while this one stands in the bar');
+      await setup(); await here(1, 283); await lose('early');
+      plant(2, 1645); await d.front(); await pickUp(2);
+      await sounds('another item', 1645);
+    },
+    async otherdownload() {
+      log('\notherdownload: PICK UP of another item, which is a file on the phone');
+      await setup(); await here(2, 60, { download: true }); await here(1, 283); await lose('early');
+      plant(2, 1645); await d.front(); await pickUp(2);
+      await sounds('another item', 1645, { local: true });
+    },
+    async plain() {
+      log('\nplain: ▶ after a reload, with no other device');
+      await setup(); await here(1, 1200); await lose('early'); await reopen(); await press('/^Play$/');
+      await sounds('▶', 1203);
+    },
+    async scrub() {
+      log('\nscrub: the bar is moved while the item is paused, then ▶');
+      await setup(); await here(1, 283); await lose('paused');
+      await js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 1000); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+      await wait(1500); await press('/^Play$/');
+      await sounds('▶', 1000);
+    },
+    async stubborn() {
+      log('\nstubborn: three jumps in a row are lost');
+      await setup(); await here(1, 283); await lose('paused 3');
+      plant(1, 1645); await d.front(); await pickUp(1);
+      await sounds('PICK UP', 1645, { lost: 2 });
+    },
+    async never() {
+      log('\nnever: no jump works at all: silence, and the place stays');
+      await setup({ 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln', 'e2e:wallet': '1' });
+      await here(1, 283); await lose('paused 99');
+      const owed = () => js(`Object.keys(localStorage).filter((x) => x.startsWith('bmb:stream_pending')).map((x) => JSON.parse(localStorage.getItem(x))).reduce((n, x) => n + Object.values(x.buckets).reduce((a, b) => a + b, 0), 0)`);
+      const before = await owed();
+      plant(1, 1645); await d.front(); await pickUp(1); await wait(5000);
+      log(`      owed before ${before} msat, after 5 s ${await owed()} msat`);
+      t.ok('it stops, and does not play on in silence', await until(`${AU}.paused`, 40000));
+      await wait(1000);
+      const r = await js(`({ heard: window.__heard.map(([t]) => t), lost: window.__lost.length, place: Object.entries(JSON.parse(localStorage.getItem('bmb:resume'))).find(([k]) => k.endsWith('sync-item-1'))?.[1].t })`);
+      t.equal('nothing is heard', r.heard, []);
+      t.equal('the bar and the saved place stay at the place', [await place(), r.place], [1645, 1645]);
+      // A jump ahead counts at most the second it happened in (`accrue`), as any move of the bar.
+      t.ok('no sat is counted for what nobody heard', (await owed()) - before <= 10_000, `${before} ${await owed()}`);
+      t.ok('it says so', await until(`/27:25/.test(document.querySelector('${MINI_BAR}').textContent) && /press play/i.test(document.body.innerText)`, 3000), await js(BAR));
+      await lose(''); await press('/^Play$/');
+      await sounds('▶ again', 1645, { lost: 0 });
+      t.equal('...and the line is gone', await js(`/Couldn't get to/.test(document.body.innerText)`), false);
+    },
+    async norange() {
+      log('\nnorange: a host that gives the whole file only');
+      await setup(); await here(3, 200); await lose(''); await reopen(); await press('/^Play$/');
+      await until(`!${AU}.paused && !${AU}.muted && window.__heard.length > 20`, 30000); await wait(1500);
+      const r = await js(`({ real: window.__real(${AU}), muted: ${AU}.muted, paused: ${AU}.paused, first: window.__heard[0]?.[0] })`);
+      t.ok('it plays, with sound', !r.paused && !r.muted, JSON.stringify(r));
+      t.ok('the bar says where the sound is', Math.abs((await place()) - (await js(`window.__real(${AU})`))) < 2.5, `${await place()} ${JSON.stringify(r)}`);
+    },
+  };
+  const from = Date.now();
+  const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 150 s`)), 150_000).unref(); });
+  try { await Promise.race([sections[section](), late]); } catch (e) { t.ok(`${section} ran to its end`, false, e.stack?.slice(0, 600)); }
+  t.equal('no error in the page', d.errors, []);
+  relay.kill(); await d.close();
+  console.log(`${lines.join('\n')}\n   ${Math.round((Date.now() - from) / 1000)} s`);
+  return t.fails;
+}
+
+const fails = await runWorlds(['same', 'download', 'reload', 'other', 'otherdownload', 'plain', 'scrub', 'stubborn', 'never', 'norange'], world);
+console.log(fails ? `\n${fails} sound-place check(s) FAILED.` : '\nAll sound-place checks passed.');
+closeHost(); plain.closeAllConnections(); plain.close();
+await exit(fails ? 1 : 0);
