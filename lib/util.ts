@@ -4640,7 +4640,8 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
-  if (has(/insufficient|not enough (?:balance|funds)/i)) {
+  // The last one is Spark's (`selectLeavesAndExecute`), from before it moves a coin.
+  if (has(/insufficient|not enough (?:balance|funds)|exceeds available balance/i)) {
     return {
       code: 'balance',
       cause: 'Your wallet does not have enough sats for this payment.',
@@ -4958,8 +4959,9 @@ export function paidSats(results: readonly BoostResult[]): number {
   return results.reduce((n, r) => (r.ok && r.sats > 0 ? n + r.sats : n), 0);
 }
 
-/** A node's last word on a payment that is over: LDK's event (Alby Hub) and LND's reasons. */
-const PAYMENT_OVER = /payment failed event: |FAILURE_REASON_/i;
+/** A node's last word on a payment that is over: LDK's event (Alby Hub), and LND's one reason that is final. LND's
+ *  `FAILURE_REASON_ERROR`, `…_TIMEOUT` and `…_NONE` are not (`routingFailureProvesUnpaid`, lib/v4v/nwc-errors.ts). */
+const PAYMENT_OVER = /payment failed event: |\bFAILURE_REASON_NO_ROUTE\b/i;
 
 /**
  * Did this leg surely not arrive? One that may have paid (`mayHavePaid`) did not: the same line that
@@ -5035,8 +5037,8 @@ export function missedCode(r: BoostResult): PaymentErrorCode {
   return r.noInvoice && !['lnurl_bad', 'lnurl_silent', 'bad_invoice_amount'].includes(code) ? 'lnurl_refused' : code;
 }
 
-/** What one press on "Try all again once" came to. */
-export function triedAgainText(results: readonly BoostResult[]): string {
+/** What one press on "Try all again once" came to. `more`: a share was not sent and stays, so "all" is not true. */
+export function triedAgainText(results: readonly BoostResult[], more = false): string {
   const total = results.reduce((n, r) => n + r.sats, 0);
   const paid = paidSats(results);
   const byWhy = new Map<string, BoostResult[]>();
@@ -5046,7 +5048,7 @@ export function triedAgainText(results: readonly BoostResult[]): string {
   }
   const unanswered = unansweredText(results, true);
   return [
-    paid === total ? `Sent all ${satsNoun(total)}.` : `Sent ${satsText(paid)} of ${satsNoun(total)}.`,
+    paid === total ? `Sent ${more ? '' : 'all '}${satsNoun(total)}.` : `Sent ${satsText(paid)} of ${satsNoun(total)}.`,
     ...[...byWhy].map(([why, legs]) => `${legsText(legs, (sats, names) => `${sats} did not reach ${names}`)}: ${why}.`),
     unanswered && `${unanswered}.`,
   ].filter(Boolean).join(' ');

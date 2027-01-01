@@ -87,6 +87,7 @@ globalThis.__sdk = {
       seed: mnemonicOrSeed, paid: [], cleaned: 0, closed: false,
       async payLightningInvoice({ invoice }) {
         w.paid.push(invoice);
+        w.asked?.();
         await how.pay?.p;
         const no = w.says?.[invoice.split('n1').pop()];
         if (no) throw new Error(no);
@@ -690,8 +691,14 @@ for (const words of ['No payment provider available', 'the wallet changed before
 }
 refuses = {};
 three();
-wallets.at(-1).says = { x: 'insufficient balance', y: 'insufficient balance' };
-eq('too few sats in the wallet: those shares stay, and the small one goes out', await press(), { asked: ['x', 'y', 'z'], stays: ['x', 'y'], said: 'Sent all 10 sats. 50 sats stay on the list: not enough sats in your wallet.' });
+// The real words of the SDK (0.16.0, `SparkValidationError`), and nothing was sent when it says them.
+const TOO_FEW = 'Total target amount exceeds available balance [field: targetAmounts, value: 30, expected: less than or equal to 2, clientEnv: js-spark-sdk/0.16.0 browser]';
+wallets.at(-1).says = { x: TOO_FEW, y: TOO_FEW };
+const onDisk = [];
+wallets.at(-1).asked = () => onDisk.push(listOf(A).map(([who]) => who).sort());
+eq('too few sats in the wallet: those shares stay, and the small one goes out', await press(), { asked: ['x', 'y', 'z'], stays: ['x', 'y'], said: 'Sent 10 sats. 50 sats stay on the list: not enough sats in your wallet.' });
+const firstKept = payees(wallets.at(-1)).filter((who) => who !== 'z')[0];
+eq('...and each one is on the disk again before the next payment, for a page that closes', [onDisk[0], onDisk[payees(wallets.at(-1)).indexOf(firstKept) + 1]], [[], [firstKept]]);
 wallets.at(-1).says.y = 'PAYMENT_FAILED';
 eq('an error that nobody knows may have paid: it is off the list', await press(), { asked: ['x', 'y'], stays: ['x'], said: 'Sent 0 of 20 sats. 20 sats to y may or may not have arrived (no clear answer came). 30 sats stay on the list: not enough sats in your wallet.' });
 eq('an empty wallet: nothing was sent, and the list stays', await press(), { asked: ['x'], stays: ['x'], said: 'Nothing was sent. 30 sats stay on the list: not enough sats in your wallet.' });

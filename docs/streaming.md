@@ -168,7 +168,7 @@ streamed and said nothing. When that leg is the band's 97 of 100, the count was 
   (`missedLegs`), so the words and the list promise no more than the engine itself dares to send again. **On alpha, where a
   press pays the share again, an error that this app does not know is no proof either** (`exact`; a bare `PAYMENT_FAILED`, a
   wallet that says nothing): "may or may not have arrived (no clear answer came)", and never on the list. A node's last word on
-  a payment that is over (`PAYMENT_OVER`) is proof.
+  a payment that is over (`PAYMENT_OVER`) is proof. LND's `FAILURE_REASON_ERROR`, `…_TIMEOUT` and `…_NONE` are not.
 - **On alpha the shares wait on a list with ONE button, "Try all again once"** (`<MissedRow>`, Settings › Wallet and
   payments). Each is tried one time, and then it is off the list, whatever came of it; the row says it once: "Sent 14 of
   17 sats. 3 sats did not reach Ada: the address does not answer." No button per line, and nothing is ever sent

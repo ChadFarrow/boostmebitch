@@ -2311,7 +2311,9 @@ async function payMissed(shares: MissedShare[], receivers: Map<string, ValueReci
     const code = r.ok || r.indeterminate || r.noInvoice ? '' : explainPaymentError(r.error).code;
     const stop = NOT_TRIED.includes(code);
     if (stop || TOO_FEW_SATS.includes(code)) {
-      left.push(...shares.slice(i, stop ? undefined : i + 1));
+      const stays = shares.slice(i, stop ? undefined : i + 1);
+      storage.streamMissed.add(npub, stays); // at once: the page can close before the last payment
+      left.push(...stays);
       whys.add(missedWhy(code));
       if (stop) break;
       continue;
@@ -2324,10 +2326,9 @@ async function payMissed(shares: MissedShare[], receivers: Map<string, ValueReci
       episodeTitle: targetFor(c, bucket).label ?? c.episode.title, ok: true,
     });
   }
-  storage.streamMissed.add(npub, left);
   const rest = left.reduce((n, m) => n + missedParts(m)!.sats, 0);
   return [
-    results.length ? triedAgainText(results) : 'Nothing was sent.',
+    results.length ? triedAgainText(results, left.length > 0) : 'Nothing was sent.',
     left.length && `${rest.toLocaleString('en-US')} ${rest === 1 ? 'sat stays' : 'sats stay'} on the list: ${[...whys].join(', ')}.`,
   ].filter(Boolean).join(' ');
 }
