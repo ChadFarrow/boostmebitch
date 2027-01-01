@@ -2872,10 +2872,12 @@ export const storage = {
      * own pick and no switch, **while the main switch is on and both default amounts are off**:
      * then its pick is what makes it stream. With the main switch off such a show stops, and with
      * an amount on, the default's line says already that shows stream.
+     *
+     * `mainOn`: as if the main switch stood there, for a line that says what a press on it starts.
      */
-    showsExplicitlyOn: (): number => {
+    showsExplicitlyOn: (mainOn: boolean = storage.streaming.isOn()): number => {
       const withOwn = (name: string) => safeKeys().filter((k) => k.startsWith(`${name}:`)).map((k) => k.slice(name.length + 1));
-      const byPick = storage.streaming.isOn() && storage.streaming.getMode() === 'none'
+      const byPick = mainOn && storage.streaming.getMode() === 'none'
         ? withOwn(KEYS.streamMode).filter((show) => storage.streaming.getShowOn(show) !== false) : [];
       return [...new Set([...withOwn(KEYS.streamOn).filter((show) => storage.streaming.getShowOn(show)), ...byPick])]
         .filter((show) => storage.streaming.getEffectiveMode(show) !== 'none').length;

@@ -611,8 +611,9 @@ export function StreamRate({
     amount: storage.streaming.getEffectiveAmount(showKey),
     defaultRate: storage.streaming.getRemembered(),
     defaultAmount: storage.streaming.getAmountRemembered(),
-    /** A number, and a pick, of this show alone: a change of the default does not reach it. */
-    ownNumber: !!showKey && (storage.streaming.getShowRemembered(showKey) ?? storage.streaming.getShowAmountRemembered(showKey)) !== null,
+    /** The numbers, and the pick, of this show alone: a change of the default does not reach them. */
+    ownRate: !!showKey && storage.streaming.getShowRemembered(showKey) !== null,
+    ownAmount: !!showKey && storage.streaming.getShowAmountRemembered(showKey) !== null,
     ownPick: !!showKey && storage.streaming.getShowMode(showKey) !== null,
     // Only the global control needs this, and only to avoid lying — see below.
     showsOn: showKey ? 0 : storage.streaming.showsExplicitlyOn(),
@@ -701,7 +702,10 @@ export function StreamRate({
   // A number of its own can equal the default: builds before 2027-01-02 wrote the default's into
   // each show that somebody turned on. It is not the default: a lower one in Settings would not
   // reach it, and the show would pay on as before.
-  const canFill = notDefault || s.ownNumber;
+  const canFill = notDefault || s.ownRate || s.ownAmount;
+  // It names the number that stays: the other one still goes with Settings, and can then cost more.
+  const sameToday = `The same numbers today, but ${s.ownRate && s.ownAmount ? 'a change in Settings does not reach this show.'
+    : `this show keeps its own sats per ${s.ownRate ? 'minute' : 'track'}. A change of that number in Settings does not reach it.`}`;
   const defaultsLine = useRef<HTMLParagraphElement>(null);
   const [filled, setFilled] = useState(false);
   useEffect(() => { if (canFill) setFilled(false); }, [canFill]);
@@ -801,7 +805,7 @@ export function StreamRate({
           </button>
           <span className="text-[11px] text-muted" data-stream-defaults>
             {notDefault ? `${s.defaultRate.toLocaleString()} sats/min, ${s.defaultAmount.toLocaleString()} sats/track`
-              : 'The same numbers today, but a change in Settings does not reach this show.'}
+              : sameToday}
           </span>
         </div>
       ) : (
@@ -809,7 +813,7 @@ export function StreamRate({
           {filled ? 'Done: both numbers are your default amounts now.' : 'Both numbers are your default amounts.'} You set those in Settings, Wallet and payments.
         </p>
       )}
-      <AmountSyncs ownAmount={s.ownNumber || s.ownPick} />
+      <AmountSyncs ownAmount={s.ownRate || s.ownAmount || s.ownPick} />
       {s.ephemeral && (
         <p className="text-[11px] text-bolt/80 mt-2">
           Storage is restricted or full — this setting works now but won&apos;t
@@ -1169,6 +1173,9 @@ export function useStreamingSummary(): string {
  */
 function menuRowWords(on: boolean, pays: string, shows: number): string {
   const n = `${shows} ${shows === 1 ? 'show' : 'shows'}`;
+  // Off, with both amounts off: ON starts the shows with a pick of their own, and nothing else.
+  const starts = !on && !pays && !shows ? storage.streaming.showsExplicitlyOn(true) : 0;
+  if (starts) return `When on: ${starts === 1 ? '1 show with a setting of its own' : `${starts} shows with settings of their own`}`;
   if (!pays) return shows > 0 ? `Both amounts are off, but ${n} still ${shows === 1 ? 'streams' : 'stream'}` : 'Both amounts are off: pays nothing';
   if (on) return `Pays ${pays}`;
   return `When on: ${pays}${shows > 0 ? `. Already on for ${n}` : ''}`;

@@ -175,6 +175,7 @@ put(DEFAULT); s.setShowMode(KEY, 'rate'); s.setMode('none');
 eq('streaming on, both amounts off by default: a show with its own pick still streams, and counts', counted(), [1, 1]);
 s.setShowOn(KEY, false); eq('...not when it is off by itself', counted(), [0, 0]);
 s.setShowOn(KEY, null); s.setOn(false); eq('...not when streaming is off in Settings', counted(), [0, 0]);
+eq('......but a line that says what ON starts counts it', s.showsExplicitlyOn(true), 1);
 s.setShowOn(KEY, true); eq('...and once when it is on by itself too', counted(), [1, 1]);
 s.setOn(true); eq('......also with streaming on', counted(), [1, 1]);
 const wrong = [];

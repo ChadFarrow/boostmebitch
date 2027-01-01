@@ -372,10 +372,24 @@ if (runs(5)) {
   // A build from before copied the default's number into a show that somebody turned on.
   await fresh(SEED({ 'bmb:stream_mode': 'rate', [`bmb:stream_on:${g}`]: '1', [`bmb:stream_rate:${g}`]: String(RATE) }));
   await openWindow();
-  t.ok('its own number, the same as the default: the window does not call it the default, and offers the way back', await js(`!!(${FILL})`) && /The same numbers today, but a change in Settings does not reach this show\./.test(await words()), await words());
+  t.ok('its own number, the same as the default: the window does not call it the default, and offers the way back', await js(`!!(${FILL})`) && /The same numbers today, but this show keeps its own sats per minute\. A change of that number in Settings does not reach it\./.test(await words()), await words());
+  await shot('11-same-number-as-default');
+  await size(1280);
+  await wait(400);
+  await shot('11-same-number-as-default-1280');
+  await size(390);
+  await wait(400);
   await tap(FILL);
   t.ok('...after that press it is', !await js(`!!(${FILL})`) && /Done: both numbers are your default amounts now\./.test(await words()), await words());
   await holds('...and only its ON is left', withShow({ on: '1' }, { ...THE_DEFAULT, mode: 'rate' }));
+  for (const [what, own, line] of [
+    ['per track alone', { [`bmb:stream_amount:${g}`]: String(TRACK) }, /but this show keeps its own sats per track\. A change of that number in Settings does not reach it\./],
+    ['both', { [`bmb:stream_rate:${g}`]: String(RATE), [`bmb:stream_amount:${g}`]: String(TRACK) }, /but a change in Settings does not reach this show\./],
+  ]) {
+    await fresh(SEED({ 'bmb:stream_mode': 'rate', [`bmb:stream_on:${g}`]: '1', ...own }));
+    await openWindow();
+    t.ok(`its own number ${what}: the line names it`, line.test(await words()), await words());
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
