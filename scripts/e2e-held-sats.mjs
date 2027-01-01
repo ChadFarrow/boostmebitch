@@ -981,13 +981,21 @@ const missedKeys = `Object.keys(localStorage).filter((k) => k.startsWith('bmb:st
 /** The clock of these sections: 1 sat a second, so that what is heard on the way stays under the 10 sats that go out. */
 const SLOW = { rate: 60, extra: CASES };
 /** Item `k` is paid `sats`, by a press on play, and then it is paused again. */
-async function hundred({ tapRow, plays, pause, press, editRecords, settle }, k, sats = 100) {
+async function hundred({ one, legs, tapRow, plays, pause, press, editRecords, settle }, k, sats = 100) {
+  // The engine counts once a second, and on a busy machine it knows the payee late. Without a record on the disk
+  // nothing would be paid, and a check that "nothing" came of it would be green.
+  const waits = (held) => one.until(`Object.keys(localStorage).some((x) => { const r = x.startsWith('bmb:stream_pending') && JSON.parse(localStorage.getItem(x)); return r && r.key.endsWith('${guid(k)}') && (${!held} || !r.open); })`, 10000, 100);
   await tapRow(k);
   await plays();
-  await wait(1500);
+  if (!await waits(false)) throw new Error(`item ${k} plays, and no second of it was counted`);
+  await wait(500);
   await pause();
+  if (!await waits(true)) throw new Error(`item ${k} is paused, and its balance is not on hold`);
+  const mark = legs.length;
   await editRecords(`(r) => { if (r.key.endsWith('${guid(k)}')) r.buckets[''] = ${sats * 1000}; }`);
   await press();
+  for (let i = 0; i < 50 && !legs.slice(mark).some((l) => l.b?.episode_guid === guid(k)); i++) await wait(100);
+  if (!legs.slice(mark).some((l) => l.b?.episode_guid === guid(k))) throw new Error(`item ${k}: the wallet was not asked`);
   await settle();
   await pause();
 }
