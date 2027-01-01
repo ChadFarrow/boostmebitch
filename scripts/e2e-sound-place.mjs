@@ -58,11 +58,17 @@ const IPHONE = `
     window.__left = () => { left = undefined; }; // the next \`n\` counts from the start
     const over = new WeakMap(); const proto = (k) => Object.getOwnPropertyDescriptor(P, k);
     for (const k of ['ended', 'duration']) { const was = proto(k); Object.defineProperty(P, k, { ...was, get() { return over.has(this) ? (k === 'ended' ? true : over.get(this)) : was.get.call(this); } }); }
-    const finish = (el) => { if (over.has(el) || el.paused) return; over.set(el, ct.get.call(el)); window.__ends = (window.__ends ?? 0) + 1; el.pause(); setTimeout(() => el.dispatchEvent(new Event('ended')), 10); };
+    const gen = new WeakMap(); window.addEventListener('emptied', (e) => gen.set(e.target, (gen.get(e.target) ?? 0) + 1), true);
+    // \`g\`: the source that this end was meant for. Chrome can say \`playing\` twice for one.
+    const finish = (el, g = gen.get(el)) => { if (over.has(el) || el.paused || g !== gen.get(el)) return; over.set(el, ct.get.call(el)); window.__ends = (window.__ends ?? 0) + 1; el.pause(); setTimeout(() => el.dispatchEvent(new Event('ended')), 10); };
     const play = P.play; P.play = function () { if (over.has(this)) { over.delete(this); ct.set.call(this, 0); } return play.call(this); };
     window.addEventListener('emptied', (e) => over.delete(e.target), true);
     window.addEventListener('playing', (e) => { const el = e.target; if (!/^end \\d/.test(mode()) || !(el instanceof HTMLAudioElement) || ct.get.call(el) < 30) return;
-      left ??= Number(/\\d+/.exec(mode())[0]); if (left > 0) { left -= 1; setTimeout(() => finish(el), 170); } }, true);
+      left ??= Number(/\\d+/.exec(mode())[0]); if (left > 0) { left -= 1; const g = gen.get(el); setTimeout(() => finish(el, g), 170); } }, true);
+    // SOUND THAT STARTS MUTED IS DEAD on an iPhone (#1175, #1176, \`npm run ios:start\`): \`playing\`, then
+    // \`pause\` and \`ended\` at the place where it stands. Muted while it runs is fine.
+    window.__dead = 0;
+    window.addEventListener('playing', (e) => { const el = e.target; if (/iPhone/.test(navigator.userAgent) && el instanceof HTMLAudioElement && el.muted && e.isTrusted) { window.__dead += 1; const g = gen.get(el); setTimeout(() => finish(el, g), 5); } }, true);
     window.addEventListener('timeupdate', (e) => { const to = /^endat (\\d+)/.exec(mode()); if (to && ct.get.call(e.target) >= Number(to[1])) finish(e.target); }, true);
     const say = (el, ...types) => setTimeout(() => { for (const x of types) el.dispatchEvent(new Event(x)); }, 10);
     Object.defineProperty(P, 'currentTime', { ...ct, get() { return stuck.get(this)?.t ?? lie.get(this) ?? ct.get.call(this); }, set(v) {
@@ -280,7 +286,7 @@ async function world(section) {
       plant(1, 1645); await d.open('/'); await lose('cold 99'); await pickUp(1); await js('window.__bar.length = 0; 1');
       t.ok('the bar says that it loads', await until(`/buffering/i.test(${BAR})`, 3000)); await d.shot('loads-bar');
       await openFull(); t.ok('the full player too', await until(`[...document.querySelectorAll('h1')].some((h) => h.textContent === 'Sync item 1' && /buffering/.test(h.parentElement.textContent))`, 3000)); await d.shot('loads-full');
-      t.ok('it stops', await until(`${AU}.paused`, 20000)); await wait(1000); await d.shot('stopped-full');
+      t.ok('it stops', await until(`${AU}.paused && /Couldn't get to/.test(document.body.innerText)`, 20000)); await wait(1000); await d.shot('stopped-full');
       await js(`document.querySelector('[aria-label*="inimize"], [aria-label*="ollapse"], [aria-label*="lose fullscreen"]')?.click(); 1`); await wait(600); await d.shot('stopped-bar');
       t.equal('nothing is heard', await js('window.__heard'), []);
       const after = await owed();
@@ -373,6 +379,19 @@ async function world(section) {
         await sounds(plays ? 'RESUME while it plays' : 'RESUME, then ▶', 1203, { local: true, lost: 0 });
       }
     },
+    async usermute() {
+      log('\nusermute: the listener muted the player on an iPhone: ▶, then pause and ▶');
+      const MUTE = `document.querySelector('${MINI_BAR} [data-mute]')`;
+      const runs = async (what, sec) => {
+        await until(`!${AU}.paused && window.__real(${AU}) > ${sec + 1.5}`, 12000);
+        const r = await js(`({ dead: window.__dead, paused: ${AU}.paused, muted: ${AU}.muted, real: window.__real(${AU}), line: /Playback stopped/.test(document.body.innerText) })`);
+        t.ok(what, !r.paused && r.muted && !r.dead && !r.line && r.real > sec + 1 && r.real < sec + 25, JSON.stringify(r));
+      };
+      await phone(); await setup(); await here(1, 1200, { download: true }); await reopen(); await lose('cold');
+      await tap(MUTE); await press('/^Play$/'); await runs('▶ plays on, muted, at the place', 1203);
+      await press('/^Pause$/'); await wait(800); const at = await js(`window.__real(${AU})`); await press('/^Play$/'); await runs('pause and ▶ too', at);
+      await tap(MUTE); await wait(300); t.equal('its sound comes back with the button', await js(`${AU}.muted`), false);
+    },
     async norange() {
       log('\nnorange: a host that gives the whole file only');
       await setup(); await here(3, 200); await lose(''); await reopen(); await press('/^Play$/');
@@ -391,7 +410,7 @@ async function world(section) {
   return t.fails;
 }
 
-const fails = await runWorlds(['same', 'download', 'reload', 'other', 'otherdownload', 'plain', 'scrub', 'stubborn', 'never', 'cold', 'coldplay', 'coldstream', 'coldfall', 'coldnever', 'coldzero', 'misplaced', 'videolost', 'falseend', 'falseends', 'wronglength', 'resumebutton', 'norange'], world);
+const fails = await runWorlds(['same', 'download', 'reload', 'other', 'otherdownload', 'plain', 'scrub', 'stubborn', 'never', 'cold', 'coldplay', 'coldstream', 'coldfall', 'coldnever', 'coldzero', 'misplaced', 'videolost', 'falseend', 'falseends', 'usermute', 'wronglength', 'resumebutton', 'norange'], world);
 console.log(fails ? `\n${fails} sound-place check(s) FAILED.` : '\nAll sound-place checks passed.');
 closeHost(); plain.closeAllConnections(); plain.close();
 await exit(fails ? 1 : 0);

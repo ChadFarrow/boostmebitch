@@ -3,6 +3,7 @@
 import { logPlayback } from '@/lib/playback-log';
 import { useApp } from '@/lib/store';
 import { isWebKit } from '@/lib/util';
+import { silence } from './mute';
 
 /** The chances a new source gets to land on its start position. `seeked` is the proof. */
 const SEEK_EVENTS = ['loadedmetadata', 'canplay', 'play', 'playing', 'seeked', 'pause'] as const;
@@ -28,19 +29,6 @@ export const loadsAgainForSeek = (el: HTMLMediaElement, seek: StartSeek | null):
  *  `ended`. The item then goes on this long before the end instead. */
 export const END_SEC = 1;
 const BEFORE_END_SEC = 5;
-
-/**
- * SILENT UNTIL THE JUMP HAS WORKED. An element in this set is muted by the player, not by the
- * listener, and the player's own mute effect leaves it so. Never on a hidden page: a muted
- * element does not hold an iPhone's audio session, and the phone would put the page to sleep.
- */
-const silent = new WeakSet<HTMLMediaElement>();
-export const isSilenced = (el: HTMLMediaElement) => silent.has(el);
-export function silence(el: HTMLMediaElement, on: boolean): void {
-  if (on === silent.has(el) || (on && (document.visibilityState === 'hidden' || el.muted))) return;
-  if (on) silent.add(el); else silent.delete(el);
-  el.muted = on || useApp.getState().muted;
-}
 
 /**
  * The disarm function, plus `retarget`: a seek ASKED FOR while this source cannot
@@ -124,7 +112,8 @@ export type StartSeek = (() => void) & {
  * beginning). WebKit answers `currentTime` with the target for as long as it seeks, so a seek
  * that it never finishes reads as landed at once, and every check above it was fooled. In each
  * good start of our iPhone logs `seeked` comes, in the lost one it never did. So the element is
- * silent from ▶ to `seeked`; a seek that stays open while there is sound to play is lost, and
+ * silent from ▶ to `seeked` (on WebKit only once its sound runs, see ./mute: there a source that
+ * takes its jump at `loadedmetadata` gives no sound before it); a seek that stays open while there is sound to play is lost, and
  * `onLost` is told (the source loads again, or ▶ goes back to pause).
  *
  * **A LOST SEEK IS NEVER MADE AGAIN ON THE SAME SOURCE** (#1171, #1172). WebKit issues no seek while
@@ -186,6 +175,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     clearInterval(watch);
     watch = setInterval(() => {
       if (!sent || el.paused || el.readyState < HAVE_FUTURE_DATA) return;
+      // Sound at hand and no `seeked`: an iPhone may play the beginning now, with no `playing`.
+      // A jump on a slow network is not here: it has no data while it is open.
+      silence(el, true, true);
       ms += LOOK_MS;
       if (ms >= LOST_MS) lost('open');
     }, LOOK_MS);

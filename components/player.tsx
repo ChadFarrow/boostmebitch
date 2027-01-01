@@ -17,7 +17,8 @@ import { useClipStop } from './player/use-clip-stop';
 import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
 import { acceptEnd, EARLY_SEC, earlyEndStep, endsEarly, heardBefore, lengthOf, useLengths, type EarlyEnd } from './player/false-end';
 import { isTrailer, useResumePosition } from './player/use-resume-position';
-import { armStartSeek, END_SEC, isSilenced, loadsAgainForSeek, silence, type StartSeek } from './player/start-seek';
+import { applyMute, silence } from './player/mute';
+import { armStartSeek, END_SEC, loadsAgainForSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useColdStart } from './player/use-cold-start';
@@ -574,8 +575,6 @@ export function Player() {
   /** The video that loads, muted, while the <audio> plays on. The <audio> is the active
    *  element (`isVideo` is false) until `takePicture`. */
   const warmUrl = returnKey && returnKey === itemKey && bgAudioKey === itemKey && videoMode ? itemVideo?.source : undefined;
-  const warmingRef = useRef(false);
-  warmingRef.current = !!warmUrl;
   // The switch went to Audio, or another item plays: the return is over.
   useEffect(() => {
     if (!returnKey || (videoMode && returnKey === itemKey)) return;
@@ -1739,8 +1738,11 @@ export function Player() {
       // Undecided until the read lands: the record may have lost its bytes.
       setPlaySource(null);
       // ▶ plays the element in the press, and it still holds the item that stood paused here, or
-      // the file whose jump was lost: not a moment of that (e2e:soundplace, otherdownload).
-      if (el.paused || quiet) silence(el, true);
+      // the file whose jump was lost: not a moment of that (e2e:soundplace, otherdownload). An
+      // iPhone cannot start muted (./player/mute), so there it holds nothing until the file is here.
+      if ((el.paused || quiet) && isWebKit() && document.visibilityState !== 'hidden') {
+        if (el.hasAttribute('src')) { el.removeAttribute('src'); el.load(); }
+      } else if (el.paused || quiet) silence(el, true);
       logPlayback('src.wait', { el: 'a', why: localKey === undefined ? 'hydrating' : 'local', item: playbackItemId(episode) });
       void (localKey === undefined
         ? downloadManager.resolveSource(episode)
@@ -1852,7 +1854,7 @@ export function Player() {
   useEffect(() => {
     for (const el of [audio.current, video.current]) {
       if (!el) continue;
-      el.muted = muted || (el === video.current && warmingRef.current) || isSilenced(el);
+      applyMute(el); // `muted` is read from the store there
       try { el.volume = volume; } catch { /* read-only here */ }
     }
   }, [muted, volume, hasCurrent]);
