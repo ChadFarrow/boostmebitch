@@ -1821,7 +1821,7 @@ export function Player() {
   useEffect(() => {
     for (const el of [audio.current, video.current]) {
       if (!el) continue;
-      el.muted = muted || isSilenced(el) || (el === video.current && warmingRef.current);
+      el.muted = muted || (el === video.current && warmingRef.current) || isSilenced(el);
       try { el.volume = volume; } catch { /* read-only here */ }
     }
   }, [muted, volume, hasCurrent]);

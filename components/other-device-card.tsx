@@ -13,7 +13,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { PLACE_SYNC } from '@/lib/beta';
 import { currentOffer, keepMine, openOffer, pickUp, subscribeOffer } from '@/lib/now-sync-run';
-import { useApp } from '@/lib/store';
 import { isAdminPath } from '@/lib/admin-sections';
 import { raisesKeyboard } from '@/lib/keyboard-inset';
 import { fmt } from '@/lib/format';
@@ -28,11 +27,11 @@ const ARM_MS = 600;
 const BUSY = ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchmove', 'touchend', 'keydown', 'wheel', 'scroll'] as const;
 const none = () => null;
 
-/** Nothing is open that the pop-up would lie over. */
+/** No window is open in which the person does something. The full-screen player is none: the pop-up
+ *  opens over it (Chad, 2027-01-01: "it should just be like right in the middle of the screen"). */
 const clear = () => document.visibilityState === 'visible'
-  && !useApp.getState().playerExpanded
   && !isAdminPath(location.pathname) && !/^\/settings(\/|$)/.test(location.pathname)
-  && !document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"], dialog[open]');
+  && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player]), [role="menu"], dialog[open]');
 /** How long the person must have left the page alone. */
 const rest = () => (document.activeElement && raisesKeyboard(document.activeElement) ? TYPING_MS : QUIET_MS);
 

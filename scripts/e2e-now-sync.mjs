@@ -253,12 +253,11 @@ async function world(section) {
       await wait(1500); await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
       t.ok('the full-screen player opens', await phone.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`, 5000));
       await mac.play(1, 800); await mac.listen(); arrived = []; await mac.pause(); await till(() => arrived.length > 0);
-      await phone.front(); await wait(4500);
-      t.equal('with the full-screen player open: it waits', await phone.asks(), -1);
-      await phone.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
-      t.ok('...and opens when that is closed', await phone.asked(1, 'at 13:2'));
+      await phone.front();
+      t.ok('with the full-screen player open: it opens over it', await phone.asked(1, 'at 13:2'));
       await phone.pickUp();
       t.ok('...and PICK UP works', await phone.goesOn(1, 807), await phone.log());
+      t.equal('...and that player stays open, with the item', await phone.js(`(() => { const p = document.querySelector('[data-fullscreen-player][role="dialog"]'); return !!p && /Sync item 1/.test(p.textContent); })()`), true);
       await phone.pause(); await wait(2500);
       // A move of the playhead after the app came to the front is the person's own.
       plant(me, 1, 400, now() + 15); phone.s.delay = 2500; await phone.front(); await wait(900);
@@ -441,10 +440,8 @@ async function world(section) {
       const open = () => phone.js(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`);
       await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
       t.ok('the full-screen player is open', await till(open, 5000));
-      plant(me, 2, 640, now() + 5); await phone.front(); await wait(4000);
-      t.equal('its chat can hold a message: the show stays', [await phone.k(), phone.s.calls.length > 0, await phone.asks()], [20, true, -1]);
-      await phone.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`); await till(async () => !(await open()), 5000);
-      t.ok('closed: it asks', await phone.asked(2, 'at 10:40'));
+      plant(me, 2, 640, now() + 5); await phone.front();
+      t.ok('it asks, over that player', await phone.asked(2, 'at 10:40'));
       t.equal('...and the show is still there', await phone.k(), 20);
       await phone.pickUp();
       t.ok('PICK UP: the episode plays', await phone.goesOn(2, 640), await phone.log());
@@ -524,6 +521,19 @@ async function world(section) {
           t.equal(`${w} x ${h}, with a long title: the same, with no scroll`, [await look(d), await d.js(`(() => { const x = ${CARD}.firstElementChild; return x.scrollHeight <= x.clientHeight; })()`)], [good, true]); await d.shot(`card-${w}x${h}`);
         }
         if (d === phone) await size(d, 390, 844, true);
+        // Over the full-screen player, in the middle of the whole screen.
+        await d.armed(); await enterOn(d, 'keep-mine'); await till(async () => (await d.asks()) === -1, 3000);
+        if (d === mac) await size(d, 1920, 1080, false);
+        await d.js(`document.querySelector('${MINI_BAR}').click(); 1`); await d.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`, 5000);
+        plant(me, 2, 1645, now() + (d === phone ? 60 : 90)); await d.front();
+        t.ok(`${d.name}: it asks with the full-screen player open`, await d.asked(2, 'Left off at 27:25')); await d.armed();
+        t.equal(`${d.name}: ...in the middle of the whole screen`, await look(d), good); await d.shot('card-full-player');
+        for (const type of ['keyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        t.ok(`${d.name}: ...and Esc closes the pop-up and not the player`, await till(() => d.js(`!(${CARD}) && document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`), 3000)); await wait(500);
+        await d.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`); await d.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') !== 'dialog'`, 5000);
+        if (d === mac) await size(d, 1280, 800, false);
+        await d.js('window.__focus.focus(); 1');
+        plant(me, 2, 1645, now() + (d === phone ? 75 : 105)); await d.front(); await d.asked(2); await d.armed();
         for (let n = 0; n < 3; n++) { await key(d, 'Tab'); t.ok(`${d.name}: Tab ${n + 1} stays in it`, await d.js(`!!document.activeElement.closest('[data-other-device] button')`)); }
         await enterOn(d, 'keep-mine');
         t.ok(`${d.name}: Enter on CANCEL, and the focus is back where it was`, await till(() => d.js(`!(${CARD}) && document.activeElement === window.__focus`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
