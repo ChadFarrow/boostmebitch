@@ -30,6 +30,17 @@ export interface WhatsNewEntry {
 /** NEWEST FIRST. Add a new entry above the others. */
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    id: '2027-01-01-settings-everywhere',
+    title: 'Your settings on every device',
+    lines: [
+      'Signed in with Nostr? Your theme, speeds, amounts and boost choices can be the same on all of your devices.',
+      'If two devices differ, the app asks which settings to use. Only you can read them.',
+      'Some signers need a press first: SYNC NOW in Settings, Nostr. You can turn it off there too.',
+      // Only the newest entry is shown, and the one below is of the same day and about sats.
+      'Streaming sats, also new: per minute or per track, not both. Per track now also pays for the talk between songs.',
+    ],
+  },
+  {
     id: '2027-01-01-minute-or-track',
     title: 'Streaming sats: per minute or per track',
     lines: [

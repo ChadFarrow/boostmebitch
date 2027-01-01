@@ -236,7 +236,7 @@ console.log('\n7b. What a "Don\'t post" boost writes by itself stays on the devi
 console.log('\n8. By source');
 const run = src('lib/nostr/site-settings-run.ts'); const noteFile = src('lib/nostr/site-settings-note.ts');
 const backup = src('lib/nostr/settings-backup.ts'); const beta = src('lib/beta.ts');
-eq('on alpha only', /SYNCED_SITES: readonly string\[\] = \['alpha'\];/.test(beta), true);
+eq('on every site', /SYNCED_SITES: readonly string\[\] = \['alpha', 'beta', 'www'\];/.test(beta), true);
 eq('SYNC NOW and the switch send what a "Don\'t post" boost kept, and the screen counts it', [
   /free\(npub\);\s*await inLine\(\(\) => look\(npub, !siteQuiet\(npub\)\)\);/.test(run), /if \(refill\) \{ free\(npub\); void inLine/.test(run),
   /r\.wait\.length \+ \(r\.held\?\.length \?\? 0\)/.test(src('components/nostr-auth/site-settings.tsx')), /if \(why === 'on' && !reads\) storage\.settingsWaiting\.free\(npub\);/.test(backup),

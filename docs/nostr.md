@@ -13,7 +13,7 @@ Core rules live in [`../CLAUDE.md`](../CLAUDE.md); this file holds the reasoning
 - **Favorites (kind:10333, no `d` tag)** — shared cross-app list, one plain replaceable event per pubkey; see Favorites and [the spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites.md). The three addresses it replaced (kind:30078 `d:podcast:favorites` and `d:podcast:favorites:items`, kind:30003 `d:boostmebitch:favorites`) are read-only, for the one-time migration.
 - **NIP-51 mutes (kind:10000)** — public p-tags, plus a private half in `content` that is **NIP-04 *or* NIP-44 *or* plaintext**, decided per event by `classifyMuteContent`. See Mutes.
 - **Spark backup (kind:30078, `d:boostmebitch:wallet:spark`)** — NIP-44 v2 encrypted-to-self mnemonic; best-effort silent restore, failures swallowed.
-- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON: `railPref` and `favPrivacy`. Read before each send ("Nostr settings" below). `lib/nostr/settings-backup.ts`.
+- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON: `favPrivacy`, and a `railPref` from before 2027-01-01 that is carried as it stands. Read before each send ("Nostr settings" below). `lib/nostr/settings-backup.ts`.
 - **NWC backup (kind:30078, `d:boostmebitch:wallet:nwc`)** — NIP-44 encrypted-to-self `{ uri }`, **opt-in only**. Restored into the sealed store (`saveNwcUri`: the string in IndexedDB `bmb-keys`, its SHA-256 in `bmb:nwc_id`) when this device has none, and not while the account owes the backup's delete (`bmb:nwc_backup_owed:<npub>`, docs/wallets.md). `lib/nostr/wallet-backup.ts`.
 
 NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` and `nip44.{en,de}crypt` (private mutes use whichever the event is written in; wallet backup is always NIP-44). No DMs, no reactions. **kind:3 contacts** are read + written, but only for Follows — on demand when a follow button renders, never in `loadProfile`; `signEvent` already covers it. **Past 849 follows, no REMOTE signer can sign one at all** — a kind:3 is the user's whole list in one event, and nostr-tools hits NIP-44's 65535-byte plaintext ceiling before any relay is contacted, so the fault is on this side of the wire and no signer can change it. `sizedBy` (`lib/nostr/bunker.ts`) refuses the request up front and `<FollowButton>` says so with the count; see the follow-list section in [`signers.md`](signers.md).
@@ -61,7 +61,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 - **A post that it missed while it was down is not sent there later.** The other relays have it.
 - Pins: `check:ownrelay`, `e2e:ownrelay` (against a stand-in, or against its real rules in Docker), and `e2e:sitestamp` with `ALPHA=1` for the two modals. **No test may reach the real relay.**
 
-**A person's lists on the app's own relay** (`lib/nostr/own-list.ts`; Chad, 2026-12-31: "But shouldn't we be saving all of the users data?"): the favorites (10333), the settings (30078 `boostmebitch:settings`, and the site's own on alpha), and on alpha the place in an episode, the bookmarks and the queue. `readList` is the ONE read of all of them. Two groups that do not wait for each other: the relays of the list, and this one.
+**A person's lists on the app's own relay** (`lib/nostr/own-list.ts`; Chad, 2026-12-31: "But shouldn't we be saving all of the users data?"): the favorites (10333), the settings (30078 `boostmebitch:settings`, and the site's own), and on alpha the place in an episode, the bookmarks and the queue. `readList` is the ONE read of all of them. Two groups that do not wait for each other: the relays of the list, and this one.
 
 - **The newest version of both groups wins, in each read.** A save goes to both at once and counts as saved when one relay took it, this one included: in an outage it is the only one.
 - **"There is no list" from this relay alone is no answer.** It is never counted in `answered`, so it never starts a new list. On 2026-11-18 a sign-in put 2 favorites in the place of 81, because one relay said "none".
@@ -2626,7 +2626,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
-| ✓ The first boost with a wallet (not with "Don't post"), a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
+| ✓ A favorites privacy choice (the wallet too until 2027-01-01; now it is in the site's note, below) | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
 | A page load that finds an older copy of the favorites list on a relay (alpha) | nothing: the newest signed event goes to that relay again ("An older copy on a relay") | — | no; the relays of the list hold it already | nothing sent; a console line says why |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
@@ -2643,7 +2643,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
-| ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
+| ✓ A changed setting, while "My settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:<site>` (`alpha`, `beta` or `www`), NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A clip bookmark made or removed, while the switch "Sync my bookmarks" is on (off until the person turns it on) | the bookmarks, kind 30078 `boostmebitch:bookmarks`, NIP-44 encrypted ("Clip bookmarks on your other devices" below) | no: only a signer that answers by itself can turn it on. Two requests 10 s after the last change, one for each list that another device wrote | the switch, with one line that says what goes out | the change waits on the device and My clips says so; two in a row stop the switch |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR, under "Copies on Nostr", offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
@@ -2730,7 +2730,7 @@ settings page"). Two switches stop what the app sends AND reads by itself, each 
   answers through the clipboard and a decrypt has no shape to check, so digits or a signed event from
   before can be read as the answer. The change then waits, as after a no.
 - **The signer opens each copy once** (`storage.settingsCopy`: the id, the date and the content of the
-  newest one this device sent or opened). So a wallet change costs a remote signer or Amber two
+  newest one this device sent or opened). So a favorites choice costs a remote signer or Amber two
   requests, encrypt and sign, and a third one first, the decrypt, only when another device wrote the
   copy since. A page load still asks these two nothing (`unattendedDecryptOk`). Amber gets its own 60 s
   for that decrypt (`amberTrip`), a remote signer 30 s (`bunkerApproval`).
@@ -2769,13 +2769,14 @@ a refused boost note). A refusal is asked once: the remote signer's "approval pe
 (`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
 banner, and a refusal it reads as final ends at once.
 
-### The settings of a site (ALPHA ONLY)
+### The settings of a site
 
 Chad, 2026-12-25: *"all the alpha settings to sync across devices, beta to sync across devices, and then www
 to sync across devices. So that way if I'm testing something, it doesn't affect the main version of the app."*
-**One note per site**: kind 30078, d `boostmebitch:settings:alpha` at the user's pubkey. `beta` and `www` (Boost
-Me Buddy is `www` too) follow by a name more in `SYNCED_SITES` (`lib/beta.ts`). Off that list nothing of this
-runs: no listener, no read, no text on the screen. Which key syncs is the table in
+**One note per site**: kind 30078, d `boostmebitch:settings:<site>` at the user's pubkey: `alpha`, `beta` or `www`.
+Boost Me Buddy is `www` too, so a person who uses both has one note for the two. Alpha has it since 2026-12-25, beta
+and www since 2027-01-01, after Chad tested it on alpha. `SYNCED_SITES` (`lib/beta.ts`) is the one switch: off that
+list nothing of this runs, no listener, no read, no text on the screen. Which key syncs is the table in
 [`storage.md`](storage.md). The switch is "App settings"; there is no second one.
 
 `lib/nostr/site-settings.ts` holds the rules (pure, `check:sitesettings`), `site-settings-note.ts` the note and
@@ -2859,7 +2860,7 @@ together; with "Sync my queue" on, and ten changes of the queue beside four sitt
 `day` and `queue`).
 
 **The shared note on such a site.** `boostmebitch:settings` still carries the favorites choice, with every rule of
-the section above. Its `railPref` is the one of the other sites: not applied, not changed, and carried as it stands
+the section above. Its `railPref` is the last wallet from before the site's own note: not applied, not changed, and carried as it stands
 (`SETTINGS_SITE` in `settings-backup.ts`). REMOVE FROM NOSTR beside "App settings" empties the site's note and leaves
 the shared one, and says so. Another device that finds it empty, also one that is new here, sends nothing for that: the note fills again with
 the next change of a setting, or when the switch comes on.

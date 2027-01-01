@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { IS_ALPHA, OWN_RELAY } from '@/lib/beta';
+import { IS_ALPHA, OWN_RELAY, SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
 
 // Required for Google OAuth app verification: the privacy policy has to be
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = OWN_RELAY ? '31 December 2026' : '24 December 2026';
+const UPDATED = '1 January 2027';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -145,11 +145,21 @@ export default function PrivacyPage() {
           Nostr apps use too; your favorites, public or private as you choose; and, encrypted so
           that only you can read them, your app settings and your wallet backups.
         </p>
+        {SETTINGS_SITE && (
+          <p>
+            Your app settings are how the app looks and works for you: for example the theme, the
+            speeds, the amounts, your “From” name, which wallet pays, and the shows that you gave a
+            speed or an order of their own. They are the same on every device where you sign in with
+            this account. {!SITE_STAGE && 'Another site of ours where you use the same account shares them. '}
+            Others cannot read them, but they can see when they change. A signer that asks you each
+            time is asked only when you press SYNC NOW. Streaming sats on or off stays on each device.
+          </p>
+        )}
         <p>
           Settings, Nostr lists all of it. You can turn My mutes and My settings off there: the app
           then neither reads nor sends them on that device, and what is on Nostr already stays.
           For My settings, REMOVE FROM NOSTR under “Copies on Nostr” replaces the copy with an
-          empty one.
+          empty one.{SETTINGS_SITE && ' Your choice about your favorites stays there.'}
         </p>
         <p>
           The Spark wallet backup has a switch there too. Off: this device sends no backup. A

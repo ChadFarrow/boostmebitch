@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { NostrIdentity } from '@/lib/nostr';
 import type { Differs } from '@/lib/nostr/site-settings';
 import { answerMeeting, askAgain, placeElsewhere, siteOn, siteSigner, siteSignerUntested, siteState, siteStateOnServer, startSiteSettings, subscribeSite, syncNow, waitsHere, wouldWait } from '@/lib/nostr/site-settings-run';
-import { SETTINGS_SITE } from '@/lib/beta';
+import { SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
 import { timeAgo } from '@/lib/format';
 import { storage, subscribeNostrSettings } from '@/lib/storage';
 import { useApp } from '@/lib/store';
@@ -13,12 +13,14 @@ import { ModalShell } from '../modal-shell';
 import { otherDialogOpen } from '../whats-new';
 
 /**
- * The settings of this site on every device (alpha only, lib/nostr/site-settings-run.ts): the
+ * The settings of this site on every device (lib/nostr/site-settings-run.ts): the
  * lines under "My settings" on Settings › Nostr, and the window of the first meeting. docs/nostr.md,
  * "The settings of a site".
  */
 
-const SITE_NAME = (SETTINGS_SITE ?? '').toUpperCase();
+/** ALPHA or BETA, for a tester who has two of them. The main site says no name: to a listener it
+ *  is the app, and Boost Me Buddy shares its note, so "other versions keep their own" is not true. */
+const STAGE_NAME = SITE_STAGE?.toUpperCase();
 export const useSiteState = () => useSyncExternalStore(subscribeSite, siteState, siteStateOnServer);
 
 /** A setting that stays here, on a site where others do not. */
@@ -60,7 +62,8 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
     <div data-site-settings={!on ? 'off' : site.question ? 'asks' : signer} className="py-3 pl-8 border-b border-bone/15">
       <p className="text-[11px] text-muted">
         {on
-          ? `The same on your devices that use ${SITE_NAME}. Other versions of the app keep their own.`
+          ? STAGE_NAME ? `The same on your devices that use ${STAGE_NAME}. Other versions of the app keep their own.`
+            : 'The same on every device where you sign in with this account.'
           : 'What you change here waits until you turn “My settings” on again.'}
       </p>
       {on && (
@@ -171,7 +174,7 @@ export function SiteSettings() {
         <p className="text-sm text-bone/90 mt-2">
           {question.amounts
             ? 'This device streams sats. Which amount do you want to pay on all of your devices?'
-            : `Your settings of ${SITE_NAME} now sync. Which ones do you want on all of your devices?`}
+            : `Your settings${STAGE_NAME ? ` of ${STAGE_NAME}` : ''} now sync. Which ones do you want on all of your devices?`}
         </p>
         {/* Not a table: at a large text size the two values go under each other, and stay whole. */}
         <ul className="mt-4 border-t border-bone/15 text-sm">
