@@ -151,9 +151,9 @@ eq('off it no switch reads as on', /if \(!PLACE_SYNC \|\| kind === 'amber'\) ret
 const MOVES = /setPlaying|togglePlay|\.play\(|isPlaying: true|takePosition\(|revealTaken|requestSeek|heard\.set\(/;
 eq('before the tap nothing moves: the look only asks', ['look', 'ask', 'keepMine'].map((n) => MOVES.test(fn(n))), [false, false, false]);
 eq('only the tap starts sound', [/setPlaying\(true\)/.test(fn('pickUp')), (run.match(/setPlaying|togglePlay|\.play\(|isPlaying: true/g) ?? []).length], [true, 1]);
-eq('...after the place of a held item is rendered: an iPhone loses a seek once the play was asked for', /flushSync\(\(\) => app\.requestSeek\(t\)\);[\s\S]*setPlaying\(true\)/.test(fn('pickUp')), true);
+eq('...after the place of a held item is rendered, as a jump that waits for that play: an iPhone can lose any other', /flushSync\(\(\) => app\.requestSeek\(t, true\)\);[\s\S]*setPlaying\(true\)/.test(fn('pickUp')), true);
 eq('...in its own task, or an iPhone refuses it', run.includes('async function pickUp') || /await|\.then\(|setTimeout/.test(fn('pickUp')), false);
-eq('...and there is no card', [/if \(!PLACE_SYNC\) return null;/.test(src('components/other-device-card.tsx')), /\{PLACE_SYNC && <ErrorBoundary label="OtherDeviceCard">/.test(src('app/layout.tsx'))], [true, true]);
+eq('...and there is no pop-up', [/if \(!PLACE_SYNC \|\| !shown\) return null;/.test(src('components/other-device-card.tsx')), /\{PLACE_SYNC && <ErrorBoundary label="OtherDeviceCard">/.test(src('app/layout.tsx'))], [true, true]);
 eq('...and never touches the payment code', /v4v/.test(run + src('lib/nostr/now-playing.ts') + src('lib/nostr/quiet-signer.ts')), false);
 const problems = importFreeProblems('lib/now-sync.ts');
 if (problems.length) { failures += 1; console.error(explainImportFree('lib/now-sync.ts', problems)); } else console.log('  ok    lib/now-sync.ts imports nothing');

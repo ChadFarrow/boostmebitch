@@ -11,10 +11,11 @@
 // `sats` has a stand-in wallet that pays nobody.
 // It counts what each device asks of the signer: a page that finds nothing new asks nothing.
 //
-// THE OTHER DEVICE'S ITEM IS ASKED ABOUT, on a card, and nothing moves before the answer: each
-// section looks at the player, the disk, the notes and the sound while the card waits. `card` is
-// its layout and what a screen reader gets, `webkit` the sound of the tap in Playwright's WebKit
-// (left out, with a line that says so, on a machine that has none).
+// THE OTHER DEVICE'S ITEM IS ASKED ABOUT, in a pop-up, and nothing moves before the answer: each
+// section looks at the player, the disk, the notes and the sound while the pop-up waits. `card` is
+// its layout, the ways out and what a screen reader gets, `waits` when it may open, `webkit` the
+// sound of the tap in Playwright's WebKit (left out, with a line that says so, on a machine that
+// has none). Where the SOUND starts is `e2e:soundplace`.
 //
 // NOT HERE: what an iPhone does to the page after a pause on its lock screen.
 import { createRelay } from './local-relay.mjs';
@@ -125,8 +126,11 @@ async function world(section) {
         const ok = await till(async () => (await d.asks()) === k && (!place || (await d.cardText()).includes(place)), 15000);
         return ok || (console.log(`      card: ${await d.cardText()} | ${await d.log()}`), false);
       },
-      pickUp: () => tap(`${CARD}.querySelector('[data-pick-up]')`),
-      keep: () => tap(`${CARD}.querySelector('[data-keep-mine]')`),
+      armed: () => until(`${CARD}?.dataset.armed === 'true'`, 5000),
+      async pickUp() { await d.armed(); await tap(`${CARD}.querySelector('[data-pick-up]')`); },
+      async keep() { await d.armed(); await tap(`${CARD}.querySelector('[data-keep-mine]')`); },
+      /** Play on the lock screen: the pop-up lies over the bar, and this does not ask it. */
+      lockPlay: () => js(`[...document.querySelectorAll('${MINI_BAR} button')].find((b) => b.getAttribute('aria-label') === 'Play').click(); 1`),
       kept: () => js(KEPT),
       /** It plays item `k` from `sec` on. */
       goesOn: (k, sec) => until(`new RegExp('Sync item ${k}\\\\b').test(${BAR}) && !${AU}.paused && ${AU}.currentTime > ${sec - 3} && ${AU}.currentTime < ${sec + 20}`, 12000),
@@ -199,8 +203,8 @@ async function world(section) {
       t.equal('...and nothing went out', arrived.length, 0);
       plant(me, 2, 700, now() + 10); await phone.front();
       t.ok('a newer listening of the other device asks again', await phone.asked(2, 'at 11:40'));
-      await phone.press('/^Play$/'); await phone.until(`!${AU}.paused`, 9000);
-      t.ok('▶ on the bar is an answer: the card goes', await till(async () => (await phone.asks()) === -1, 3000));
+      await phone.lockPlay(); await phone.until(`!${AU}.paused`, 9000);
+      t.ok('Play on the lock screen is an answer: the pop-up goes', await till(async () => (await phone.asks()) === -1, 3000));
       t.equal('...and this device plays its own item', await phone.k(), 1);
       await phone.pause(); await wait(1500); await phone.open(); await wait(4000);
       t.equal('...and the same note is not asked about again', await phone.asks(), -1);
@@ -209,10 +213,19 @@ async function world(section) {
       await mac.pickUp(); await mac.goesOn(2, 800); await mac.pause(); await wait(1500);
       plant(me, 1, 300, now() + 30); await mac.front();
       t.ok('the computer asks', await mac.asked(1, 'at 5:00'));
-      await mac.tap(`document.querySelector('header a[href="/"]') ?? document.body`);
-      t.equal('a look around in the app is no answer', await mac.asks(), 1);
+      const own = await mac.kept(); await mac.armed();
+      for (const type of ['mousePressed', 'mouseReleased']) await mac.send('Input.dispatchMouseEvent', { type, x: 12, y: 400, button: 'left', clickCount: 1 });
+      t.ok('a press beside it is CANCEL', await till(async () => (await mac.asks()) === -1, 3000));
+      t.equal('...and all is as it was', await mac.kept(), own);
+      await mac.front(); await wait(3500);
+      t.equal('...and it is remembered', await mac.asks(), -1);
+      plant(me, 1, 360, now() + 40); await mac.front(); await mac.asked(1, 'at 6:00'); await mac.armed();
+      for (const type of ['keyDown', 'keyUp']) await mac.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      t.ok('Esc is CANCEL', await till(async () => (await mac.asks()) === -1, 3000));
+      await mac.front(); await wait(3500);
+      t.equal('...and it is remembered', await mac.asks(), -1);
       await mac.play(0); await wait(1000);
-      t.equal('another item, started here: no card, and it plays', [await mac.asks(), await mac.k(), await mac.playing()], [-1, 0, true]);
+      t.equal('another item, started here: no pop-up, and it plays', [await mac.asks(), await mac.k(), await mac.playing()], [-1, 0, true]);
     },
     async back() {
       console.log('\nback: you go on at the computer, and bring the phone to the front');
@@ -240,11 +253,12 @@ async function world(section) {
       await wait(1500); await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
       t.ok('the full-screen player opens', await phone.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`, 5000));
       await mac.play(1, 800); await mac.listen(); arrived = []; await mac.pause(); await till(() => arrived.length > 0);
-      await phone.front();
-      t.ok('with the full-screen player open: the card is in it', await phone.asked(1, 'at 13:2') && await phone.js(`!!${CARD}.closest('[data-fullscreen-player]')`));
-      await wait(400);
+      await phone.front(); await wait(4500);
+      t.equal('with the full-screen player open: it waits', await phone.asks(), -1);
+      await phone.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
+      t.ok('...and opens when that is closed', await phone.asked(1, 'at 13:2'));
       await phone.pickUp();
-      t.ok('...and PICK UP works there', await phone.goesOn(1, 807), await phone.log());
+      t.ok('...and PICK UP works', await phone.goesOn(1, 807), await phone.log());
       await phone.pause(); await wait(2500);
       // A move of the playhead after the app came to the front is the person's own.
       plant(me, 1, 400, now() + 15); phone.s.delay = 2500; await phone.front(); await wait(900);
@@ -367,10 +381,11 @@ async function world(section) {
       console.log('\naccounts: sign out, and another person on the same device');
       const me = person(); await mac.setup(me);
       plant(me, 2, 640, now());
+      // By script: the pop-up lies over the header.
       const signOut = async () => {
-        await mac.tap(TRIGGER);
+        await mac.js(`${TRIGGER}.click(); 1`);
         await mac.until(`!!document.querySelector('[data-menu-row="signout"]')`, 8000);
-        await mac.tap(`document.querySelector('[data-menu-row="signout"]')`);
+        await mac.js(`document.querySelector('[data-menu-row="signout"]').click(); 1`);
       };
       const disk = () => mac.js(`JSON.stringify(['now_playing', 'heard', 'now_copy:${me.npub}'].map((k) => localStorage.getItem('bmb:' + k)))`);
       await mac.open(); await mac.asked(2); await signOut();
@@ -390,7 +405,7 @@ async function world(section) {
       console.log('\nsong: a song');
       const me = person(); await mac.setup(me); plant(me, 11, 95, now());
       await mac.open();
-      t.ok('the song is asked about, from its start', await mac.asked(11, 'from the start'));
+      t.ok('the song is asked about, from its start', await mac.asked(11, 'Played on another device'));
       await mac.pickUp();
       t.ok('...and plays from 0:00', await mac.goesOn(11, 0), await mac.log());
       await mac.pause();
@@ -429,8 +444,7 @@ async function world(section) {
       plant(me, 2, 640, now() + 5); await phone.front(); await wait(4000);
       t.equal('its chat can hold a message: the show stays', [await phone.k(), phone.s.calls.length > 0, await phone.asks()], [20, true, -1]);
       await phone.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`); await till(async () => !(await open()), 5000);
-      await phone.front();
-      t.ok('closed: the next return asks', await phone.asked(2, 'at 10:40'));
+      t.ok('closed: it asks', await phone.asked(2, 'at 10:40'));
       t.equal('...and the show is still there', await phone.k(), 20);
       await phone.pickUp();
       t.ok('PICK UP: the episode plays', await phone.goesOn(2, 640), await phone.log());
@@ -473,71 +487,90 @@ async function world(section) {
     async card() {
       console.log('\ncard: where it stands, and what a screen reader gets');
       const me = person(); await phone.setup(me); await mac.setup(me);
+      const DIALOG = `${CARD}?.closest('[role="dialog"]')`;
       const look = (d) => d.js(`(() => {
-        const c = ${CARD}; const r = c.getBoundingClientRect(); const bar = document.querySelector('${MINI_BAR}').getBoundingClientRect();
-        const b = [...c.querySelectorAll('button')].map((x) => x.getBoundingClientRect());
+        const c = ${DIALOG}; const r = c.getBoundingClientRect(); const near = (a, b) => Math.abs(a - b) <= 2;
+        const b = [...c.querySelectorAll('button')]; const box = b.map((x) => x.getBoundingClientRect());
         const seen = (x) => { const e = document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2); return !!e?.closest('[data-other-device] button'); };
-        return { aboveBar: r.bottom <= bar.top + 0.5 && r.top >= 0, inside: r.left >= 0 && r.right <= innerWidth, tall: b.every((x) => x.height >= 43.9 && x.width >= 43.9),
-          barFree: [...document.querySelectorAll('${MINI_BAR} button')].map((x) => x.getBoundingClientRect()).filter((x) => x.width).every((x) => !!document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2)?.closest('${MINI_BAR}')),
-          noSideways: document.documentElement.scrollWidth <= document.documentElement.clientWidth && c.scrollWidth <= c.clientWidth, buttonsSeen: b.every(seen) }; })()`);
-      const good = { aboveBar: true, inside: true, tall: true, barFree: true, noSideways: true, buttonsSeen: true };
-      const enterOn = async (d, button) => {
-        await d.js(`${CARD}.querySelector('[data-${button}]').focus(); 1`);
-        for (const type of ['keyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
-      };
+        return { middle: near((r.left + r.right) / 2, innerWidth / 2) && near((r.top + r.bottom) / 2, innerHeight / 2), inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight,
+          two: b.map((x) => x.textContent), tall: box.every((x) => x.height >= 43.9), buttonsSeen: box.every((x) => seen(x) && x.top >= r.top && x.bottom <= r.bottom),
+          barCovered: !document.elementFromPoint(innerWidth / 2, innerHeight - 90)?.closest('${MINI_BAR}'),
+          noSideways: document.documentElement.scrollWidth <= document.documentElement.clientWidth && c.scrollWidth <= c.clientWidth }; })()`);
+      const good = { middle: true, inside: true, two: ['Pick back up', 'Cancel'], tall: true, buttonsSeen: true, barCovered: true, noSideways: true };
+      const key = async (d, k, text) => { for (const type of ['keyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: k, code: k === ' ' ? 'Space' : k, windowsVirtualKeyCode: { Enter: 13, Tab: 9, Escape: 27, ' ': 32 }[k], ...(type === 'keyDown' && text ? { text } : {}) }); };
+      const enterOn = async (d, button) => { await d.armed(); await d.js(`${CARD}.querySelector('[data-${button}]').focus(); 1`); await key(d, 'Enter', '\r'); };
+      const size = (d, width, height, mobile) => d.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+      for (const d of [phone, mac]) { await d.play(1, 700); await d.listen(); await d.pause(); await wait(2500); }
+      FEEDS[0].rows[2].title = 'Sync item 2: a long title that goes on and on, with a guest, a second guest and everything that they said about it';
+      plant(me, 2, 1645, now() + 30);
       for (const d of [phone, mac]) {
-        await d.play(1, 700); await d.listen(); await d.pause(); await wait(2500);
-        await d.js(`document.querySelector('header a, header button').focus(); window.__focus = document.activeElement; window.__said = []; new MutationObserver(() => { const s = [...document.querySelectorAll('[data-other-device-said]')].map((x) => x.textContent).join(''); if (s && window.__said.at(-1) !== s) window.__said.push(s); }).observe(document.body, { subtree: true, childList: true, characterData: true }); 1`);
-      }
-      plant(me, 2, 730, now() + 30);
-      for (const d of [phone, mac]) {
-        await d.front(); t.ok(`${d.name}: it asks`, await d.asked(2, 'at 12:10')); await wait(300);
-        t.equal(`${d.name}: above the bar, over none of its buttons, and its own are 44 px`, await look(d), good);
-        t.equal(`${d.name}: the focus stays where it was`, await d.js('document.activeElement === window.__focus'), true);
+        await d.js(`document.querySelector('header a, header button').focus(); window.__focus = document.activeElement; 1`);
+        await d.front(); t.ok(`${d.name}: it asks, and names the place`, await d.asked(2, 'Left off at 27:25 on another device'));
+        const was = await d.kept();
+        t.equal(`${d.name}: a screen reader hears a dialog with a name`, await d.js(`(() => { const c = ${DIALOG}; return [c.getAttribute('aria-modal'), document.getElementById(c.getAttribute('aria-labelledby')).textContent.replace(/: a long.*?about it,/, ',')]; })()`),
+          ['true', 'Pick back up? Sync item 2, E2E Sync Show. Left off at 27:25 on another device.']);
+        t.equal(`${d.name}: the focus is in it, on no button`, await d.js(`document.activeElement === ${DIALOG}`), true);
+        await key(d, 'Enter', '\r'); await key(d, ' ', ' '); await wait(900);
+        t.equal(`${d.name}: an Enter and a Space meant for the page answer nothing`, [await d.asks(), await d.kept()], [2, was]);
+        t.equal(`${d.name}: in the middle, over the player bar, both buttons in sight`, await look(d), good);
         await d.shot('card');
         const theme = (light) => d.js(`document.documentElement.toggleAttribute('data-theme', ${light}); ${light} && document.documentElement.setAttribute('data-theme', 'light'); 1`);
         if (SHOTS) { await theme(true); await wait(300); await d.shot('card-light'); await theme(false); await wait(300); }
-        await d.js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(500);
-        t.equal(`${d.name}: the same at 200% text`, await look(d), good);
-        await d.shot('card-200');
-        await d.js(`document.documentElement.style.fontSize = ''; 1`); await wait(300);
-        // The header's menu lies in the layer of the page, under the card: the card steps aside.
-        if (await d.js(`!!${TRIGGER}`)) {
-          await d.tap(TRIGGER); await d.until(`!!document.querySelector('[role="menu"]')`, 5000); await wait(200);
-          t.equal(`${d.name}: away while the account menu is open`, await d.js(`!!${CARD}`), false);
-          await d.tap(TRIGGER);
-          t.ok(`${d.name}: ...and back after it`, await till(() => d.js(`!document.querySelector('[role="menu"]') && !!${CARD}`), 5000));
-          await d.js('window.__focus.focus(); 1');
+        await d.js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(400);
+        t.equal(`${d.name}: the same at 200% text`, await look(d), good); await d.shot('card-200');
+        await d.js(`document.documentElement.style.fontSize = ''; 1`);
+        if (d === phone) for (const [w, h] of [[375, 667], [320, 568], [667, 375]]) {
+          await size(d, w, h, true); await wait(400);
+          t.equal(`${w} x ${h}, with a long title: the same, with no scroll`, [await look(d), await d.js(`(() => { const x = ${CARD}.firstElementChild; return x.scrollHeight <= x.clientHeight; })()`)], [good, true]); await d.shot(`card-${w}x${h}`);
         }
-        // The full-screen player has its own place for it: the move there is not said again.
-        await d.js(`document.querySelector('${MINI_BAR}').click(); 1`);
-        t.ok(`${d.name}: in the full-screen player too`, await till(() => d.js(`!!${CARD}?.closest('[data-fullscreen-player]')`), 5000)); await wait(500); await d.shot('card-full-player');
-        t.ok(`${d.name}: ...over none of its play buttons`, await d.js(`(() => { const c = ${CARD}.getBoundingClientRect(); return [...document.querySelectorAll('[data-fullscreen-player] button')].filter((b) => /^(Play|Pause|Skip|Close fullscreen)/.test(b.getAttribute('aria-label') ?? '') && b.checkVisibility({ visibilityProperty: true })).every((b) => { const r = b.getBoundingClientRect(); return r.bottom <= c.top || r.top >= c.bottom || r.right <= c.left || r.left >= c.right; }); })()`));
-        // A new bookmark says so, with its UNDO, over the card. Only a build with clips has the button.
-        if (await d.js(`!!document.querySelector('[data-fullscreen-player] [data-bookmark]')`)) {
-          await d.tap(`document.querySelector('[data-fullscreen-player] [data-bookmark]')`);
-          t.ok(`${d.name}: UNDO of a new bookmark is over the card`, await till(() => d.js(`(() => { const u = document.querySelector('[data-fullscreen-player] [data-bookmark-undo]'); if (!u) return false; const r = u.getBoundingClientRect(); return u.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`), 4000));
-          await d.shot('card-bookmark');
-        } else console.log(`  --   ${d.name}: no bookmark button in this build, so its line is not tested`);
-        await d.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
-        await till(() => d.js(`!!${CARD} && !${CARD}.closest('[data-fullscreen-player]')`), 5000);
-        const said = await d.js('window.__said');
-        t.ok(`${d.name}: a screen reader hears it once, with the episode and the place`, said.length === 1 && /another device\. Pick up where you left off\? Sync item 2, E2E Sync Show, at 12:10/.test(said[0]), JSON.stringify(said));
-        // From the keyboard: the card goes, and the focus is not lost with it.
+        if (d === phone) await size(d, 390, 844, true);
+        for (let n = 0; n < 3; n++) { await key(d, 'Tab'); t.ok(`${d.name}: Tab ${n + 1} stays in it`, await d.js(`!!document.activeElement.closest('[data-other-device] button')`)); }
         await enterOn(d, 'keep-mine');
-        t.ok(`${d.name}: Enter on NO THANKS, and the focus goes to the player`, await till(() => d.js(`!(${CARD}) && !!document.activeElement.closest('${MINI_BAR}')`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
-        // The same with an empty player, which has no bar before the answer.
+        t.ok(`${d.name}: Enter on CANCEL, and the focus is back where it was`, await till(() => d.js(`!(${CARD}) && document.activeElement === window.__focus`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
         const you = person(); await d.setup(you); plant(you, 2, 730, now()); await d.open(); await d.asked(2);
         await enterOn(d, 'pick-up');
-        t.ok(`${d.name}: Enter on PICK UP with an empty player: it plays, and the focus is on the new bar`, await till(() => d.js(`!${AU}.paused && !!document.activeElement.closest('${MINI_BAR}')`), 8000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
-        await d.pause(); await d.setup(you); plant(you, 2, 760, now() + 5); await d.open(); await d.asked(2);
-        await enterOn(d, 'keep-mine');
-        t.ok(`${d.name}: Enter on NO THANKS with an empty player: the focus is on the tab bar`, await till(() => d.js(`!(${CARD}) && !!document.activeElement.closest('nav[aria-label="Main"]')`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
-        if (SHOTS) {
-          await d.settings(); await wait(600); await d.js(`${ROW}.scrollIntoView({ block: 'center' }); 1`); await wait(300); await d.shot('settings-row');
-          await d.js(`(() => { for (const x of document.querySelectorAll('details')) x.open = true; [...document.querySelectorAll('p')].find((x) => x.textContent.startsWith('My place is what'))?.scrollIntoView({ block: 'center' }); return 1; })()`); await wait(400); await d.shot('settings-text');
-        }
+        t.ok(`${d.name}: Enter on PICK BACK UP with an empty player: it plays, and the focus is on the new bar`, await till(() => d.js(`!${AU}.paused && !!document.activeElement.closest('${MINI_BAR}')`), 8000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
+        await d.pause();
       }
+      FEEDS[0].rows[2].title = 'Sync item 2';
+      await phone.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      const last = person(); await phone.setup(last); plant(last, 2, 760, now() + 5); await phone.open(); await phone.asked(2);
+      t.ok('with reduced motion it does not move', await phone.js(`parseFloat(getComputedStyle(${DIALOG}).animationDuration) < 0.001 || getComputedStyle(${DIALOG}).animationName === 'none'`));
+      await phone.keep();
+      if (SHOTS) { await phone.settings(); await wait(600); await phone.js(`${ROW}.scrollIntoView({ block: 'center' }); 1`); await wait(300); await phone.shot('settings-row'); }
+    },
+    async waits() {
+      console.log('\nwaits: it comes by itself, so it takes no tap that was meant for the page');
+      const me = person(); await mac.setup(me);
+      await mac.play(1, 700); await mac.listen(); await mac.pause(); await wait(2500);
+      const menu = () => mac.js(`${TRIGGER}.click(); 1`);
+      // While somebody taps or scrolls.
+      plant(me, 2, 640, now() + 5); await mac.front();
+      let seen = false;
+      for (const end = Date.now() + 5000; Date.now() < end; await wait(250)) { await mac.js(`window.dispatchEvent(new PointerEvent('pointerdown')); 1`); seen ||= (await mac.asks()) !== -1; }
+      t.equal('not while the person is busy with the page', seen, false);
+      // A tap in the moment that it opens, by the page itself: this script would be too late.
+      await mac.js(`window.__early = null; { const i = setInterval(() => { const c = ${CARD}; if (!c) return; clearInterval(i); window.__early = c.dataset.armed; c.querySelector('[data-pick-up]').click(); }, 10); } 1`);
+      t.ok('...and after it', await mac.asked(2));
+      t.equal('a tap in its first moment answers nothing', [await mac.js('window.__early'), await mac.asks(), await mac.playing()], ['false', 2, false]);
+      await mac.keep();
+      plant(me, 2, 700, now() + 20); await menu(); await mac.until(`!!document.querySelector('[role="menu"]')`, 5000);
+      await mac.front(); await wait(4500);
+      t.equal('not over an open menu', await mac.asks(), -1);
+      await menu();
+      t.ok('...and after it', await mac.asked(2, 'at 11:40')); await mac.keep();
+      // ▶ before it opened is no answer.
+      plant(me, 2, 800, now() + 30); await menu(); await mac.front(); await wait(4500);
+      await mac.lockPlay(); await mac.until(`!${AU}.paused`, 9000); await wait(1000);
+      if (await mac.js(`!!document.querySelector('[role="menu"]')`)) await menu();
+      await wait(2000);
+      t.equal('▶ while it still waits: it does not open', await mac.asks(), -1);
+      t.equal('...and that was no CANCEL', await mac.js(`!!JSON.parse(localStorage.getItem('bmb:now_copy:${me.npub}'))?.kept`), false);
+      // On the settings pages it waits.
+      const you = person(); await phone.setup(you); await phone.open(); await wait(1500); await phone.settings(); plant(you, 2, 640, now() + 5); await phone.front(); await wait(4500);
+      t.equal('not on a settings page', await phone.asks(), -1);
+      await phone.leave();
+      t.ok('...and after it', await phone.asked(2));
     },
     async webkit() {
       if (!webkitHere()) { console.log('\nwebkit: LEFT OUT, this machine has no Playwright WebKit'); return; }
@@ -559,7 +592,7 @@ async function world(section) {
         await page.goto(`${APP}/llms.txt`);
         await js(`(() => { for (const [k, v] of Object.entries(${JSON.stringify({ 'bmb:relays': JSON.stringify([RELAY]), 'bmb:npub': me.npub, 'bmb:signer': 'bunker', 'bmb:bunker': s.session, [`bmb:nostr_sync:settings:${me.npub}`]: '0', [`bmb:nostr_sync:mutes:${me.npub}`]: '0', [`bmb:now_sync:${me.npub}`]: 'bunker' })})) localStorage.setItem(k, v); return 1; })()`);
         await page.goto(`${APP}/`);
-        t.ok('it asks', await go(`/Sync item 2/.test(${CARD}?.textContent ?? '')`, 25000));
+        t.ok('it asks', await go(`/Sync item 2/.test(${CARD}?.textContent ?? '') && ${CARD}.dataset.armed === 'true'`, 25000));
         await wait(1000);
         t.equal('nothing asked for sound yet', await js('window.__plays.length'), 0);
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/card-webkit-390.png` });
@@ -593,7 +626,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts', 'keep', 'held', 'card', 'webkit'];
+const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts', 'keep', 'held', 'card', 'waits', 'webkit'];
 const fails = await runWorlds(ALL, world);
 print(fails ? `\n${fails} now-playing check(s) FAILED.` : '\nAll now-playing checks passed.');
 closeHost();
