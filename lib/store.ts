@@ -194,6 +194,10 @@ interface AppState {
    */
   signalWait: boolean;
   setSignalWait: (b: boolean) => void;
+  /** The element plays, silent, and is not at its place yet (`armStartSeek`, its only writer):
+   *  nothing is heard, so the streaming engine counts nothing, as in a wait for the signal. */
+  jumping: boolean;
+  setJumping: (b: boolean) => void;
   togglePlay: () => void;
   setPlaying: (b: boolean) => void;
   setPosition: (s: number) => void;
@@ -1584,6 +1588,8 @@ export const useApp = create<AppState>((set, get) => ({
   clearAutoResume: () =>
     set((s) => (s.autoResumeKey || s.liveResumeBlocked ? { autoResumeKey: null, liveResumeBlocked: null } : {})),
   signalWait: false,
+  jumping: false,
+  setJumping: (b) => set((s) => (s.jumping === b ? {} : { jumping: b })),
   setSignalWait: (b) => set((s) => (s.signalWait === b ? {} : { signalWait: b })),
   togglePlay: () => set((s) => ({ isPlaying: !s.isPlaying })),
   setPlaying: (b) => set({ isPlaying: b }),

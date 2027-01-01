@@ -1927,7 +1927,7 @@ function noteSound(st: ReturnType<typeof useApp.getState>, key: string | null, n
   if (!st.isPlaying) {
     if (sounding) hold();
     sounding = false;
-  } else if (!sounding && !st.signalWait && moved) {
+  } else if (!sounding && !st.signalWait && !st.jumping && moved) {
     sounding = true;
     if (pressed) { pressAt = now; sweepAtMs = now; }
     pressed = false;
@@ -2121,7 +2121,8 @@ function tick() {
 
   // A WAIT FOR THE SIGNAL IS SILENCE UNDER `isPlaying` (`useSignalWait`): nothing is
   // counted and nothing is sent, because a payment needs the same network.
-  const playing = st.isPlaying && !st.signalWait;
+  // So is a jump that is not done (`jumping`): a place that the bar names and nobody hears.
+  const playing = st.isPlaying && !st.signalWait && !st.jumping;
   // A split load that failed or came back incomplete is asked again while the
   // item plays (finding 8). Sats accrued before it lands stay with the host.
   if (playing && ctx.splitRetry && splitRetryDue(ctx.splitRetry.nextAtMs, now, st.isPlaying, !!ctx.splitsLoading)) {

@@ -2,6 +2,7 @@
 
 import { logPlayback } from '@/lib/playback-log';
 import { useApp } from '@/lib/store';
+import { isWebKit } from '@/lib/util';
 
 /** The chances a new source gets to land on its start position. `seeked` is the proof. */
 const SEEK_EVENTS = ['loadedmetadata', 'canplay', 'play', 'playing', 'seeked', 'pause'] as const;
@@ -13,14 +14,16 @@ const NOW_SEC = 0.1;
 const HAVE_METADATA = 1;
 /** `HAVE_FUTURE_DATA`: there is sound to play, so a seek that is still not done may be lost. */
 const HAVE_FUTURE_DATA = 3;
-/** A seek with sound at hand and no `seeked` is made again after this long, and given up after
- *  the second. Only that time counts: a slow network has nothing to play yet. */
-const AGAIN_MS = 2000;
-const LOST_MS = 6000;
+/** A seek with sound at hand and no `seeked` for this long is lost (a good one took 0.4 s at most
+ *  in our iPhone logs). Only that time counts: a slow network has nothing to play yet. */
+const LOST_MS = 3000;
 const LOOK_MS = 250;
 /** An element that says honestly that it stands somewhere else (a host without ranges) is asked
  *  this often, and then plays from there, with a bar that says so. */
 const MAX_SHORT = 3;
+/** ▶ on `el` with a jump to make: does its source have to load again first? See `armStartSeek`. */
+export const loadsAgainForSeek = (el: HTMLMediaElement, seek: StartSeek | null): boolean =>
+  !!seek?.waits() && isWebKit() && el.readyState >= HAVE_METADATA && el.played.length === 0;
 /** A place this close to the end of the file is not a place in it: the seek would only fire
  *  `ended`. The item then goes on this long before the end instead. */
 export const END_SEC = 1;
@@ -67,10 +70,12 @@ export function silence(el: HTMLMediaElement, on: boolean): void {
  *
  * `now` makes the start seek in the caller's own task, for an element that just got its `play()`
  * and had its timeline before that (./use-sound-ready): the `play` event comes a task later, and
- * a moment of the old place would be heard.
+ * a moment of the old place would be heard. `hold`: the source loads again at once, so this one
+ * makes no seek any more, and stays silent and not at its place until then.
  */
 export type StartSeek = (() => void) & {
   retarget: (t: number, starts?: boolean) => boolean; target: () => number | null; waits: () => boolean; now: () => void;
+  hold: () => void;
 };
 
 /**
@@ -119,8 +124,16 @@ export type StartSeek = (() => void) & {
  * beginning). WebKit answers `currentTime` with the target for as long as it seeks, so a seek
  * that it never finishes reads as landed at once, and every check above it was fooled. In each
  * good start of our iPhone logs `seeked` comes, in the lost one it never did. So the element is
- * silent from ▶ to `seeked`; a seek that stays open while there is sound to play is made again,
- * and after that `onLost` is told (the source loads again, or ▶ goes back to pause).
+ * silent from ▶ to `seeked`; a seek that stays open while there is sound to play is lost, and
+ * `onLost` is told (the source loads again, or ▶ goes back to pause).
+ *
+ * **A LOST SEEK IS NEVER MADE AGAIN ON THE SAME SOURCE** (#1171, #1172). WebKit issues no seek while
+ * one is open, and it drops a second one to the same place: it says `seeking` and `seeked` with the
+ * real clock, 0. We made one after 2 s, took that `seeking` for the listener's, and stopped: the bar
+ * said 0:00 under ❚❚, with no sound. Only a source that loads again gets there. And on a source
+ * that loaded while the element was PAUSED each first seek was lost, also one made in `play` (3 of
+ * 3 on that iPhone), while each of 17 made at the `loadedmetadata` of a playing element was good.
+ * So there ▶ loads the source again first (`loadsAgainForSeek`).
  *
  * **`onShorter`: this source is another FILE of the item, and can be shorter** (a video and
  * its MP3, 12 s apart on Homegrown Hits 164). A switch in the last seconds of the longer
@@ -140,6 +153,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
   // Since its `play` event. A `play()` made in this same task has not had one yet.
   let running = false;
   let disposed = false;
+  let held = false;
+  // The source loads again for this seek: the silence then goes on to the next helper.
+  let handsOn = false;
   let watch: ReturnType<typeof setInterval> | undefined;
   const onPlay = () => { played = true; running = true; };
   const onPause = () => { running = false; };
@@ -149,7 +165,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     el.addEventListener('seeking', onSeeking);
     document.addEventListener('visibilitychange', onHide);
   };
+  const jumping = (on: boolean) => useApp.getState().setJumping(on);
   const done = () => {
+    if (!landed) jumping(false);
     landed = true;
     sent = false;
     soft = false;
@@ -159,37 +177,38 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     for (const ev of SEEK_EVENTS) el.removeEventListener(ev, seekToStart);
     el.removeEventListener('seeking', onSeeking);
     document.removeEventListener('visibilitychange', onHide);
-    silence(el, false);
+    if (!handsOn) silence(el, false);
   };
   const there = (by = LANDED_SEC) => Math.abs(el.currentTime - startAt) < by;
   /** Looks at a seek that was sent, for as long as the element means to play. */
   const look = () => {
     let ms = 0;
-    let again = false;
     clearInterval(watch);
     watch = setInterval(() => {
       if (!sent || el.paused || el.readyState < HAVE_FUTURE_DATA) return;
       ms += LOOK_MS;
-      if (ms >= LOST_MS) {
-        const t = startAt;
-        logPlayback('seek.lost', { el: tag, to: Math.floor(t) });
-        // The silence stays: whoever is told stops the element, or gives it its file again.
-        clearInterval(watch);
-        if (onLost) onLost(t); else done();
-      } else if (ms >= AGAIN_MS && !again) { again = true; send('again'); }
+      if (ms >= LOST_MS) lost('open');
     }, LOOK_MS);
+  };
+  const lost = (why: 'open' | 'else') => {
+    logPlayback('seek.lost', { el: tag, why, sk: el.seeking ? 1 : 0, at: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
+    // The silence stays: whoever is told stops the element, or gives it its file again.
+    clearInterval(watch);
+    if (onLost) { handsOn = true; onLost(startAt); } else done();
   };
   const send = (ev: string) => {
     sent = true;
     soft = false;
-    logPlayback('seek.start', { el: tag, ev, from: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
+    handsOn = false;
+    logPlayback('seek.start', { el: tag, ev, rs: el.readyState, heard: el.played.length ? 1 : 0, len: Math.floor(el.duration || 0), from: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
     el.currentTime = startAt;
   };
   function seekToStart(e: { type: string }) {
-    if (landed) return;
+    if (landed || held) return;
     if (e.type === 'pause') {
       // ▶ makes a seek that did not end again: a lost one is still open then.
       if (sent) { sent = false; clearInterval(watch); }
+      jumping(false);
       return;
     }
     if (soft) {
@@ -198,6 +217,7 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     }
     // Paused, or no timeline yet: wait for the next event, which `play` brings.
     if (el.paused) return;
+    jumping(true);
     silence(el, true);
     if (el.readyState < HAVE_METADATA) return;
     if (onShorter && Number.isFinite(el.duration) && startAt > el.duration - END_SEC) {
@@ -208,6 +228,8 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     // Its clock is the target while it seeks, so only an element that does not seek can be there.
     if (!el.seeking && there(e.type === 'now' ? NOW_SEC : LANDED_SEC)) return done();
     if (sent && el.seeking) return;
+    // A file on the device always has its place, so `seeked` somewhere else is a lost seek.
+    if (sent && el.src.startsWith('blob:')) return lost('else');
     if (sent && ++short >= MAX_SHORT) {
       logPlayback('seek.short', { el: tag, from: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
       return done();
@@ -217,6 +239,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
   }
   function onSeeking() {
     if ((sent || soft) && there()) return;
+    // Every control of this page goes through `retarget`. Only a <video> can have buttons that are
+    // not ours, so on the <audio> this `seeking` is the element's own, and the place stands.
+    if (tag === 'a') return;
     done();
   }
   if (!landed) arm();
@@ -239,6 +264,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     const atOnce = el.paused && played && (landed || soft) && !starts;
     if (landed) { landed = false; arm(); }
     startAt = t;
+    handsOn = false;
+    // The seek that is open goes there already: a second one would end it at 0 (WebKit).
+    if (sent && !el.paused && el.seeking && there(NOW_SEC)) return true;
     sent = false;
     short = 0;
     soft = atOnce;
@@ -247,6 +275,7 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     else if (starts && el.paused) silence(el, true);
     // Already playing with a timeline: no `play` is coming to apply it, so apply it now.
     else if (!el.paused) {
+      jumping(true);
       silence(el, true);
       if (el.readyState >= HAVE_METADATA) { send('retarget'); look(); }
     }
@@ -257,5 +286,6 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
   // inside the buffer may fire no `canplay`/`playing` to mark it landed (review of #931).
   const target = () => (disposed || landed || soft || (!el.paused && el.readyState >= HAVE_METADATA) ? null : startAt);
   const waits = () => !disposed && !landed && !soft;
-  return Object.assign(dispose, { retarget, target, waits, now: () => seekToStart({ type: 'now' }) });
+  const hold = () => { held = handsOn = true; clearInterval(watch); jumping(true); silence(el, true); };
+  return Object.assign(dispose, { hold, retarget, target, waits, now: () => seekToStart({ type: 'now' }) });
 }

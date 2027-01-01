@@ -652,6 +652,7 @@ export function FullscreenPlayer({
   audioErr,
   soundNote,
   waiting,
+  loading,
   playSource,
   liveBehindSec,
   onGoLive,
@@ -706,6 +707,8 @@ export function FullscreenPlayer({
   /** The player waits for a lost signal. Said IN PLACE of the show's title, as the
    *  mini-bar says it: a line of its own would come out of the cover's height. */
   waiting: boolean;
+  /** It plays, but is not at its place yet: nothing is heard. Said in the same place. */
+  loading: boolean;
   /** Where the playing bytes come from (#669), as <Player> attached them;
    *  `null` while a download's local read is in flight. A live item has no
    *  seek row, and so no mark. */
@@ -1676,7 +1679,7 @@ export function FullscreenPlayer({
   const titleBlock = (withErr = true) => (
     <div className="min-w-0">
       <h1 className="font-display text-2xl lg:text-3xl leading-tight break-words">{episode.title}</h1>
-      <p className="text-sm text-muted mt-1.5 break-words">{waiting && withErr ? '⋯ waiting for signal' : showLine(episode, podcast)}</p>
+      <p className="text-sm text-muted mt-1.5 break-words">{waiting && withErr ? '⋯ waiting for signal' : loading && withErr && !audioErr ? '⋯ buffering' : showLine(episode, podcast)}</p>
       {authorLine(podcast.title, podcast.author) && (
         <p className="text-xs text-muted mt-0.5 break-words">{authorLine(podcast.title, podcast.author)}</p>
       )}

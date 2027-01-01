@@ -633,7 +633,7 @@ export function DownloadRow({
         <span className="min-w-0">
           <span className="block truncate text-sm sm:text-base">{r.title}</span>
           <span className="block truncate font-mono text-[11px] sm:text-xs text-muted">
-            {[nested ? null : r.feedTitle, fmtBytes(r.sizeBytes), r.duration ? fmt(r.duration) : null, timeAgo(r.createdAt / 1000)]
+            {[fmtBytes(r.sizeBytes), nested ? null : r.feedTitle, r.duration ? fmt(r.duration) : null, timeAgo(r.createdAt / 1000)]
               .filter(Boolean)
               .join(' · ')}
           </span>
