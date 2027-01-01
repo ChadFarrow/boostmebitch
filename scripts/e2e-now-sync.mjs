@@ -525,7 +525,7 @@ async function world(section) {
         t.equal(`${d.name}: the same at 200% text, and the place is in sight`, [await look(d), await d.js(`(() => { const box = ${CARD}.firstElementChild.getBoundingClientRect(); const p = [...${CARD}.querySelectorAll('p')].at(-1).getBoundingClientRect(); return p.bottom <= box.bottom + 1; })()`)], [good, true]); await d.shot('card-200');
         if (d === phone) { // a small phone: the art gives its room to the words
           await size(d, 375, 667, true); await wait(400);
-          t.equal('375 x 667 at 200% text: the place is in sight, and the art is gone', [await look(d), await d.js(`(() => { const x = ${CARD}.firstElementChild; return [x.scrollHeight <= x.clientHeight, Math.round(x.firstElementChild.getBoundingClientRect().width)]; })()`)], [good, [true, 0]]); await d.shot('card-200-375x667');
+          t.equal('375 x 667 at 200% text: the place is in sight, and the art is gone', [await look(d), await d.js(`(() => { const x = ${CARD}.firstElementChild; const art = x.firstElementChild.getBoundingClientRect(); return [x.scrollHeight <= x.clientHeight, Math.round(art.width), Math.round(art.height)]; })()`)], [good, [true, 0, 0]]); await d.shot('card-200-375x667');
           await size(d, 390, 844, true);
         }
         await d.js(`document.documentElement.style.fontSize = ''; 1`);

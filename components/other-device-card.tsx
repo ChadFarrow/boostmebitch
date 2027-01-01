@@ -84,14 +84,14 @@ export function OtherDeviceCard() {
     >
       <div data-other-device={shown.note.id} data-armed={armed} className="min-h-0 flex flex-col gap-4">
         {/* With large text each row wraps, and on a small phone held upright the art goes (its height
-            is 22 lines or less), so "Left off at" stays in sight. What is still too long scrolls. */}
+            is 23rem or less), so "Left off at" stays in sight. What is still too long scrolls. */}
         <div className="min-h-0 overflow-y-auto overscroll-contain flex flex-wrap items-center gap-3">
           <PodcastCover
             image={episode.image || podcast.image}
             artwork={podcast.artwork}
             title={podcast.title}
             w={320}
-            className="w-[88px] portrait:w-[clamp(0px,calc((100dvh-22rem)*9),88px)] aspect-square flex-shrink-0 object-cover"
+            className="w-[88px] portrait:w-[clamp(0px,calc((100dvh-23rem)*9),88px)] aspect-square overflow-hidden flex-shrink-0 object-cover"
           />
           <div className="min-w-0 flex-[1_1_9rem]">
             <p className="font-display text-lg leading-tight line-clamp-2 break-words">{episode.title}</p>
