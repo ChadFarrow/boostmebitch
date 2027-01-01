@@ -16,7 +16,7 @@ import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
 import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
 import { isTrailer, useResumePosition } from './player/use-resume-position';
-import { armStartSeek, END_SEC, type StartSeek } from './player/start-seek';
+import { armStartSeek, END_SEC, isSilenced, silence, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useColdStart } from './player/use-cold-start';
@@ -777,16 +777,36 @@ export function Player() {
   const startSeekA = useRef<StartSeek | null>(null);
   const startSeekV = useRef<StartSeek | null>(null);
   /**
-   * A PAUSED ELEMENT WHOSE PLACE WAITS FOR ▶ (`armStartSeek`) IS NOT AT THAT PLACE YET, so its clock
+   * AN ELEMENT WHOSE JUMP IS NOT DONE (`armStartSeek`: it waits for ▶, or for `seeked`) IS NOT AT THAT PLACE YET, so its clock
    * may not say where the item is: not to the bar (`onMediaTime`), and not to the saved place
    * (`useResumePosition`). Its new source says 0 once, and the bar said 0:00. And after RESUME, a
    * pause while the saved place loaded and a move of the bar, that old place arrived and took the
    * bar back, and a page that closed then saved it (e2e:signalwait 14).
    */
-  const placeWaits = useCallback(() => {
-    const el = isVideoRef.current ? video.current : audio.current;
-    return !!el?.paused && ((isVideoRef.current ? startSeekV : startSeekA).current?.target() ?? null) !== null;
-  }, []);
+  const placeWaits = useCallback(() => !!(isVideoRef.current ? startSeekV : startSeekA).current?.waits(), []);
+  /**
+   * The element never finished its jump (`armStartSeek`). Once, the source loads again, still
+   * silent: a fresh file that is sent there while it plays is the jump that our iPhone logs show
+   * working. A second time within the minute the player stops at the place and says so, which is
+   * better than another part of the item under a bar that reads the place.
+   */
+  const lostAt = useRef({ key: '', ms: 0 });
+  /** The line below is on screen: the next ▶ takes it away, which loads no source again. */
+  const saysLost = useRef(false);
+  const onLostJump = (t: number) => {
+    const { current: now } = useApp.getState();
+    if (!now) return;
+    const key = epKey(now.episode);
+    if (lostAt.current.key !== key || Date.now() - lostAt.current.ms > 60_000) {
+      lostAt.current = { key, ms: Date.now() };
+      setReloadNonce((n) => n + 1);
+      return;
+    }
+    lostAt.current = { key: '', ms: 0 };
+    saysLost.current = true;
+    setAudioErr(`Couldn't get to ${fmt(t)}. Press play to try again.`);
+    setPlaying(false);
+  };
   /**
    * Every control seek goes through here — the seek bar and chapter ⏮/⏭ (`seekMedia`),
    * ±15/30 (`skipBy`), the lock screen's `seekto` and `requestSeek` — never a bare
@@ -796,8 +816,8 @@ export function Player() {
    * beta, 2026-12-15). Such a seek becomes the source's start seek, which lands at
    * `play` (`StartSeek.retarget`).
    */
-  const moveHead = (el: HTMLMediaElement, t: number) => {
-    if (!(el === video.current ? startSeekV : startSeekA).current?.retarget(t)) el.currentTime = t;
+  const moveHead = (el: HTMLMediaElement, t: number, starts?: boolean) => {
+    if (!(el === video.current ? startSeekV : startSeekA).current?.retarget(t, starts)) el.currentTime = t;
   };
   const liveSeekArmed = useRef(false);
   const deepenNativeLiveStart = (el: HTMLMediaElement) => {
@@ -1222,7 +1242,7 @@ export function Player() {
       // resume, so it never seeked and the picture started at 0:00 (#485).
       // Why the seek waits for the element to play, and is checked more than
       // once: `armStartSeek`. The audio branch below arms the same helper.
-      const doneSeeking = taken ?? armStartSeek(el, startAt, 'v', onShorterVideo);
+      const doneSeeking = taken ?? armStartSeek(el, startAt, 'v', onShorterVideo, onLostJump);
       startSeekV.current = doneSeeking;
 
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
@@ -1638,9 +1658,11 @@ export function Player() {
       el.removeAttribute('preload'); // `useSoundReady` asked for the head only
       if (!kept) el.src = src;
       else if (Number.isFinite(el.duration)) setDuration(el.duration);
-      const armed = armStartSeek(el, startAt, 'a', onShorter);
+      const armed = armStartSeek(el, startAt, 'a', onShorter, onLostJump);
       startSeekA.current = armed;
       doneSeeking = armed;
+      // Silent since the press, below: the file is here, and only a jump may keep it so.
+      if (!armed.waits()) silence(el, false);
       if (isPlayingRef.current) {
         primePlaybackAudioSession();
         el.play().catch(pauseIfStillCurrent(el, epKey(episode)));
@@ -1688,6 +1710,9 @@ export function Player() {
       pendingLocalSrc.current = true;
       // Undecided until the read lands: the record may have lost its bytes.
       setPlaySource(null);
+      // ▶ plays the element in the press, and it still holds the item that stood paused here, or
+      // the file whose jump was lost: not a moment of that (e2e:soundplace, otherdownload).
+      if (el.paused || lostAt.current.key === epKey(episode)) silence(el, true);
       logPlayback('src.wait', { el: 'a', why: localKey === undefined ? 'hydrating' : 'local', item: playbackItemId(episode) });
       void (localKey === undefined
         ? downloadManager.resolveSource(episode)
@@ -1727,6 +1752,7 @@ export function Player() {
       cancelled = true;
       pendingLocalSrc.current = false;
       doneSeeking();
+      silence(el, false);
       if (!handOver.current) revokeLocalSrc();
     };
   // `enclosureUrl` is a dep as well as `id`: an episode object can be enriched
@@ -1798,7 +1824,7 @@ export function Player() {
   useEffect(() => {
     for (const el of [audio.current, video.current]) {
       if (!el) continue;
-      el.muted = muted || (el === video.current && warmingRef.current);
+      el.muted = muted || (el === video.current && warmingRef.current) || isSilenced(el);
       try { el.volume = volume; } catch { /* read-only here */ }
     }
   }, [muted, volume, hasCurrent]);
@@ -1955,6 +1981,7 @@ export function Player() {
       if (isLiveRef.current) pausedLive.current = true;
       return;
     }
+    if (saysLost.current) { saysLost.current = false; setAudioErr(null); }
     // Resuming a LIVE item can't be a plain play(). Nothing held the broadcast
     // while we were paused: the live window rolled on, so the element's stale
     // currentTime now points outside it, and whatever sits in the buffer is
@@ -2024,7 +2051,7 @@ export function Player() {
     markDeliberateSeek(); // `requestSeek` only ever comes from a control.
     lastGoodPos.current = seekReq.t; // and the baseline moves with it — see `seekMedia`.
     restoreTries.current = 0;
-    moveHead(el, seekReq.t); // a paused element that cannot take it seeks at ▶ (`moveHead`)
+    moveHead(el, seekReq.t, seekReq.starts); // a paused element that cannot take it seeks at ▶ (`moveHead`)
     lastTick.current = Math.floor(seekReq.t);
     setPosition(seekReq.t);
   }, [seekReq]); // eslint-disable-line react-hooks/exhaustive-deps

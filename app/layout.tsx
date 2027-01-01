@@ -38,6 +38,7 @@ import { ServiceWorkerRegister } from '@/components/sw-register';
 import { UnofficialAppNotice } from '@/components/unofficial-app-notice';
 import { ListenerChrome } from '@/components/listener-chrome';
 import { PayWindows } from '@/components/pay-windows';
+import { OtherDeviceCard } from '@/components/other-device-card';
 import { Player } from '@/components/player';
 import { TabBar } from '@/components/tab-bar';
 import { NewCheckOnOpen } from '@/components/new-check-on-open';
@@ -50,7 +51,7 @@ import { BlockHost, BlockedFooterLink } from '@/components/block-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { BRAND, siteTitle } from '@/lib/brand';
-import { SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
+import { PLACE_SYNC, SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
 
 export const metadata: Metadata = {
   // The canonical origin, and it must be the `www` form: the apex 307-redirects
@@ -370,6 +371,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             `keep`: on the admin dashboard the player and the tab bar are hidden,
             never unmounted, or a visit there would stop the music. */}
         <ListenerChrome keep>
+        {/* A pop-up that opens by itself, over every page but the admin ones (alpha only). */}
+        {PLACE_SYNC && <ErrorBoundary label="OtherDeviceCard"><OtherDeviceCard /></ErrorBoundary>}
         <ErrorBoundary label="Player">
           <Player />
         </ErrorBoundary>
