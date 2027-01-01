@@ -1630,6 +1630,8 @@ const MIX_VECTORS = [
   { label: 'one of the show\'s payees twice: for the show, and for the song → not told', args: { block: [...MIX_BLOCK, payee('MaryKateUltra', 5, 11)], host: MIX_SHOW, mixes: true }, expect: 'null|0' },
   { label: 'the same node with another sub-account is somebody else → not told', args: { block: MIX_BLOCK.map((r) => (r.customValue ? { ...r, customValue: 'other' } : r)), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
   { label: 'the block is the show\'s own payees and nobody else → not told', args: { block: MIX_BLOCK.slice(0, 3), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'a sub-account is told apart by capitals too → not told', args: { block: MIX_BLOCK.map((r) => (r.customValue ? { ...r, customValue: 'BAB' } : r)), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'a weight that is no finite number counts as 0', args: { block: [...MIX_BLOCK, payee('endless', Infinity, 32)], host: MIX_SHOW, mixes: true }, expect: '99|3' },
   { label: 'a payee of the show at weight 0 need not be in the block', args: { block: MIX_BLOCK, host: [...MIX_SHOW, payee('Nobody', 0, 31)], mixes: true }, expect: '99|3' },
   { label: 'a Lightning address in other capitals is the same payee', args: { block: [{ ...payee('A', 10, 1), type: 'lnaddress', address: 'Show@Example.com' }, payee('B', 90, 2)], host: [{ ...payee('A', 100, 1), type: 'lnaddress', address: 'show@example.com' }], mixes: true }, expect: '90|1' },
 ];
@@ -1652,6 +1654,8 @@ const LINE_VECTORS = [
   { label: 'two payees: nobody reads 100%, nobody reads 0%', args: [[payee('big', 99.8, 1), payee('tiny', 0.2, 2)]], expect: 'big 99% and tiny <1%' },
   { label: 'no name: the address, as the list shows it', args: [[payee(undefined, 60, 1), payee('  ', 40, 2)]], expect: '02010101…01010101 60% and 02020202…02020202 40%' },
   { label: 'nobody', args: [[]], expect: '' },
+  { label: 'a name that turns the text after it around, and a name of 60 letters', args: [[payee('tur\u202en', 60, 1), payee('x'.repeat(60), 40, 2)]], expect: `turn 60% and ${'x'.repeat(39)}… 40%` },
+  { label: 'a weight that is no finite number counts as 0, as in splitSats', args: [[payee('solo', 100, 1), payee('endless', Infinity, 2)]], expect: 'solo' },
 ];
 console.log('\npayeeLine — who shares it, in one line');
 for (const v of LINE_VECTORS) check(v.label, payeeLine(...v.args), v.expect);

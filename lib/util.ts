@@ -6419,7 +6419,8 @@ export function splitsShownAt(args: {
 
 /**
  * The share of a boost, in percent, that a redirect sends to the track: the
- * number the splits row prints and the boost sheet's header prints. One
+ * number the splits row prints, and the boost sheet's header through `boostShares`
+ * (which reads a live block that mixes two sides off its payees). One
  * function, so the two surfaces a listener reads before paying cannot print
  * two different numbers for one song (2026-12-15: a live boost sent 909 of 999
  * sats to the song on air, and the listener thought they had boosted the show).
@@ -6435,9 +6436,16 @@ export function trackSharePct(remotePercentage: number | undefined, hostHasRecip
   return Number.isFinite(remotePercentage) ? Math.min(100, Math.max(0, remotePercentage!)) : 100;
 }
 
-/** One payee, whatever its name or weight: the address, and the sub-account behind it. */
+/** One payee, whatever its name or weight: the address, and the sub-account behind it, whose value
+ *  is told apart by case too (one node holds many accounts). */
 function payeeId(r: ValueRecipient): string {
-  return [r.address, r.customKey, r.customValue].map((v) => String(v ?? '').trim()).join('|').toLowerCase();
+  const text = (v: unknown) => String(v ?? '').trim();
+  return [text(r.address).toLowerCase(), text(r.customKey), text(r.customValue)].join('|');
+}
+
+/** A payee's weight as `splitSats` counts it: one that is no finite number, or under 0, is 0. */
+export function payeeWeight(r: ValueRecipient): number {
+  return Number.isFinite(r.split) ? Math.max(0, r.split) : 0;
 }
 
 /** What the boost sheet's header says about the shares. Words only: no leg is sized from it. */
@@ -6461,7 +6469,7 @@ export interface BoostShares {
  * is looked into, and only when it takes the whole boost: a share that the block names stands.
  *
  * The show's part is told only when EVERY payee of the show's own block is in the list, once each,
- * and somebody else is too. One shared payee is no proof (an app's fee stands in many blocks), and
+ * and somebody else is too. A part of them is no proof (an app's fee stands in many blocks), and
  * a payee that is there twice may be the show's or the song's. Then `trackPct` is null, and the
  * header names the payees and claims no share. A block that says 100 and holds nobody of the show is
  * believed.
@@ -6474,11 +6482,10 @@ export function boostShares(args: {
   host: readonly ValueRecipient[];
   mixes: boolean;
 }): BoostShares {
-  const weight = (r: ValueRecipient) => Math.max(0, r.split || 0);
-  const host = args.host.filter((r) => weight(r) > 0);
+  const host = args.host.filter((r) => payeeWeight(r) > 0);
   const pct = trackSharePct(args.remotePercentage, args.host.length > 0);
   if (!args.mixes || pct < 100) return { trackPct: pct, hostInside: [] };
-  const block = args.block.filter((r) => weight(r) > 0);
+  const block = args.block.filter((r) => payeeWeight(r) > 0);
   const show = new Set(host.map(payeeId));
   const inside = block.filter((r) => show.has(payeeId(r)));
   if (inside.length === 0) return { trackPct: Number.isFinite(args.remotePercentage) ? pct : null, hostInside: [] };
@@ -6486,7 +6493,7 @@ export function boostShares(args: {
   if (found.size < show.size || found.size < inside.length || inside.length === block.length) {
     return { trackPct: null, hostInside: [] };
   }
-  const sum = (list: readonly ValueRecipient[]) => list.reduce((n, r) => n + weight(r), 0);
+  const sum = (list: readonly ValueRecipient[]) => list.reduce((n, r) => n + payeeWeight(r), 0);
   return { trackPct: 100 - (sum(inside) / sum(block)) * 100, hostInside: inside };
 }
 
@@ -6495,18 +6502,17 @@ export function boostShares(args: {
  *
  * The percents are those of the list under the form (`<SplitsPreview>`): a payee's part of the
  * block's whole weight, the ones in `leaveOut` counted in. One payee is a name with no percent, and
- * with two or more nobody reads 100%. '' = nobody.
+ * with two or more nobody reads 100%. A name is cleaned and capped as in the outcome line
+ * (`payeeLineName`): it stands in a sentence of ours, beside a percent. '' = nobody.
  */
 export function payeeLine(block: readonly ValueRecipient[], leaveOut: readonly ValueRecipient[] = []): string {
-  const weight = (r: ValueRecipient) => Math.max(0, r.split || 0);
-  const total = block.reduce((n, r) => n + weight(r), 0);
-  const named = recipientOrder(block).map((i) => block[i]).filter((r) => weight(r) > 0 && !leaveOut.includes(r));
-  const name = (r: ValueRecipient) => r.name?.trim() || recipientAddress(r);
+  const total = block.reduce((n, r) => n + payeeWeight(r), 0);
+  const named = recipientOrder(block).map((i) => block[i]).filter((r) => payeeWeight(r) > 0 && !leaveOut.includes(r));
   if (named.length === 0) return '';
-  if (named.length === 1) return name(named[0]);
+  if (named.length === 1) return payeeLineName(named[0]);
   const part = (r: ValueRecipient) => {
-    const pct = (weight(r) / total) * 100;
-    return `${name(r)} ${pct < 1 ? '<1' : Math.min(99, Math.round(pct))}%`;
+    const pct = (payeeWeight(r) / total) * 100;
+    return `${payeeLineName(r)} ${pct < 1 ? '<1' : Math.min(99, Math.round(pct))}%`;
   };
   return named.length === 2
     ? `${part(named[0])} and ${part(named[1])}`

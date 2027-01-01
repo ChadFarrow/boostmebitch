@@ -757,9 +757,14 @@ section('5. A live show: the sheet heads itself with the song on air, its share 
   pushBlock(mixedBlock('E2E other song', MIXED.slice(3)));
   await named('E2E other song');
   h = await header();
-  t.equal('with nobody of the show in the block: who it goes to, and no share', [h?.shares, h?.payees, h?.bar], [['Goes to longy 78%, nmnu 20% and 2 more 333 sats'], [], null]);
+  t.equal('with nobody of the show in the block: who it goes to, and no share', [h?.shares, h?.payees, h?.bar], [['Shared by 4 payees 333 sats'], ['longy 78%, nmnu 20% and 2 more'], null]);
   t.ok('nothing runs out of the card there', h?.fits);
   await shoot('live-untold');
+
+  pushBlock(mixedBlock('E2E alone song', MIXED.slice(3, 4)));
+  await named('E2E alone song');
+  h = await header();
+  t.equal('with one payee there: its name, and no line', [h?.shares, h?.payees, h?.bar], [['Goes to longy 333 sats'], [], null]);
 
   pushBlock({ ...mixedBlock('E2E shared song', MIXED.slice(3)), settings: { split: 91 } });
   await named('E2E shared song');
