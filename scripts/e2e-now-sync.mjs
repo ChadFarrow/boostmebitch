@@ -515,11 +515,19 @@ async function world(section) {
         await key(d, 'Enter', '\r'); await key(d, ' ', ' '); await wait(900);
         t.equal(`${d.name}: an Enter and a Space meant for the page answer nothing`, [await d.asks(), await d.kept()], [3, was]);
         t.equal(`${d.name}: in the middle, over the player bar, both buttons in sight`, await look(d), good);
+        // Chad, 2027-01-01: the first one blended in, the second one was "a bit large and in your face".
+        t.equal(`${d.name}: small, dark, with a yellow line, and both buttons in one row`, await d.js(`(() => { const c = ${DIALOG}; const r = c.getBoundingClientRect(); const s = getComputedStyle(c); const [a, b] = [...c.querySelectorAll('button')].map((x) => x.getBoundingClientRect());
+          const dark = (v) => (v.match(/[0-9.]+/g) ?? []).slice(0, 3).every((n) => n < 40); return [r.height <= 270, r.width <= 400, dark(s.backgroundColor), s.borderTopWidth, s.borderTopColor === getComputedStyle(c.querySelector('[data-pick-up]')).backgroundColor, a.top === b.top]; })()`), [true, true, true, '2px', true, true]);
         await d.shot('card');
         const theme = (light) => d.js(`document.documentElement.toggleAttribute('data-theme', ${light}); ${light} && document.documentElement.setAttribute('data-theme', 'light'); 1`);
         if (SHOTS) { await theme(true); await wait(300); await d.shot('card-light'); await theme(false); await wait(300); }
         await d.js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(400);
         t.equal(`${d.name}: the same at 200% text, and the place is in sight`, [await look(d), await d.js(`(() => { const box = ${CARD}.firstElementChild.getBoundingClientRect(); const p = [...${CARD}.querySelectorAll('p')].at(-1).getBoundingClientRect(); return p.bottom <= box.bottom + 1; })()`)], [good, true]); await d.shot('card-200');
+        if (d === phone) { // a small phone: the art gives its room to the words
+          await size(d, 375, 667, true); await wait(400);
+          t.equal('375 x 667 at 200% text: the place is in sight, and the art is gone', [await look(d), await d.js(`(() => { const x = ${CARD}.firstElementChild; const art = x.firstElementChild.getBoundingClientRect(); return [x.scrollHeight <= x.clientHeight, Math.round(art.width), Math.round(art.height)]; })()`)], [good, [true, 0, 0]]); await d.shot('card-200-375x667');
+          await size(d, 390, 844, true);
+        }
         await d.js(`document.documentElement.style.fontSize = ''; 1`);
         if (d === phone) for (const [w, h] of [[375, 667], [320, 568], [667, 375]]) {
           await size(d, w, h, true); await wait(400);
