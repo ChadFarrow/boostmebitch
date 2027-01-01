@@ -953,32 +953,29 @@ const PARTS = {
     await openPosting();
     t.ok('on: no REMOVE FROM NOSTR', !(await js(`!!${REMOVE}`)));
     await click(ROW); await quiet(1500); forget();
-    const GO = `${REMOVE}?.querySelector('button')`;
+    // REMOVE empties the note with the settings of this site. The favorites choice stays in the shared one.
+    const GO = `${REMOVE}?.querySelector('button')`; const SITE = `${SETTINGS_TAG}:www`;
+    const at = Math.floor(Date.now() / 1000) - 60; const key = nip44.v2.utils.getConversationKey(user.sk, user.pk);
+    const site = finalizeEvent({ kind: 30078, created_at: at, tags: [['d', SITE]], content: nip44.v2.encrypt(JSON.stringify({ v: 1, site: 'www', app: 'e2e', set: { zap: [500, at * 1000] } }), key) }, user.sk);
+    relay.events.set(site.id, site);
+    const shared = mine()[0].id;
+    const siteNote = () => onRelay(30078, user.pk).filter((e) => tagOf(e, 'd') === SITE).sort((x, y) => y.created_at - x.created_at)[0];
     refuse = () => true;
     await openCopies(); await click(GO);
     t.ok('REMOVE FROM NOSTR, and the signer says no: the row says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'failed'`, 20000));
-    t.equal('...asked once, and the copy is as it was', [signs(), !!mine()[0]?.content], [[30078], true]);
+    t.equal('...asked once, and the copy is as it was', [signs(), siteNote()?.id], [[30078], site.id]);
     refuse = () => false; forget();
     await openCopies(); await click(GO);
     t.ok('pressed again: removed', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000));
-    t.equal('...one event, empty, at the same address, and no other', [arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content]), signs()], [[[30078, 'boostmebitch:settings', '']], [30078]]);
-    t.equal('...this device keeps its own choice', await stored(), 'private');
+    t.equal('...one event, empty, at the same address, and no other', [arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content]), signs()], [[[30078, SITE, '']], [30078]]);
+    t.ok('...the row says that the favorites choice stays', await js(`/Your choice about your favorites stays on Nostr/.test(${REMOVE}?.innerText ?? '')`));
+    t.equal('...and it does, here and there', [await stored(), mine()[0].id], ['private', shared]);
     await go('/listen'); await openPosting(); forget();
     await openCopies(); await click(GO);
     t.ok('nothing there any more: it says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'none'`, 20000));
     t.equal('...and signs nothing', signs(), []);
-    await click(ROW);
-    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
-    await quiet(2500);
-    t.equal('ON after a removal: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
-    await click(ROW); await openCopies(); await click(GO);
-    await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000);
-    state.silentSettings = true; forget(); await click(ROW); await quiet(9000);
-    t.equal('the same while no relay answers the read: nothing is signed', [signs(), sentSettings()], [[], 0]);
-    state.silentSettings = false;
-    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
-    await quiet(2500);
-    t.equal('...it answers the next read: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
+    await click(ROW); await quiet(9000);
+    t.equal('ON after a removal: this signer was never tested, so nothing goes out before a press', [signs(), arrived.length], [[], 0]);
   },
 
   async settingsmerge() {
