@@ -1011,7 +1011,7 @@ alphaSection(22, 'What did not arrive stands on a list, and one press tries all 
     'Singer C97 sats | E2E Held Show · the address does not answer', 'Singer D97 sats | E2E Held Show · the address does not answer',
   ]);
   t.equal('…and one button for all of it', list?.buttons, ['Try all again once', 'Clear']);
-  t.ok('the sum is on the row', /388 sats · 4 receivers/.test(await one.js(`${MISSED_ROW}.textContent`)), await one.js(`${MISSED_ROW}.textContent`));
+  t.ok('the sum is on the row', /388 sats · 4 recipients/.test(await one.js(`${MISSED_ROW}.textContent`)), await one.js(`${MISSED_ROW}.textContent`));
   const small = await one.js(`[...document.querySelectorAll('button')].filter((b) => /^(Try all|Clear)/.test(b.textContent.trim())).map((b) => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height); })`);
   t.ok('the two buttons are large enough for a thumb, and the page is not too wide', small.every((n) => n >= 44) && await one.js('document.documentElement.scrollWidth - document.documentElement.clientWidth') === 0, JSON.stringify(small));
   await shoot(one, 'list');

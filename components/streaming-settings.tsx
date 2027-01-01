@@ -1333,7 +1333,7 @@ export function MissedRow({ npub }: { npub?: string | null }) {
         glyph="↻"
         glyphClass="text-bolt"
         label="Did not arrive"
-        value={trying ? 'Trying them again…' : lines.length ? `${sats(lines.reduce((n, l) => n + l.sats, 0))} · ${lines.length} receiver${lines.length === 1 ? '' : 's'}` : 'The list is empty'}
+        value={trying ? 'Trying them again…' : lines.length ? `${sats(lines.reduce((n, l) => n + l.sats, 0))} · ${lines.length} recipient${lines.length === 1 ? '' : 's'}` : 'The list is empty'}
       />
       <UnderRow>
         {lines.length > 0 && (
@@ -1355,8 +1355,8 @@ export function MissedRow({ npub }: { npub?: string | null }) {
         {lines.length > 0 && (
           <>
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button type="button" className="btn-bolt min-h-11" disabled={trying} onClick={() => tryMissedAgain(npub ?? null)}>Try all again once</button>
-              <button type="button" className="btn-ghost min-h-11" disabled={trying} onClick={clear}>Clear</button>
+              <button type="button" className="btn-bolt min-h-11 disabled:opacity-40" disabled={trying} onClick={() => tryMissedAgain(npub ?? null)}>Try all again once</button>
+              <button type="button" className="btn-ghost min-h-11 disabled:opacity-40" disabled={trying} onClick={clear}>Clear</button>
             </div>
             <p className="mt-2 text-[11px] text-muted">Each one is tried one time. After that the list is empty, also when it fails again.</p>
           </>

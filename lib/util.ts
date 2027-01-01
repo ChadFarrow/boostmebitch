@@ -4514,6 +4514,20 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
   const msg = retryAt >= 0 ? full.slice(retryAt + 'LNURL retry: '.length) : full;
   const has = (re: RegExp) => re.test(msg);
 
+  // First of all: the rest of this text is the recipient's own, and it can hold any words that the tests below look for.
+  const refusal = msg.match(/LNURL callback failed(?: \(\d+\))?:?\s*(.*)$|LNURL service:\s*(.*)$/i);
+  if (refusal) {
+    const reason = (refusal[1] ?? refusal[2] ?? '').trim();
+    // A bare status ("LNURL callback failed: 500") is not a reason worth quoting.
+    const quoted = reason && !/^\d+$/.test(reason) ? ` ("${reason.slice(0, 160)}")` : '';
+    return {
+      code: 'lnurl_refused',
+      cause: `The recipient's Lightning service would not create an invoice${quoted}.`,
+      action: 'Only the recipient can fix this.',
+      whose: 'recipient',
+      nothingSent: true,
+    };
+  }
   if (has(/payment engine failed to load/i)) {
     return {
       code: 'engine',
@@ -4569,19 +4583,6 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: true,
     };
   }
-  const refusal = msg.match(/LNURL callback failed(?: \(\d+\))?:?\s*(.*)$|LNURL service:\s*(.*)$/i);
-  if (refusal) {
-    const reason = (refusal[1] ?? refusal[2] ?? '').trim();
-    // A bare status ("LNURL callback failed: 500") is not a reason worth quoting.
-    const quoted = reason && !/^\d+$/.test(reason) ? ` ("${reason.slice(0, 160)}")` : '';
-    return {
-      code: 'lnurl_refused',
-      cause: `The recipient's Lightning service would not create an invoice${quoted}.`,
-      action: 'Only the recipient can fix this.',
-      whose: 'recipient',
-      nothingSent: true,
-    };
-  }
   if (has(/LNURL lookup|did not return JSON|not a payRequest|invalid lightning address|no invoice returned|returned no invoice|lnurl url must be https/i)) {
     return {
       code: 'lnurl_bad',
@@ -4621,7 +4622,8 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
   }
   const unreadable = has(/failed to deserialize response|response from NWC failed validation/i);
   // Alby Hub ends its wait with "event subscription closed (node shutting down)": that payment goes on without it.
-  if (unreadable || has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage|authenticate after|get challenge|verify challenge)|relay connection (?:closed|errored)|networkerror when|network error|deadline exceeded|load failed|node shutting down/i)) {
+  // The last five are a wallet server's own words (Go, gRPC) for a connection to its node that broke in the middle.
+  if (unreadable || has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage|authenticate after|get challenge|verify challenge)|relay connection (?:closed|errored)|networkerror when|network error|deadline exceeded|load failed|node shutting down|context cancell?ed|connection reset|broken pipe|transport is closing|\bEOF\b/i)) {
     return {
       code: 'no_answer',
       cause: unreadable
