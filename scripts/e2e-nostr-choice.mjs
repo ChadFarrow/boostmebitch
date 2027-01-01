@@ -275,6 +275,13 @@ async function listener(t, n) {
   return { t, npub, pk, sk, self, SIGNED_IN, records, out, js, until, tap, get, open, load, songsUrl, openBoost, sendIt, legs, boost, closeAll, stream, close: () => space.close() };
 }
 
+/** The newest settings of this site on the relay: `{ name: [value, time] }`. */
+function siteSet(L) {
+  const d = `boostmebitch:settings:${ALPHA ? 'alpha' : 'www'}`;
+  const note = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.tags.some((x) => x[0] === 'd' && x[1] === d)).sort((a, b) => b.created_at - a.created_at)[0];
+  return (note?.content ? JSON.parse(nip44.v2.decrypt(note.content, L.self)) : {}).set ?? {};
+}
+
 /** What the records say about posting, once each: `true`, `false` or `absent`. */
 const says = (got) => [...new Set(got.map(({ b }) => (b && 'nostr' in b ? b.nostr : 'absent')))];
 const payees = (got) => got.map((r) => r.to).sort();
@@ -338,7 +345,11 @@ section(2, 'The choice at the press counts: the picker changes while it pays, an
     await wait(QUIET_MS);
     const went = L.out.slice(outMark);
     if (want) t.ok('…its note is posted', went.includes('EVENT 1'), went.join(', '));
-    else t.equal('…and nothing goes to Nostr', went, []);
+    else {
+      // The press on "My feed" is a changed setting, so the private note with the settings may go out. No post does.
+      t.equal('…and no post goes to Nostr', went.filter((x) => !['encrypt', 'sign 30078', 'EVENT 30078'].includes(x)), []);
+      t.equal('…the settings have the choice of the last press', [siteSet(L).postBoosts?.[0] ?? true, await L.get('bmb:share_nostr')], [true, '1']);
+    }
     await L.closeAll();
   }
 });
@@ -375,6 +386,8 @@ section(4, 'Signed out: the box', async (t, L) => {
 section(5, 'Streamed sats: false with "Don\'t post", and no word about it else', async (t, L) => {
   const ON = { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln', 'bmb:stream_receipts': '1' };
   for (const [name, choice, want] of [["Don't post", CHOICE.off, [false]], ['My feed', CHOICE.mine, ['absent']], ['Anonymous', CHOICE.anonymous, ['absent']]]) {
+    // Each choice is a person's first device: with the settings of the one before on the relay, that one's choice came in.
+    for (const [id, e] of relay.events) if (e.pubkey === L.pk) relay.events.delete(id);
     await L.open({ ...L.SIGNED_IN, ...ON, ...choice });
     const { got, went } = await L.stream();
     t.equal(`${name}: what a streamed payment says`, [payees(got), says(got), [...new Set(got.map((r) => r.b?.action))]], [THREE, want, ['stream']]);
@@ -395,10 +408,8 @@ section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and 
   t.equal('…and to look at it sends nothing', L.out.slice(mark), []);
   await L.tap(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'SYNC NOW')`);
   t.ok('SYNC NOW sends it', await L.until(`${text}.includes(${JSON.stringify(NONE)}) && !${text}.includes(${JSON.stringify(TEXT)})`, 20000), await L.js(text));
-  const d = `boostmebitch:settings:${ALPHA ? 'alpha' : 'www'}`;
-  const note = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.tags.some((x) => x[0] === 'd' && x[1] === d)).sort((a, b) => b.created_at - a.created_at)[0];
-  const says = JSON.parse(note?.content ? nip44.v2.decrypt(note.content, L.self) : '{}');
-  t.equal('…and the copy on Nostr has it', [says.set?.rail?.[0], says.set?.from?.[0]], ['webln', 'New Name']);
+  const set = siteSet(L);
+  t.equal('…and the copy on Nostr has it', [set.rail?.[0], set.from?.[0]], ['webln', 'New Name']);
 });
 
 section(7, 'Where a reply boost goes: the address that the relays have for this person', async (t, L) => {
