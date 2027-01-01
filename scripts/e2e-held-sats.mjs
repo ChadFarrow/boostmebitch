@@ -1040,7 +1040,7 @@ alphaSection(22, 'What did not arrive stands on a list, and one press tries all 
   const logged = await one.js(`JSON.parse(localStorage.getItem('bmb:streamed:guest')).length`);
   mark = legs.length;
   await one.js(`(() => { const b = ${missedButton('Try all again once')}; b.click(); b.click(); return 1; })()`);
-  t.ok('it says what came of it, one time', await one.until(`${MISSED}?.said === 'Sent 194 of 388 sats. 194 sats did not reach Band A and Band B: no route to this wallet.'`, 15000, 100), JSON.stringify(await wordsOf(L)));
+  t.ok('it says what came of it, one time', await one.until(`${MISSED}?.said === 'Sent 194 of 388 sats. 194 sats did not reach Band B and Band A: no route to this wallet.'`, 15000, 100), JSON.stringify(await wordsOf(L)));
   const tries = legs.slice(mark);
   t.equal('each share was tried one time, with its own sats, to its own receiver', tries.map((l) => [l.to, l.sats]).sort(), [[node(810), 97], [node(820), 97], ['singer-c', 97], ['singer-d', 97]].sort());
   t.equal('the list was off the disk at each of them', tries.map((l) => l.listed), [0, 0, 0, 0]);

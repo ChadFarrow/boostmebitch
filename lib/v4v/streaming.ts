@@ -2202,8 +2202,10 @@ function clearLastError() {
 let trying = false;
 let tried: { npub: string | null; said: string } | null = null;
 export const missedStatus = () => ({ trying, said: tried && tried.npub === accountHere() ? tried.said : null });
-function sayTried(npub: string | null, said: string) {
-  tried = { npub, said };
+/** The press is over. `said` is '' when there was nothing on the list any more: another tab had it. */
+function endTry(npub: string | null, said: string) {
+  trying = false;
+  tried = said ? { npub, said } : null;
   observable.notify();
 }
 /** The words were read. */
@@ -2255,30 +2257,29 @@ export function tryMissedAgain(npub: string | null) {
   const cannot = typeof navigator !== 'undefined' && navigator.onLine === false ? 'You are offline'
     : isTheirWallet() ? 'Another tab signed in with another account'
     : !rail ? 'No wallet is connected' : null;
-  if (cannot || !rail) return sayTried(npub, `${cannot}, so nothing was sent. The list stays.`);
+  if (cannot || !rail) return endTry(npub, `${cannot}, so nothing was sent. The list stays.`);
   const payer = payerOf(rail);
   tried = null;
   trying = true;
   short = null; // the meter's line can be about one of them
   observable.notify();
+  let said = '';
   void oneTabAtATime(async () => {
     const receivers = await receiversNow(storage.streamMissed.list(npub));
     const shares = storage.streamMissed.take(npub);
     if (!shares.length) return;
     const gone = new Promise((resolve) => { setTimeout(resolve, SEEN_GONE_MS); });
-    chain = chain.then(() => payMissed(shares, receivers, rail, payer, npub)).catch((e) => { console.warn('[streaming] the second try stopped', (e as Error)?.message ?? e); });
-    await chain;
+    const paid = chain.then(() => payMissed(shares, receivers, rail, payer, npub));
+    chain = paid.then(() => {}, () => {}); // the next payment does not wait for the lock, and does not fail with this one
+    said = await paid;
     await gone;
   }).catch((e) => {
-    console.warn('[streaming] the second try did not start', (e as Error)?.message ?? e);
-    sayTried(npub, 'This browser did not let it start, so nothing was sent. The list stays.');
-  }).finally(() => {
-    trying = false;
-    observable.notify();
-  });
+    console.warn('[streaming] the second try stopped', (e as Error)?.message ?? e);
+    said = 'The browser stopped it. What is still on the list was not sent.';
+  }).finally(() => endTry(npub, said));
 }
 
-async function payMissed(shares: MissedShare[], receivers: Map<string, ValueRecipient>, rail: Rail, payer: string | null, npub: string | null) {
+async function payMissed(shares: MissedShare[], receivers: Map<string, ValueRecipient>, rail: Rail, payer: string | null, npub: string | null): Promise<string> {
   const results: BoostResult[] = [];
   let left: MissedShare[] = [];
   let why = '';
@@ -2319,10 +2320,10 @@ async function payMissed(shares: MissedShare[], receivers: Map<string, ValueReci
   }
   storage.streamMissed.add(npub, left);
   const rest = left.reduce((n, m) => n + missedParts(m)!.sats, 0);
-  sayTried(npub, [
+  return [
     results.length ? triedAgainText(results) : 'Nothing was sent.',
     left.length && `${rest.toLocaleString('en-US')} ${rest === 1 ? 'sat stays' : 'sats stay'} on the list: ${why}.`,
-  ].filter(Boolean).join(' '));
+  ].filter(Boolean).join(' ');
 }
 
 /** Drop the give-up state so the current item can be attempted again. */
