@@ -101,7 +101,7 @@ async function world(section) {
   const relay = createRelay({ port: 0, log: null });
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
   const rows = [...ROWS, NO_RANGE];
-  const d = await openDevice(browser, { name: 'phone', width: 390, signerRelay: RELAY, source: `${IPHONE}
+  const d = await openDevice(browser, { name: 'phone', width: Number(process.env.WIDTH) || 390, signerRelay: RELAY, source: `${IPHONE}
       if (localStorage.getItem('e2e:wallet')) { ${PICK_WEBLN}
         window.webln = { enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${payee(99)}' }, methods: ['keysend', 'getBalance'] }), getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
           sendPayment: async () => { throw new Error('e2e'); }, keysend: async () => { throw new Error('e2e'); } }; }`,
@@ -159,6 +159,7 @@ async function world(section) {
     t.ok(`${what}: the bar never leaves the place`, at.length > 0 && at.every((x) => x >= sec - 3 && x < sec + 25), JSON.stringify(bar));
     if (loads) t.ok(`${what}: and it says that it loads`, bar.some((x) => / loads/.test(x)), JSON.stringify(bar));
   }
+  const openFull = () => tap(`document.querySelector('${MINI_BAR} [aria-label="Open fullscreen player"], ${MINI_BAR} button[aria-label*="ullscreen"]')`);
   const bar = (sec) => js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${sec}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
   /** What this device holds of item `k`: its download, its place, the PLAYED mark, and the note for the others. */
   const kept = (k) => js(`(async () => { const mine = (key) => Object.entries(JSON.parse(localStorage.getItem(key) ?? '{}')).find(([x]) => x.endsWith('sync-item-${k}'))?.[1];
@@ -270,7 +271,10 @@ async function world(section) {
       const owed = () => js(`Object.keys(localStorage).filter((x) => x.startsWith('bmb:stream_pending')).map((x) => JSON.parse(localStorage.getItem(x))).reduce((n, x) => n + Object.values(x.buckets).reduce((a, b) => a + b, 0), 0)`);
       const before = await owed();
       plant(1, 1645); await d.open('/'); await lose('cold 99'); await pickUp(1); await js('window.__bar.length = 0; 1');
-      t.ok('it stops', await until(`${AU}.paused`, 20000)); await wait(1000);
+      t.ok('the bar says that it loads', await until(`/buffering/i.test(${BAR})`, 3000)); await d.shot('loads-bar');
+      await openFull(); t.ok('the full player too', await until(`[...document.querySelectorAll('h1')].some((h) => h.textContent === 'Sync item 1' && /buffering/.test(h.parentElement.textContent))`, 3000)); await d.shot('loads-full');
+      t.ok('it stops', await until(`${AU}.paused`, 20000)); await wait(1000); await d.shot('stopped-full');
+      await js(`document.querySelector('[aria-label*="inimize"], [aria-label*="ollapse"], [aria-label*="lose fullscreen"]')?.click(); 1`); await wait(600); await d.shot('stopped-bar');
       t.equal('nothing is heard', await js('window.__heard'), []);
       const after = await owed();
       t.ok('and nothing is counted or sent for it', before > 0 && after === before, `${before} -> ${after} msat`);
@@ -298,7 +302,7 @@ async function world(section) {
       t.ok('it says so', await until(`/Playback stopped at 27:/.test(document.body.innerText)`, 20000), await js(BAR));
       await wait(1000); const k = await kept(1);
       t.ok('it is paused at the place, and nothing is lost', (await js(`${AU}.paused`)) && k.t >= 1645 && k.download && !k.played && !k.heardEnd, JSON.stringify(k));
-      await lose(''); await press('/^Play$/'); await js('window.__bar.length = 0; 1'); await sounds('▶ again', 1648, { lost: 0 }); await never0('▶ again', 1648);
+      await d.shot('false-end'); await lose(''); await press('/^Play$/'); await js('window.__bar.length = 0; 1'); await sounds('▶ again', 1648, { lost: 0 }); await never0('▶ again', 1648);
     },
     async wronglength() {
       log('\nwronglength: a file that stops before its stated length, after a minute of play: that is its end');
@@ -308,13 +312,14 @@ async function world(section) {
       t.ok('it stops', await until(`window.__ends >= 2 && ${AU}.paused`, 30000), await js('String(window.__ends)'));
       await wait(1000); const k = await kept(1);
       t.ok('it is played to its end, and the download stays', k.played && !(k.t > 0) && k.download, JSON.stringify(k));
+      await d.open('/downloads'); await until(`/Sync item 1/.test(document.body.innerText)`, 8000); await d.shot('downloads');
       t.ok('no line of an error', !/Playback stopped/.test(await js('document.body.innerText')));
     },
     async resumebutton() {
       log('\nresumebutton: RESUME in the full player, while it is paused at 0:00 and while it plays');
       for (const plays of [false, true]) {
         await phone(); await setup(); await here(1, 1200, { download: true }); await reopen(); await lose('cold');
-        await bar(0); await tap(`document.querySelector('${MINI_BAR} [aria-label="Open fullscreen player"], ${MINI_BAR} button[aria-label*="ullscreen"]')`);
+        await bar(0); await openFull();
         const RES = `[...document.querySelectorAll('button')].find((b) => /resume 20:0/i.test(b.textContent))`;
         t.ok('the button is there', await until(`!!${RES}`, 8000));
         const PLAY = `[...document.querySelectorAll('[role="dialog"] button, button')].filter((b) => b.getAttribute('aria-label') === 'Play' && b.offsetParent && !b.closest('${MINI_BAR}'))[0]`;

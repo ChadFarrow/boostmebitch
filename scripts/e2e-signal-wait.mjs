@@ -455,6 +455,7 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   t.ok('…then the downloaded one plays', then !== null, await log());
   const left = async () => JSON.parse(await js(`localStorage.getItem('bmb:listen_queue:guest') ?? '[]'`)).map((i) => Number(i.episode.title.split(' ').at(-1)));
   t.equal('the item that waited is still in Up Next, below the last downloaded one', await left(), [11, 16, 0, 1]);
+  await untilSounds(8000); // before that the element still holds the item that waited
   await js(`(() => { const a = ${AU}; a.currentTime = a.duration - 1; return true; })()`);
   const second = await seconds(async () => (await nowK()) === 16, 15000);
   t.ok('…so the second downloaded one plays directly after the first, with no wait', second !== null && (await untilSounds(8000)) && !(await js(WAITS)), `${second} s; ${await log()}`);

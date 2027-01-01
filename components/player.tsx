@@ -983,12 +983,12 @@ export function Player() {
   // Mirror for the play/pause effect, which must not re-run on this.
   const stalledRef = useRef(false);
   stalledRef.current = stalled;
-  // A jump that is not done after half a second is said as any other wait.
+  // A jump that is not done after half a second is said as any other wait. It is not taken back in
+  // the moment between two tries.
   const jumping = useApp((s) => s.jumping && s.isPlaying);
   const [lateJump, setLateJump] = useState(false);
   useEffect(() => {
-    if (!jumping) { setLateJump(false); return; }
-    const t = setTimeout(() => setLateJump(true), 500);
+    const t = setTimeout(() => setLateJump(jumping), jumping ? 500 : 300);
     return () => clearTimeout(t);
   }, [jumping]);
 
@@ -2692,7 +2692,8 @@ export function Player() {
   // "the now playing bar moves up and down when songs change". From `sm:` it now
   // takes the show title's place on the second line, which is the same trade
   // the phone ladder makes (e2e:minibar).
-  const miniStalled = (stalled || lateJump || signal.shown) && !audioErr;
+  const loads = lateJump && isPlaying;
+  const miniStalled = (stalled || loads || signal.shown) && !audioErr;
   // Short, so it fits both lines it can land on without truncating — a
   // truncated instruction is not an instruction.
   // A rebuffer hold (B) plays on by itself, so it asks the listener to wait
@@ -3591,7 +3592,7 @@ export function Player() {
         pictureLoads={!!warmUrl || stillForSound}
         audioErr={audioErr}
         waiting={signal.shown}
-        loading={lateJump}
+        loading={loads}
         soundNote={soundNote?.full}
         // Not "ONLINE" beside "waiting for signal": the mark keeps its place, empty.
         playSource={signal.shown ? null : playSourceKind ?? null}
