@@ -44,6 +44,12 @@
 // The header must say 99% and 1% and name who shares the song, claim no share when the
 // show is not in the block, and the seven legs must be what they were.
 //
+// AND A LIVE SHOW THAT ENDS (2026-12-31). Section 6 lets the next item start under the open
+// window of a live one. Before Send the window is still the show's, and pays the show's own
+// block; after Send it stays with the song that it paid, and with the answer of the wallet.
+// A show with no block of its own names nobody between two songs: the window stays, says so,
+// and keeps SEND off until the next song is there.
+//
 // NOTHING HERE LEAVES THE MACHINE FOR MONEY OR FOR NOSTR. The wallet is a stub on
 // `local-relay.mjs`, every payee is a `type="node"` keysend through it, the note is
 // off (`bmb:share_nostr` = '0') and both signing routes are blocked — the script
@@ -76,7 +82,9 @@ const LIVE_GUID = 'e2e-live-boost';
 
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`SITE_NOSTR_SK= npm run build && SITE_NOSTR_SK= npm run start\`.`);
 const t = checker();
-const section = (s) => console.log(`\n${s}`);
+/** `ONLY=6` runs section 0 and that one; 5 needs 4 before it. */
+const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const section = (s) => { const on = !ONLY.length || ONLY.includes(s.split('.')[0]); if (on) console.log(`\n${s}`); return on; };
 
 // --- A stub NIP-47 wallet on a local relay ---------------------------------------------
 const relay = createRelay({ port: 0, log: null });
@@ -205,7 +213,8 @@ const song = (n) => ({
   remoteItem: { feedGuid: `e2e-feed-song-${n}`, itemGuid: `e2e-item-song-${n}` },
   value: { type: 'lightning', method: 'keysend', recipients: [{ name: `E2E song ${n} payee`, address: songPayee(n).address, type: 'node', split: 100 }] },
 });
-const onAir = { n: 1, polls: 0, split: null };
+// `bare`: the show has no block of its own. `gap`: no song is on the air.
+const onAir = { n: 1, polls: 0, split: null, bare: false, gap: false };
 // Section 5: the 2026-12-15 report. A live show played a song as its intro; its
 // block sent 91% of a 999-sat boost to the song (909 sats) and 9% to the show
 // (90), as the block said, while the listener believed they boosted the show.
@@ -286,7 +295,7 @@ on(async (m) => {
       onAir.polls += 1;
       await fulfillJson(requestId, channel.on
         ? { split: null, signal: 'none', value: MIXED_SHOW, liveStatus: 'live' }
-        : { split: onAir.split ?? song(onAir.n), signal: 'remote-item', value: SHOW_BLOCK, liveStatus: 'live' });
+        : { split: onAir.gap ? null : onAir.split ?? song(onAir.n), signal: onAir.gap ? 'none' : 'remote-item', value: onAir.bare ? null : SHOW_BLOCK, liveStatus: 'live' });
       return;
     }
     if (request.url.includes('/api/remote-item')) {
@@ -307,10 +316,12 @@ on(async (m) => {
         const base = data.episodes.find((e) => !e.liveStatus) ?? data.episodes[0];
         const live = { ...base, id: -990002, guid: LIVE_GUID, title: 'E2E live boost broadcast', liveStatus: 'live',
           liveStartTime: now - 600, liveEndTime: now + 3600, enclosureUrl: STREAM, enclosureType: 'audio/mpeg',
-          value: channel.on ? MIXED_SHOW : SHOW_BLOCK, valueTimeSplits: [] };
+          value: channel.on ? MIXED_SHOW : onAir.bare ? null : SHOW_BLOCK, valueTimeSplits: [] };
         delete live.liveValue;
         if (channel.on) live.liveValue = { uri: `http://127.0.0.1:${channelServer.address().port}/event?event_id=e2e`, protocol: 'socket.io' };
         data.episodes = [live, ...data.episodes.filter((e) => !e.liveStatus)];
+        if (onAir.music && data.podcast) data.podcast.medium = 'music';
+        if (onAir.bare && data.podcast) data.podcast.value = null;
       }
       await fulfillJson(requestId, data, responseStatusCode,
         (responseHeaders ?? []).filter((h) => !/^content-(length|encoding)$/i.test(h.name)));
@@ -430,8 +441,7 @@ t.ok('the player\'s BOOST is live once the track\'s payee is read',
   !!(await until(`() => { const b = document.querySelector('${PLAYER_BOOST}'); return b && !b.disabled; }`, 30000)));
 t.ok('the playing track has a ⏭ to the next track', !!(await until(`() => { const b = document.querySelector('${MINI_BAR} button[aria-label="Next track"]'); return b && !b.disabled; }`, 15000)));
 
-section('1. The next track starts while the modal is open, before Send');
-{
+if (section('1. The next track starts while the modal is open, before Send')) {
   t.ok('the modal opens from the player', await openPlayerBoost());
   const first = await modal();
   const titleA = first?.title;
@@ -474,8 +484,7 @@ section('1. The next track starts while the modal is open, before Send');
   t.equal('and no modal comes back for the new track', await modal(), null);
 }
 
-section('2. The next track starts while the leg is still going out');
-{
+if (section('2. The next track starts while the leg is still going out')) {
   const playing = await nowPlaying();
   t.ok('the modal opens on the track now playing', await openPlayerBoost());
   const titleB = (await modal())?.title;
@@ -535,8 +544,7 @@ section('2. The next track starts while the leg is still going out');
   t.equal('…and its close stepped back off its entry', await historyIndex(), indexMidSend - 1);
 }
 
-section('3. The track ENDS on its own while a failed leg waits for Retry');
-{
+if (section('3. The track ENDS on its own while a failed leg waits for Retry')) {
   // The reported path: a list that plays as tracks steps on when a track ends
   // (`stepOnEnd`), not on the listener's ⏭. And the case where seeing the result
   // matters most — a leg that did not go through, and the Retry that finishes it.
@@ -592,8 +600,24 @@ section('3. The track ENDS on its own while a failed leg waits for Retry');
   t.equal('and no modal comes back for the new track', await modal(), null);
 }
 
-section('4. A live show: the modal follows the song on air until Send, then keeps the one it paid');
-{
+// SHOTS=<dir>: the review gate's screenshots of the live header (the reviewers
+// open no browser, and a live block needs the stubs above). 390 × 844 at 3×
+// with the iPhone's insets, and 1280 × 800; the size goes back after.
+const shoot = async (name) => {
+  if (!process.env.SHOTS) return;
+  for (const [w, m] of [['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }],
+    ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+    await send('Emulation.setDeviceMetricsOverride', m);
+    await send('Emulation.setSafeAreaInsetsOverride', { insets: w === 'phone' ? { top: 59, left: 0, bottom: 34, right: 0 } : {} }).catch(() => {});
+    await wait(800);
+    const s = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(process.env.SHOTS, `${name}-${w}.png`), Buffer.from((s.result ?? s).data, 'base64'));
+  }
+  await send('Emulation.clearDeviceMetricsOverride');
+  await send('Emulation.setSafeAreaInsetsOverride', { insets: {} }).catch(() => {});
+};
+
+if (section('4. A live show: the modal follows the song on air until Send, then keeps the one it paid')) {
   /** Put song `n` on air and make the watcher read it now. */
   const putOnAir = async (n) => {
     onAir.n = n;
@@ -644,8 +668,7 @@ section('4. A live show: the modal follows the song on air until Send, then keep
   t.ok('a paid boost still closes itself', !!(await until(`() => !document.querySelector('[role="dialog"]')`, 8000)));
 }
 
-section('5. A live show: the sheet heads itself with the song on air, its share and its sats');
-{
+if (section('5. A live show: the sheet heads itself with the song on air, its share and its sats')) {
   const putOnAir = async (split) => {
     onAir.split = split;
     const before = onAir.polls;
@@ -673,22 +696,6 @@ section('5. A live show: the sheet heads itself with the song on air, its share 
       label: document.getElementById(d.getAttribute('aria-labelledby') ?? '')?.textContent ?? null,
     };
   })()`);
-  // SHOTS=<dir>: the review gate's screenshots of the live header (the reviewers
-  // open no browser, and a live block needs the stubs above). 390 × 844 at 3×
-  // with the iPhone's insets, and 1280 × 800; the size goes back after.
-  const shoot = async (name) => {
-    if (!process.env.SHOTS) return;
-    for (const [w, m] of [['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }],
-      ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
-      await send('Emulation.setDeviceMetricsOverride', m);
-      await send('Emulation.setSafeAreaInsetsOverride', { insets: w === 'phone' ? { top: 59, left: 0, bottom: 34, right: 0 } : {} }).catch(() => {});
-      await wait(800);
-      const s = await send('Page.captureScreenshot', { format: 'png' });
-      writeFileSync(join(process.env.SHOTS, `${name}-${w}.png`), Buffer.from((s.result ?? s).data, 'base64'));
-    }
-    await send('Emulation.clearDeviceMetricsOverride');
-    await send('Emulation.setSafeAreaInsetsOverride', { insets: {} }).catch(() => {});
-  };
   t.ok('the report\'s song comes on air', await putOnAir(REPORT_SONG));
   t.ok('the modal opens from the player', await openPlayerBoost());
   await setAmount(999);
@@ -783,7 +790,91 @@ section('5. A live show: the sheet heads itself with the song on air, its share 
   channel.on = false;
 }
 
-section('6. Nothing left the machine');
+if (section('6. A live show hands over to the next item while its boost window is open')) {
+  const dialogText = async () => String((await js(`document.querySelector('[role="dialog"]:not([data-fullscreen-player])')?.innerText ?? 'no window'`))).replace(/\s+/g, ' ');
+  const putOnAir = async (n) => { onAir.n = n; const before = onAir.polls; await js(`window.bmbLive?.().poll()`); return untilNode(() => onAir.polls > before, 10000); };
+  /** From the show's own page, so that the player has its rows to go on with. */
+  const playLive = async () => {
+    await js(`(() => { addEventListener('pagehide', () => { try { localStorage.removeItem('bmb:now_playing'); localStorage.removeItem('bmb:live_last'); } catch {} }); })()`);
+    await send('Page.navigate', { url: `${APP}/?podcast=${HGH}` });
+    const ROW = `[...document.querySelectorAll('li button[data-row-play]')].find((b) => b.closest('li').innerText.includes('E2E live boost broadcast'))`;
+    if (!(await until(`() => !!${ROW}`, 30000))) return false;
+    await js(`${ROW}.click()`);
+    await until(`() => { const a = document.querySelector('${MINI_BAR} audio'); return !!a && a.src === ${JSON.stringify(STREAM)} && !a.paused && a.readyState >= 3; }`, 30000);
+    return putOnAir(1);
+  };
+  /** The broadcast ends: its stream does, and a feed of music goes on with the next track. */
+  const handsOver = async () => {
+    await js(`document.querySelector('${MINI_BAR} audio').dispatchEvent(new Event('ended'))`);
+    return !!(await until(`() => document.querySelector(${JSON.stringify(MINI_BAR)})?.innerText.includes('E2E live boost broadcast') === false`, 15000));
+  };
+
+  onAir.music = true;
+  t.ok('the live item plays', await playLive());
+  t.ok('the modal opens from the player', await openPlayerBoost());
+  await setAmount(100);
+  await until(`() => document.querySelector('[role="dialog"]')?.innerText.includes('E2E song 1 payee')`, 15000);
+  t.ok('the show ends before Send, and the next item plays', await handsOver(), await nowPlaying());
+  await wait(1500);
+  let text = await dialogText();
+  t.ok('the window is still the live show\'s', text.includes('E2E live'), text.slice(0, 400));
+  t.ok('...and names the show\'s own payee, no song', text.includes('E2E show') && !text.includes('E2E song 1 payee'), text.slice(0, 600));
+  const first = wallet.pays.length;
+  t.ok('Send is pressed', await pressDialogButton('/send 100 sat/i'));
+  await untilNode(() => wallet.pays.length > first, 15000);
+  t.equal('it pays the show', wallet.pays.slice(first).map(decodePay).map((l) => [l.pubkey, l.sats, l.boostagram?.episode_guid]), [[payeeFor(90).address, 100, LIVE_GUID]]);
+
+  t.ok('the live item plays again', await playLive());
+  t.ok('the modal opens from the player', await openPlayerBoost());
+  await setAmount(100);
+  await until(`() => document.querySelector('[role="dialog"]')?.innerText.includes('E2E song 1 payee')`, 15000);
+  wallet.hold = true;
+  const before = wallet.pays.length;
+  t.ok('Send is pressed', await pressDialogButton('/send 100 sat/i'));
+  t.ok('the leg reaches the wallet, which does not answer yet', await untilNode(() => wallet.held.length === 1, 15000));
+  t.ok('the show ends, and the next item plays', await handsOver(), await nowPlaying());
+  await wait(1500);
+  text = await dialogText();
+  t.ok('the window stays, with the song that is being paid', text.includes('E2E song 1 payee') && /sending/i.test(text), text.slice(0, 400));
+  releaseWallet();
+  t.ok('...and says that it went out', !!(await until(`() => document.querySelector('[role="dialog"]')?.innerText.toLowerCase().includes('lightning: 1/1 sent')`, 10000)), await dialogText());
+  t.ok('...then closes itself', !!(await until(`() => !document.querySelector('[role="dialog"]:not([data-fullscreen-player])')`, 8000)));
+  t.equal('one payment went out', wallet.pays.length - before, 1);
+
+  const sendIsOn = () => js(`(() => { const b = [...document.querySelectorAll('[role="dialog"] button')].find((x) => /^send 100 sat/i.test(x.textContent.trim())); return b ? !b.disabled : 'no SEND'; })()`);
+  onAir.bare = true;
+  t.ok('a show with no block of its own plays', await playLive());
+  t.ok('the modal opens from the player', await openPlayerBoost());
+  await setAmount(100);
+  await until(`() => document.querySelector('[role="dialog"]')?.innerText.includes('E2E song 1 payee')`, 15000);
+  onAir.gap = true;
+  await putOnAir(1);
+  await wait(1500);
+  text = await dialogText();
+  t.ok('no song is on the air: the window stays, and says that nobody can be paid', text.includes('E2E live') && /names nobody to pay/i.test(text) && !text.includes('E2E song 1 payee'), text.slice(0, 600));
+  t.equal('...with SEND off', await sendIsOn(), false);
+  await shoot('live-nobody');
+  onAir.gap = false;
+  await putOnAir(2);
+  t.ok('the next song: the window names it', !!(await until(`() => document.querySelector('[role="dialog"]')?.innerText.includes('E2E song 2 payee')`, 10000)), await dialogText());
+  t.ok('...and says no more that nobody can be paid', !/names nobody to pay/i.test(await dialogText()), await dialogText());
+  const third = wallet.pays.length;
+  t.ok('Send is pressed', await pressDialogButton('/send 100 sat/i'));
+  await untilNode(() => wallet.pays.length > third, 15000);
+  t.equal('it pays that song', wallet.pays.slice(third).map(decodePay).map((l) => [l.pubkey, l.sats]), [[songPayee(2).address, 100]]);
+  await until(`() => !document.querySelector('[role="dialog"]:not([data-fullscreen-player])')`, 10000);
+
+  t.ok('the modal opens once more', await openPlayerBoost());
+  await setAmount(100);
+  t.ok('the show ends, and the next item plays', await handsOver(), await nowPlaying());
+  await wait(1500);
+  text = await dialogText();
+  t.ok('the window stays with the show, which names nobody', text.includes('E2E live') && /names nobody to pay/i.test(text), text.slice(0, 600));
+  t.equal('...with SEND off', await sendIsOn(), false);
+  onAir.bare = false;
+}
+
+section('7. Nothing left the machine');
 t.equal('no signing route was asked', signingAsked, []);
 t.ok('every leg went to a stub payee', wallet.pays.every((p) => /^02(\d\d)\1{31}$/.test(decodePay(p).pubkey ?? '')), JSON.stringify(wallet.pays.map((p) => decodePay(p).pubkey)));
 

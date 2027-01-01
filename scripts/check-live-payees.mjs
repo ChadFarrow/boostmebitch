@@ -171,6 +171,11 @@ check(keepers.join() === 'lib/nostr/live-streams.ts', 'one file reads and writes
 const OFF_PROFILE = /\blud(?:16|06):\s*[\w.?!]*\bprofile\b/;
 const openers = sources.filter((f) => /<ZapDialog\s/.test(readFileSync(f, 'utf8')));
 check(openers.length === 3 && !openers.some((f) => OFF_PROFILE.test(readFileSync(f, 'utf8'))), 'the three ⚡ zaps read the address, and take none off a card', openers.join(', '));
+// A window that pays goes with the list that draws it, so a list opens it in the layout
+// (docs/money-boosts.md, "A window that a list opened").
+const BOOSTS = ['components/episode-detail-view.tsx', 'components/pay-windows.tsx', 'components/player.tsx'];
+const drawers = sources.filter((f) => /<(?:BoostModal|NoteZap)\s/.test(readFileSync(f, 'utf8'))).sort();
+check(drawers.join() === BOOSTS.join(), 'no list draws a boost window of its own: `openPayWindow` opens it', drawers.join(', '));
 const card = readFileSync('components/note-zap.tsx', 'utf8');
 const offCard = card.replace('lud16, lud06 }}', 'lud16: profile?.lud16, lud06: profile?.lud06 }}');
 check(offCard !== card && OFF_PROFILE.test(offCard), 'mutant: the address of the card is caught');

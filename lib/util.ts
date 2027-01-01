@@ -4157,8 +4157,8 @@ export function episodeWithoutValue(e: Episode): Episode {
  * Whether BOOST is open for this item, and what to say when it is not.
  *
  * ONE answer for every surface that shows a BOOST button or opens
- * `<BoostModal>` — the modal asserts `value!` on the assumption that whoever
- * opened it asked this same question. The mini-bar used to ask a different
+ * `<BoostModal>` — a window with nobody to pay can only say so, with SEND off, so
+ * whoever opens it asks this question first. The mini-bar used to ask a different
  * one (`hasValueRecipients(episode.value)`) while the fullscreen player asked
  * `payableValue`, so an episode whose block comes from its show got an ENABLED
  * fullscreen BOOST that opened nothing, because `<Player>` gated the modal's

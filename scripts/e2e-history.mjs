@@ -522,10 +522,10 @@ t.ok('Cancel closed the boost modal', await F.until(`${DIALOGS} === 0`, 5000));
 await wait(500);
 t.equal('…stepping back off its entry', [await index(F), await F.behind()], [fIndex, fBehind]);
 
-// With a wallet and no account the header has one button, "◆ Sign in", and it opens the modal itself:
-// the menu with "Sign in with Nostr" is for a visitor with neither (`<AuthControl>`).
-const signIn = `[...document.querySelectorAll('header button')].find((b) => /^◆\\s*Sign in$/.test(b.textContent.trim()))`;
-t.ok('◆ Sign in was there to press', await F.click(signIn));
+// With no account the header has the menu "Sign in ▾" (`<AuthControl>`), and its first row opens the modal.
+const signIn = `[...document.querySelectorAll('header button')].find((b) => /Sign in/.test(b.textContent))`;
+const signInRow = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`;
+t.ok('Sign in was there to press', await F.click(signIn) && await F.until(`!!${signInRow}`, 5000) && await F.click(signInRow));
 t.ok('the sign-in modal opened', await F.until(`${DIALOGS} === 1`, 5000));
 await wait(300);
 await F.step(-1);
