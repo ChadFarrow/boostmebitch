@@ -31,6 +31,8 @@ const plain = createServer(async (req, res) => {
 });
 await new Promise((r) => plain.listen(0, '127.0.0.1', r));
 const NO_RANGE = { ...item(SHOW, 3), enclosureUrl: `http://127.0.0.1:${plain.address().port}/a.wav` };
+/** Videos: their <video> loses each jump with `cold 99 video`. */
+const VIDEOS = [4, 5].map((k) => ({ ...item(SHOW, k), enclosureType: 'video/mp4' }));
 const CARD = `[...document.querySelectorAll('[data-other-device]')].find((c) => c.checkVisibility({ visibilityProperty: true }))`;
 
 /** THE PHONE'S OWN LOG (#1171, 2027-01-01, a downloaded episode, `cold`), line by line:
@@ -64,7 +66,11 @@ const IPHONE = `
     const say = (el, ...types) => setTimeout(() => { for (const x of types) el.dispatchEvent(new Event(x)); }, 10);
     Object.defineProperty(P, 'currentTime', { ...ct, get() { return stuck.get(this)?.t ?? lie.get(this) ?? ct.get.call(this); }, set(v) {
       if (/^end/.test(mode())) { ct.set.call(this, v); return; }
-      if (this instanceof HTMLAudioElement && /cold/.test(mode())) {
+      if (/^else/.test(mode()) && this.src.startsWith('blob:')) { // the browser's own seeked, canplay and playing, at 30 s
+        left ??= Number(/\\d+/.exec(mode())[0]);
+        if (left > 0) { left -= 1; window.__lost.push('else:' + Math.round(v)); ct.set.call(this, 30); return; }
+      }
+      if (this instanceof (/video/.test(mode()) ? HTMLVideoElement : HTMLAudioElement) && /cold/.test(mode())) {
         left ??= Number(/\\d+/.exec(mode())?.[0] ?? 0);
         const s = stuck.get(this);
         if (s && Math.abs(v - s.t) < 1) { window.__lost.push('dropped:' + Math.round(v)); stuck.set(this, { t: 0, open: false }); say(this, 'seeking', 'timeupdate', 'seeked'); return; }
@@ -100,7 +106,7 @@ async function world(section) {
   const lines = []; const t = checker((l) => lines.push(l)); const log = (l) => lines.push(l);
   const relay = createRelay({ port: 0, log: null });
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
-  const rows = [...ROWS, NO_RANGE];
+  const rows = [...ROWS, NO_RANGE, ...VIDEOS];
   const d = await openDevice(browser, { name: 'phone', width: Number(process.env.WIDTH) || 390, signerRelay: RELAY, source: `${IPHONE}
       if (localStorage.getItem('e2e:wallet')) { ${PICK_WEBLN}
         window.webln = { enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${payee(99)}' }, methods: ['keysend', 'getBalance'] }), getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
@@ -148,7 +154,7 @@ async function world(section) {
     t.ok(`${what}: it plays at the place, with sound`, !r.paused && !r.muted && r.real >= sec - 3 && r.real < sec + 25, said);
     t.ok(`${what}: the bar says where the sound is`, Math.abs((await place()) - (await js(`window.__real(${AU})`))) < 2.5, said);
     if (local !== undefined) t.equal(`${what}: the file on the phone`, r.blob, local);
-    if (t.fails && process.env.LOG) log(r.log.join('\n'));
+    if ((t.fails && process.env.LOG) || process.env.LOG === '2') log(r.log.join('\n'));
   }
   const IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
   const phone = () => d.send('Emulation.setUserAgentOverride', { userAgent: IOS, platform: 'iPhone' });
@@ -280,7 +286,40 @@ async function world(section) {
       t.ok('and nothing is counted or sent for it', before > 0 && after === before, `${before} -> ${after} msat`);
       t.ok('it says so', /Couldn't get to 27:25/.test(await js('document.body.innerText')), await js(BAR));
       await never0('PICK UP', 1645);
-      await lose(''); await press('/^Play$/'); await sounds('▶ again', 1645, { lost: 0 });
+      // The network goes away: the download must play, also when its jump was lost before.
+      await lose(''); await d.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await press('/^Play$/'); await sounds('▶ again, with no network', 1645, { local: true, lost: 0 });
+    },
+    async coldzero() {
+      log('\ncoldzero: PICK UP of an item that stands in the bar with no place of its own');
+      await phone(); await setup(); await here(1, 1, { download: true });
+      // On a page with no player: the player writes its place when its page closes.
+      await d.send('Page.navigate', { url: `${await js('location.origin')}/manifest.webmanifest` }); await wait(1500);
+      await js(`(() => { localStorage.removeItem('bmb:resume'); const k = 'bmb:now_playing'; localStorage.setItem(k, localStorage.getItem(k).replace(/"(positionSec|position|t)":[\\d.]+/g, '"$1":0')); return 1; })()`);
+      plant(1, 1645); await d.open('/'); await lose('cold'); await pickUp(1); await js('window.__bar.length = 0; 1');
+      await sounds('PICK UP', 1645, { local: true, lost: 0 }); await never0('PICK UP', 1645);
+      t.equal('no jump is lost for it', await js('window.__lost'), []);
+    },
+    async misplaced() {
+      log('\nmisplaced: the file on the phone answers the jump at another place: that is one lost jump, not three');
+      await setup(); await here(1, 1200, { download: true }); await reopen(); await lose('else 1'); await press('/^Play$/'); await js('window.__bar.length = 0; 1');
+      await sounds('▶', 1203, { local: false, lost: 1 });
+      t.equal('it is told once', await js(`JSON.parse(localStorage.getItem('bmb:plog:device')).filter((x) => /seek.lost/.test(x)).length`), 1);
+    },
+    async videolost() {
+      log('\nvideolost: a video whose jumps are all lost, then another video: it is heard');
+      const VI = `document.querySelector('${MINI_BAR} video, video')`;
+      const tapRow = (k) => tap(`${ROW(k)}.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`);
+      const plays = (ms) => until(`!!${VI} && !${VI}.paused && ${VI}.readyState > 2 && window.__real(${VI}) > 0.3`, ms);
+      await setup(); await d.open(`/?podcast=${SHOW.podcastGuid}`); await until(`!!${ROW(4)}`, 20000); await wait(500);
+      await tapRow(4); t.ok('the video plays', await plays(15000), await js(BAR));
+      await bar(300); await wait(3000); await press('/^Pause$/'); await wait(2500);
+      await d.open(`/?podcast=${SHOW.podcastGuid}`); await until(`!!${ROW(5)} && /Sync item 4/.test(${BAR})`, 20000); await wait(1000);
+      await lose('cold 99 video'); await press('/^Play$/');
+      t.ok('it stops, and says so', await until(`/Couldn't get to 5:0/.test(document.body.innerText)`, 30000), `${await js(BAR)} ${await js('JSON.stringify(window.__lost)')}`);
+      await lose(''); await tapRow(5);
+      t.ok('the next video plays', await plays(15000), await js(BAR)); await wait(500);
+      t.equal('...with sound', await js(`${VI}.muted`), false);
     },
     async falseend() {
       log('\nfalseend: a whole download says that it ended, 170 ms after its start in the middle (#1172)');
@@ -347,7 +386,7 @@ async function world(section) {
   return t.fails;
 }
 
-const fails = await runWorlds(['same', 'download', 'reload', 'other', 'otherdownload', 'plain', 'scrub', 'stubborn', 'never', 'cold', 'coldplay', 'coldstream', 'coldfall', 'coldnever', 'falseend', 'falseends', 'wronglength', 'resumebutton', 'norange'], world);
+const fails = await runWorlds(['same', 'download', 'reload', 'other', 'otherdownload', 'plain', 'scrub', 'stubborn', 'never', 'cold', 'coldplay', 'coldstream', 'coldfall', 'coldnever', 'coldzero', 'misplaced', 'videolost', 'falseend', 'falseends', 'wronglength', 'resumebutton', 'norange'], world);
 console.log(fails ? `\n${fails} sound-place check(s) FAILED.` : '\nAll sound-place checks passed.');
 closeHost(); plain.closeAllConnections(); plain.close();
 await exit(fails ? 1 : 0);

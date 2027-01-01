@@ -154,8 +154,8 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
   let running = false;
   let disposed = false;
   let held = false;
-  // The source loads again for this seek: the silence then goes on to the next helper.
-  let handsOn = false;
+  // `onLost` was told. `seeked`, `canplay` and `playing` come together, and it is one lost jump.
+  let told = false;
   let watch: ReturnType<typeof setInterval> | undefined;
   const onPlay = () => { played = true; running = true; };
   const onPause = () => { running = false; };
@@ -177,7 +177,7 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     for (const ev of SEEK_EVENTS) el.removeEventListener(ev, seekToStart);
     el.removeEventListener('seeking', onSeeking);
     document.removeEventListener('visibilitychange', onHide);
-    if (!handsOn) silence(el, false);
+    silence(el, false); // also in `dispose`: no source inherits it, or it plays silent and sats count
   };
   const there = (by = LANDED_SEC) => Math.abs(el.currentTime - startAt) < by;
   /** Looks at a seek that was sent, for as long as the element means to play. */
@@ -194,12 +194,11 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     logPlayback('seek.lost', { el: tag, why, sk: el.seeking ? 1 : 0, at: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
     // The silence stays: whoever is told stops the element, or gives it its file again.
     clearInterval(watch);
-    if (onLost) { handsOn = true; onLost(startAt); } else done();
+    if (onLost) { told = true; onLost(startAt); } else done();
   };
   const send = (ev: string) => {
     sent = true;
     soft = false;
-    handsOn = false;
     logPlayback('seek.start', { el: tag, ev, rs: el.readyState, heard: el.played.length ? 1 : 0, len: Math.floor(el.duration || 0), from: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
     el.currentTime = startAt;
   };
@@ -208,9 +207,11 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     if (e.type === 'pause') {
       // ▶ makes a seek that did not end again: a lost one is still open then.
       if (sent) { sent = false; clearInterval(watch); }
+      told = false;
       jumping(false);
       return;
     }
+    if (told) return;
     if (soft) {
       if (e.type === 'seeked' && there()) return done();
       if (e.type !== 'play') return;
@@ -238,6 +239,7 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     look();
   }
   function onSeeking() {
+    if (held || told) return; // the source loads again
     if ((sent || soft) && there()) return;
     // Every control of this page goes through `retarget`. Only a <video> can have buttons that are
     // not ours, so on the <audio> this `seeking` is the element's own, and the place stands.
@@ -264,7 +266,7 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     const atOnce = el.paused && played && (landed || soft) && !starts;
     if (landed) { landed = false; arm(); }
     startAt = t;
-    handsOn = false;
+    told = false;
     // The seek that is open goes there already: a second one would end it at 0 (WebKit).
     if (sent && !el.paused && el.seeking && there(NOW_SEC)) return true;
     sent = false;
@@ -286,6 +288,6 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
   // inside the buffer may fire no `canplay`/`playing` to mark it landed (review of #931).
   const target = () => (disposed || landed || soft || (!el.paused && el.readyState >= HAVE_METADATA) ? null : startAt);
   const waits = () => !disposed && !landed && !soft;
-  const hold = () => { held = handsOn = true; clearInterval(watch); jumping(true); silence(el, true); };
+  const hold = () => { held = true; clearInterval(watch); jumping(true); silence(el, true); };
   return Object.assign(dispose, { hold, retarget, target, waits, now: () => seekToStart({ type: 'now' }) });
 }

@@ -187,7 +187,7 @@ export async function getPartsObjectUrl(key: string, run: string, sizeBytes: num
   const reads = Promise.allSettled(rows.map((r) => r.blob.slice(0, 1).arrayBuffer()));
   const got = await Promise.race([reads, new Promise<null>((r) => { setTimeout(() => r(null), 1000); })]);
   const bad = got ? got.filter((r) => r.status === 'rejected' || r.value.byteLength !== 1).length : undefined;
-  logPlayback('dl.read', { parts: rows.length, bad: bad ?? 'late', bytes: sizeBytes, ms: Math.round(performance.now() - began) });
+  logPlayback('dl.read', { parts: rows.length, bad: bad ?? 'late', mb: Math.round(sizeBytes / 1e6), ms: Math.round(performance.now() - began) });
   if (bad) throw new Error('a part of the download cannot be read');
   return URL.createObjectURL(new Blob(rows.map((r) => r.blob), { type }));
 }

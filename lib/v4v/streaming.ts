@@ -2121,7 +2121,8 @@ function tick() {
 
   // A WAIT FOR THE SIGNAL IS SILENCE UNDER `isPlaying` (`useSignalWait`): nothing is
   // counted and nothing is sent, because a payment needs the same network.
-  // So is a jump that is not done (`jumping`): a place that the bar names and nobody hears.
+  // Nothing is counted either while a jump is not done (`jumping`): the bar names a place that
+  // nobody hears. Sats that were heard before it may go out.
   const playing = st.isPlaying && !st.signalWait && !st.jumping;
   // A split load that failed or came back incomplete is asked again while the
   // item plays (finding 8). Sats accrued before it lands stay with the host.

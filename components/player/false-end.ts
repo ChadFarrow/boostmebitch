@@ -6,7 +6,6 @@ import { useEffect } from 'react';
  *  when a second source stops at the same place. */
 const EARLY_SEC = 30;
 const HEARD_SEC = 60;
-const AGAIN_MS = 60_000;
 
 /** The length that each element said for its source BEFORE it ended. */
 const lengths = new WeakMap<HTMLMediaElement, number>();
@@ -18,7 +17,8 @@ export function useLengths(): void {
       const el = e.target;
       if (!(el instanceof HTMLMediaElement)) return;
       if (e.type === 'emptied') lengths.delete(el);
-      else if (!el.ended && Number.isFinite(el.duration) && el.duration > 0) lengths.set(el, el.duration);
+      // A length that is the place itself is what a false end leaves behind.
+      else if (!el.ended && Number.isFinite(el.duration) && el.duration > el.currentTime + 1) lengths.set(el, el.duration);
     };
     const on = ['emptied', 'loadedmetadata', 'durationchange', 'timeupdate'];
     for (const t of on) document.addEventListener(t, note, true);
@@ -43,15 +43,15 @@ export function endsEarly(el: HTMLMediaElement | null, feedSec: number | undefin
   return short > EARLY_SEC && !(feedSec && feedSec - el.currentTime <= EARLY_SEC);
 }
 
-export interface EarlyEnd { key: string; at: number; ms: number; heard: number }
+export interface EarlyEnd { key: string; at: number; heard: number }
 
 /**
- * What a false end does. `again`: the source loads again at that place. The second time there
- * within a minute: `real` when the first one had played for a while (the file does stop here, and
+ * What a false end does. `again`: the source loads again at that place. The second time there,
+ * however much later (a host without ranges plays it all from 0:00 again): `real` when the first one had played for a while (the file does stop here, and
  * its stated length is wrong), else `stop`, with a line that says so.
  */
 export function earlyEndStep(was: EarlyEnd | null, now: EarlyEnd): 'again' | 'real' | 'stop' {
-  if (!was || was.key !== now.key || now.ms - was.ms > AGAIN_MS || Math.abs(now.at - was.at) > EARLY_SEC) return 'again';
+  if (!was || was.key !== now.key || Math.abs(now.at - was.at) > EARLY_SEC) return 'again';
   return was.heard >= HEARD_SEC ? 'real' : 'stop';
 }
 

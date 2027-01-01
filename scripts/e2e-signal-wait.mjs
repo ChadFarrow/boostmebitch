@@ -44,6 +44,7 @@ const section = (n, name) => {
 // at 8 KB/s never starts at the pace it plays.
 const SECONDS = 900;
 const RATE = 192_000;
+const BOTH = 120;
 const SHORT = 30; // a downloadable song: sent at once
 // Section 14: the same silence at 192 kHz. A block of 32 KB is 43 ms of it, so the element knows the
 // length of the file well before it has the 200 ms of sound that it needs to play.
@@ -83,7 +84,7 @@ const host = createServer((req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   if (u.pathname === '/gone.wav') { res.writeHead(404, cors); res.end('gone'); return; }
   if (u.pathname === '/text.wav') { res.writeHead(200, { ...cors, 'content-type': 'audio/mpeg' }); res.end('this is not audio '.repeat(200)); return; }
-  const secs = u.pathname === '/short.wav' ? SHORT : SECONDS;
+  const secs = u.pathname === '/short.wav' ? SHORT : u.pathname === '/both.wav' ? BOTH : SECONDS;
   const size = 44 + RATE * wide * secs;
   const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
   const live = u.pathname === '/live.wav';
@@ -94,7 +95,8 @@ const host = createServer((req, res) => {
     ...(live ? {} : { 'accept-ranges': 'bytes', 'content-length': to - from + 1 }),
     ...(m && !live ? { 'content-range': `bytes ${from}-${to}/${size}` } : {}),
   });
-  if (u.pathname === '/short.wav') { res.end(bytes(secs, from, to + 1)); return; }
+  // `both`: the element gets it at the speed of play, a download gets it at once.
+  if (u.pathname === '/short.wav' || (u.pathname === '/both.wav' && req.headers['sec-fetch-dest'] === 'empty')) { res.end(bytes(secs, from, to + 1)); return; }
   open.add(req.socket);
   const t0 = Date.now();
   let at = from;
@@ -138,6 +140,7 @@ const item = (show, k, file, extra = {}) => ({
 });
 const EPISODES = [item(SHOW, 0, 'a.wav'), item(SHOW, 1, 'a.wav'), item(SHOW, 2, 'gone.wav'), item(SHOW, 3, 'slow.wav'), item(SHOW, 4, 'weak.wav')];
 const TRACKS = [item(ALBUM, 10, 'a.wav'), item(ALBUM, 11, 'short.wav', { duration: SHORT }), item(ALBUM, 12, 'gone.wav'), item(ALBUM, 13, 'a.wav'), item(ALBUM, 14, 'text.wav'), item(ALBUM, 15, 'a.wav'), item(ALBUM, 16, 'short.wav', { duration: SHORT })];
+const STREAMED = item(ALBUM, 17, 'both.wav', { duration: BOTH });
 const WINDOW = { startTime: 300, duration: 590, remotePercentage: 100, remoteItem: { feedGuid: ALBUM_GUID, itemGuid: TRACKS[0].guid } };
 const LIVE = item(SHOW, 30, 'live.wav', { liveStatus: 'live', duration: 0 });
 
@@ -146,6 +149,7 @@ const { send, js, until, on } = page;
 const pageErrors = [];
 let probes = 0;
 let liveItem = false;
+let streamed = false; // the end of section 7
 let songWindow = false; // section 13
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
@@ -167,7 +171,7 @@ on(async (m) => {
     if (!up) { await send('Fetch.failRequest', { requestId, errorReason: 'ConnectionFailed' }); return; }
     const album = (u.searchParams.get('guid') ?? u.searchParams.get('podcastGuid') ?? '') === ALBUM_GUID || u.searchParams.get('id') === String(ALBUM.id);
     if (u.pathname === '/api/by-guid') { await json({ podcast: album ? ALBUM : SHOW }); return; }
-    if (u.pathname === '/api/feed') { await json({ podcast: album ? ALBUM : SHOW, episodes: album ? TRACKS : liveItem ? [LIVE, ...EPISODES] : songWindow ? [{ ...EPISODES[0], valueTimeSplits: [WINDOW] }] : EPISODES }); return; }
+    if (u.pathname === '/api/feed') { await json({ podcast: album ? ALBUM : SHOW, episodes: album ? (streamed ? [...TRACKS, STREAMED] : TRACKS) : liveItem ? [LIVE, ...EPISODES] : songWindow ? [{ ...EPISODES[0], valueTimeSplits: [WINDOW] }] : EPISODES }); return; }
     if (u.pathname === '/api/value-splits') {
       await json({ splits: songWindow ? [{ ...WINDOW, title: 'Window song', value }] : [] });
       return;
@@ -460,6 +464,24 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   const second = await seconds(async () => (await nowK()) === 16, 15000);
   t.ok('…so the second downloaded one plays directly after the first, with no wait', second !== null && (await untilSounds(8000)) && !(await js(WAITS)), `${second} s; ${await log()}`);
   t.equal('…and is on top', await left(), [16, 0, 1]);
+
+  // It streams, and its download is done meanwhile: a lost signal is no reason to wait.
+  back();
+  streamed = true;
+  await openShow(ALBUM_GUID);
+  await playAt(17, 40);
+  const ROW = `[...document.querySelectorAll('li')].find((li) => [...li.querySelectorAll('*')].some((n) => n.textContent.trim() === 'Signal item 17') && li.querySelector('button[aria-label^="More actions for "]'))`;
+  await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
+  await until(`!!document.querySelector('[role="menu"]')`, 5000);
+  await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
+  t.ok('song 17 is downloaded while it streams', await until(`/✓ downloaded/.test(${ROW}?.textContent ?? '')`, 30000), await js(`${ROW}?.textContent`));
+  t.equal('…and still streams', await js(`${AU}.src.startsWith('blob:')`), false);
+  const was = await at();
+  lose();
+  t.ok('with no signal it goes on from the file', await until(`${AU}.src.startsWith('blob:')`, 30000) && await untilSounds(8000), await log());
+  t.ok('…at its place', (await at()) >= was - 2.5, `${was} ${await at()}`);
+  streamed = false;
+  back();
 }
 
 // ---------------------------------------------------------------------------

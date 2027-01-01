@@ -460,6 +460,15 @@ export function Player() {
    * (one Cache API entry) shows the error as before.
    */
   const localFailedKey = useRef<string | null>(null);
+  /** The download whose ONE next load comes from the network (`onLostJump`, `earlyEnd`): every
+   *  later load takes the file again, which plays with no signal. */
+  const streamOnce = useRef<string | null>(null);
+  const skipsFile = (key: string) => {
+    const once = streamOnce.current === key && navigator.onLine;
+    streamOnce.current = null;
+    if (localFailedKey.current !== key) localFailedKey.current = null;
+    return once || localFailedKey.current === key;
+  };
   /**
    * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
    * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
@@ -790,7 +799,7 @@ export function Player() {
   const silentLoad = useRef(false);
   /** The last `ended` that was none (`earlyEnd`). */
   const earlyEndAt = useRef<EarlyEnd | null>(null);
-  /** The line below is on screen: the next ▶ takes it away, which loads no source again. */
+  /** The line below is on screen: the next ▶ takes it away. */
   const saysLost = useRef(false);
   const sayLost = (line: string) => {
     saysLost.current = true;
@@ -807,7 +816,7 @@ export function Player() {
       lostAt.current = { key, ms: Date.now(), n };
       silentLoad.current = true;
       // A download comes from the network this once: its bytes may be what cannot be read.
-      if (localSrcRef.current && navigator.onLine) localFailedKey.current = key;
+      if (localSrcRef.current && navigator.onLine) streamOnce.current = key;
       setReloadNonce((n) => n + 1);
       return;
     }
@@ -1296,8 +1305,8 @@ export function Player() {
         // as the audio branch below, where each is explained: no wait when nothing is
         // downloaded, and a parts file that the element refused streams once. A download
         // that is the item's SOUND (`holdsSound`) has no picture: a press on Video streams it.
-        const localFailed = !!ep && localFailedKey.current === epKey(ep);
-        if (!localFailed) localFailedKey.current = null;
+        const localFailed = !!ep && skipsFile(epKey(ep));
+        silentLoad.current = false;
         const localKey = !ep || localFailed || !mainFileIsVideo(ep) || downloadManager.holdsSound(ep) ? null : downloadManager.localKeyFor(ep);
         if (taken) {
           // It plays already, at the place, and it is heard (`usePictureReturn`).
@@ -1713,8 +1722,9 @@ export function Player() {
     // A live stream is never downloaded, so it never waits on hydration. A
     // parts download the element just refused streams this once
     // (`localFailedKey`); any other episode clears the mark.
-    const localFailed = localFailedKey.current === epKey(episode);
-    if (!localFailed) localFailedKey.current = null;
+    const localFailed = skipsFile(epKey(episode));
+    const quiet = silentLoad.current;
+    silentLoad.current = false;
     // A copy that is the VIDEO, in a browser that cannot play its sound: the audio file.
     const muteCopy = videoIsMute && soundUrl !== episode.enclosureUrl && !downloadManager.holdsSound(episode);
     const localKey = isHlsUrl(episode.enclosureUrl) || localFailed || muteCopy ? null : downloadManager.localKeyFor(episode);
@@ -1729,8 +1739,7 @@ export function Player() {
       setPlaySource(null);
       // ▶ plays the element in the press, and it still holds the item that stood paused here, or
       // the file whose jump was lost: not a moment of that (e2e:soundplace, otherdownload).
-      if (el.paused || silentLoad.current) silence(el, true);
-      silentLoad.current = false;
+      if (el.paused || quiet) silence(el, true);
       logPlayback('src.wait', { el: 'a', why: localKey === undefined ? 'hydrating' : 'local', item: playbackItemId(episode) });
       void (localKey === undefined
         ? downloadManager.resolveSource(episode)
@@ -1902,6 +1911,9 @@ export function Player() {
     media: () => (isVideoRef.current ? video.current : audio.current),
     url: videoUrl ?? soundUrl,
     isHlsRef, isLiveRef, pendingLocalSrc,
+    onPhone: () => !!current && !isVideo && !localSrcRef.current && localFailedKey.current !== epKey(current.episode)
+      && !(videoIsMute && soundUrl !== current.episode.enclosureUrl && !downloadManager.holdsSound(current.episode))
+      && !!downloadManager.localKeyFor(current.episode),
     reload: () => setReloadNonce((n) => n + 1),
     onDead: fileIsDead,
     onGiveUp: signalGaveUp,
@@ -1999,7 +2011,8 @@ export function Player() {
       if (isLiveRef.current) pausedLive.current = true;
       return;
     }
-    if (saysLost.current) { saysLost.current = false; setAudioErr(null); }
+    const said = saysLost.current;
+    if (said) { saysLost.current = false; setAudioErr(null); }
     // Resuming a LIVE item can't be a plain play(). Nothing held the broadcast
     // while we were paused: the live window rolled on, so the element's stale
     // currentTime now points outside it, and whatever sits in the buffer is
@@ -2050,9 +2063,10 @@ export function Player() {
       played: el.played.length > 0, failed: !!el.error, sinceLoadMs: Date.now() - (sourced.current?.at ?? 0),
     });
     // An iPhone never finishes the first jump of a source that it loaded while paused
-    // (`armStartSeek`): the press loads it again, and the jump is made while it plays.
+    // (`armStartSeek`): the press loads it again, and the jump is made while it plays. So does
+    // ▶ after "Couldn't get to": no jump is made twice on one source.
     const seek = (isVideoRef.current ? startSeekV : startSeekA).current;
-    const again = loadsAgainForSeek(el, seek);
+    const again = loadsAgainForSeek(el, seek) || (said && !!seek?.waits());
     if (again) { seek?.hold(); logPlayback('seek.fresh', { el: isVideoRef.current ? 'v' : 'a', rs: el.readyState }); }
     // ▶ on an ended element begins at 0. After a false end (`earlyEnd`) it goes on at the place.
     const cut = endsEarly(el, useApp.getState().current?.episode.duration);
@@ -2875,7 +2889,7 @@ export function Player() {
     lastTick.current = Math.floor(at);
     setPosition(at);
     if (step === 'again') {
-      if (localSrcRef.current && el.src === localSrcRef.current && navigator.onLine) localFailedKey.current = epKey(current.episode);
+      if (localSrcRef.current && el.src === localSrcRef.current && navigator.onLine) streamOnce.current = epKey(current.episode);
       setReloadNonce((n) => n + 1);
     } else sayLost(`Playback stopped at ${fmt(at)}, before the end. Press play to try again.`);
     return 'kept';
