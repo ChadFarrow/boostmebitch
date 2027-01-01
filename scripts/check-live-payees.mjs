@@ -167,6 +167,14 @@ check(fromNames !== live && NAMES.test(fromNames), 'mutant: a payee from those i
 const keepers = sources.filter((f) => /storage\s*\.\s*payee\b/.test(readFileSync(f, 'utf8')));
 check(keepers.join() === 'lib/nostr/live-streams.ts', 'one file reads and writes what the relays said about a payee', keepers.join(', '));
 
+/** ⚡ zap reads the address at the press: no file that opens the dialog takes one off a profile it has. */
+const OFF_PROFILE = /\blud(?:16|06):\s*[\w.?!]*\bprofile\b/;
+const openers = sources.filter((f) => /<ZapDialog\s/.test(readFileSync(f, 'utf8')));
+check(openers.length === 3 && !openers.some((f) => OFF_PROFILE.test(readFileSync(f, 'utf8'))), 'the three ⚡ zaps read the address, and take none off a card', openers.join(', '));
+const card = readFileSync('components/note-zap.tsx', 'utf8');
+const offCard = card.replace('lud16, lud06 }}', 'lud16: profile?.lud16, lud06: profile?.lud06 }}');
+check(offCard !== card && OFF_PROFILE.test(offCard), 'mutant: the address of the card is caught');
+
 check(/both\(\{ kinds: \[30311\], authors: \[\.\.\.LIVE_PLATFORMS\.keys\(\)\], '#p': \[pubkey\]/.test(live),
   'a /live/<npub> link asks for the platforms\' broadcasts by themselves');
 

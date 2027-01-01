@@ -1,7 +1,11 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { NostrIdentity } from '@/lib/nostr';
+import { keptPayee, readOnePayee } from '@/lib/nostr/live-streams';
 import { lookupReplyTarget, replyFieldsFor, type ReplyFields } from '@/lib/v4v/boost';
+
+/** One spelling: stray whitespace or mixed case is no other address. `lud06` is not one (below). */
+const clean = (address: string | undefined) => (address?.includes('@') ? address.trim().toLowerCase() : '');
 
 /**
  * The boostagram fields naming where this user can be sent a reply boost, or
@@ -13,6 +17,11 @@ import { lookupReplyTarget, replyFieldsFor, type ReplyFields } from '@/lib/v4v/b
  * input for it: the address is already published on the profile every other
  * client reads, and a second copy in `localStorage` would be one more place to
  * go stale.
+ *
+ * **The address comes from the relays** (`readOnePayee`, once for each boost window), because
+ * `identity.profile` can be a copy that this device or the read index had. Before they answer,
+ * the one that a relay gave this device counts when that profile names the same; else the boost
+ * carries none yet. When no relay answers, the kept one counts.
  *
  * **It must never gate the send button.** `useActiveSplit`'s `'loading'` state
  * is a money gate, because a boost sent before it resolves pays the wrong
@@ -31,20 +40,29 @@ import { lookupReplyTarget, replyFieldsFor, type ReplyFields } from '@/lib/v4v/b
  * `name@domain` to hand over or to build a `.well-known/keysend` path from.
  */
 export function useReplyAddress(identity: NostrIdentity | null | undefined): ReplyFields {
-  // Trimmed and lowercased here so a profile written with stray whitespace or
-  // mixed case doesn't re-fire the effect against what is the same address.
-  const address = identity?.profile?.lud16?.trim().toLowerCase() || '';
-  const [fields, setFields] = useState<ReplyFields>({});
+  const pubkey = identity?.pubkey;
+  const [read, setRead] = useState<{ pubkey: string; address: string } | null>(null);
+  useEffect(() => {
+    if (!pubkey) return;
+    let cancelled = false;
+    void readOnePayee(pubkey).then(({ known }) => {
+      if (!cancelled) setRead({ pubkey, address: clean(known?.address) });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pubkey]);
+
+  const kept = useMemo(() => clean(pubkey && keptPayee(pubkey)?.address), [pubkey]);
+  const early = kept === clean(identity?.profile?.lud16) ? kept : '';
+  const address = pubkey && read?.pubkey === pubkey ? read.address : early;
+  // Keyed by the address, so the fields of one never go out for another.
+  const [found, setFound] = useState<{ address: string; fields: ReplyFields } | null>(null);
 
   useEffect(() => {
-    if (!address) {
-      setFields({});
-      return;
-    }
+    if (!address) return;
     let cancelled = false;
-    // Not cleared first: while a re-resolve is in flight the previous answer is
-    // still the right one, and blanking it would open a window where a boost
-    // sent mid-lookup silently loses a reply address we already had.
+    const setFields = (fields: ReplyFields) => setFound({ address, fields });
     lookupReplyTarget(address)
       .then((target) => {
         if (!cancelled) setFields(replyFieldsFor(target, address));
@@ -61,5 +79,5 @@ export function useReplyAddress(identity: NostrIdentity | null | undefined): Rep
     };
   }, [address]);
 
-  return address ? fields : {};
+  return address && found?.address === address ? found.fields : {};
 }

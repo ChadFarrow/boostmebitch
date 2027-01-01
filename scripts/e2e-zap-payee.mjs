@@ -23,6 +23,10 @@
 //   4. A thread that an older version saved in the browser, with the server's name and
 //      address on the receipt: the first paint does not name the server.
 //   5. The control: ⚡ zap on a normal note still pays its author.
+//   6. The address comes from the relays, read at the press (`readAuthor`): the profile that the card
+//      shows is this device's. When no relay answers, it is what a relay gave this device in the last
+//      7 days; with nothing kept, or with no address on the newest profile, the dialog says so and
+//      has no Send.
 //
 // NOTHING LEAVES THE MACHINE, AND NO SATS MOVE. The relay and the LNURL server run in this
 // process on 127.0.0.1: the browser's requests for `https://<name>.ln.e2e.invalid` are handed
@@ -44,16 +48,26 @@ const t = checker();
 
 // ---- the notes ------------------------------------------------------------------------
 const DOMAIN = 'ln.e2e.invalid';
-const relay = createRelay({ port: 0, log: null });
+/** The keys that the relay says nothing about, as when no relay answers. */
+const silent = new Set();
+const relay = createRelay({ port: 0, log: null, reqDelay: (filters) => (filters.some((f) => f.authors?.some((pk) => silent.has(pk))) ? Infinity : 0) });
 const LIVE = `ws://127.0.0.1:${await relay.ready}`;
-const { forms, server, sender, artist, viewer, sign, people } = zapSenderForms(DOMAIN);
+const { forms, server, sender, artist, viewer, sign, person, people } = zapSenderForms(DOMAIN);
 const put = (...list) => { for (const e of list) relay.events.set(e.id, e); return list[0]; };
 put(...people.map((p) => p.profile));
 const cards = ['normal', 'poor', 'anon', 'false', 'self'].map((id) => forms.find((f) => f.id === id));
 put(...cards.map((f) => f.receipt));
 const control = { id: 'note', receipt: put(sign(artist, 1, 'the episode post', [])), person: artist, zap: true };
 const saved = { ...forms.find((f) => f.id === 'normal'), id: 'saved', receipt: put(sign(server, 9735, '', [...cards[0].receipt.tags])) };
-const threads = [...cards, control, saved];
+/** The authors of section 6, for each window its own. The device and the relay have different versions
+ *  of a profile: `card` on the device, and on the relay one with the address `now`, or with none. */
+const authors = Object.fromEntries(['phone', 'desktop'].map((size) => [size, Object.fromEntries(['two', 'quiet', 'none'].map((id) => {
+  const who = person(`${id}-${size}`, `Author ${id} ${size}`);
+  const now = id === 'none' ? undefined : `now@now-${id}-${size}.${DOMAIN}`;
+  put(sign(who, 0, JSON.stringify({ name: id, display_name: who.name, lud16: now }), []));
+  return [id, { id: `${id}-${size}`, receipt: put(sign(who, 1, `a post of ${who.name}`, [])), person: who, card: { name: id, display_name: who.name, lud16: who.lud16 }, now: now?.split('@')[1] }];
+}))]));
+const threads = [...cards, control, saved, ...Object.values(authors).flatMap(Object.values)];
 
 // ---- the LNURL server -----------------------------------------------------------------
 /** Every request, as `{ host, path, query }`. `host` is the domain of the Lightning address. */
@@ -192,20 +206,23 @@ async function run(size) {
 
   const DIALOG = `[...document.querySelectorAll('[role=dialog]')].find((d) => (document.getElementById(d.getAttribute('aria-labelledby'))?.textContent ?? d.getAttribute('aria-label') ?? '').includes('Zap '))`;
   /** Press ⚡ zap on the card and Send in the dialog; what reached the LNURL server and the wallet. */
-  const zap = async (f, shot) => {
+  const zap = async (f, shot, ms = 5000) => {
     const before = await js('window.__invoices.length');
+    const from = asked.length;
     await js(`${card(f)}.querySelector('button[aria-label=Zap]')?.click()`);
     if (!(await until(`!!(${DIALOG})`, 5000))) return null;
     const title = await js(`${DIALOG}.querySelector('h3')?.textContent`);
-    await js(`[...${DIALOG}.querySelectorAll('button')].find((b) => b.textContent.trim() === '${SATS[size]}')?.click()`);
+    // The amounts are there when the address is.
+    await until(`!!${DIALOG}?.querySelector('.btn-bolt, .text-red-400')`, ms);
+    await js(`[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === '${SATS[size]}')?.click()`);
     const button = `[...${DIALOG}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Send ${SATS[size]} sats')`;
-    await until(`!!${button} && !${button}.disabled`, 5000);
+    await until(`!!${button} && !${button}.disabled`, ms);
     if (shot) await shoot(shot);
     await js(`${button}?.click()`);
     await until(`window.__invoices.length > ${before} || !!${DIALOG}?.querySelector('.text-red-400')`, 8000);
     // Closed by itself after the success, so that the next step meets no dialog.
     await until(`!(${DIALOG})`, 6000);
-    const mineOf = asked.filter((a) => a.path === '/invoice' && a.query.get('amount') === String(SATS[size] * 1000));
+    const mineOf = asked.slice(from).filter((a) => a.path === '/invoice' && a.query.get('amount') === String(SATS[size] * 1000));
     const last = mineOf.at(-1);
     return { title, count: mineOf.length, host: last?.host ?? null, request: JSON.parse(last?.query.get('nostr') ?? 'null'), paid: (await js('window.__invoices')).slice(before) };
   };
@@ -292,7 +309,57 @@ async function run(size) {
   mine.equal('⚡ zap asks the author\'s address', plain?.host, artist.host);
   mine.equal('...for the author and the note', [tag(plain?.request, 'p'), tag(plain?.request, 'e')], [[artist.pk], [control.receipt.id]]);
 
-  lines.push(`\n--- 6. Signed out (${size}) ---`);
+  lines.push(`\n--- 6. The address comes from the relays (${size}) ---`);
+  const { two, quiet, none } = authors[size];
+  /** Open the thread of `f` on a device that has its profile `card`. */
+  const openWithCard = async (f) => {
+    await js(`localStorage.setItem('bmb:profile4:${f.person.pk}', JSON.stringify({ t: Date.now(), v: ${JSON.stringify(f.card)} }))`);
+    await openThread(f);
+  };
+  /** Press ⚡ zap where there is nobody to pay: what the dialog says, and if it has a Send. */
+  const refused = async (f, shot) => {
+    const before = asked.length;
+    await js(`${card(f)}.querySelector('button[aria-label=Zap]')?.click()`);
+    await until(`!!(window.__region = ${DIALOG}?.querySelector('[role="status"]'))`, 3000);
+    await until(`!!(${DIALOG})?.querySelector('.text-red-400, .btn-bolt')`, 9000);
+    if (shot) await shoot(shot);
+    const said = await js(`${DIALOG}?.querySelector('.text-red-400')?.textContent ?? null`);
+    const pay = await js(`!!${DIALOG}?.querySelector('.btn-bolt')`);
+    mine.equal('(a screen reader hears it: it stands in the region that said "Reading")', await js(`window.__region?.isConnected ? window.__region.textContent : null`), said);
+    await js(`${DIALOG}?.querySelector('button[aria-label="Close"]')?.click()`);
+    await until(`!(${DIALOG})`, 3000);
+    return { said, pay, asked: asked.slice(before).filter((a) => a.host.endsWith(`-${size}.${DOMAIN}`)).map((a) => a.host) };
+  };
+
+  await openWithCard(two);
+  mine.equal('(the card shows the profile of this device)', (await read(two)).name, two.person.name);
+  const now = await zap(two);
+  mine.equal('⚡ zap asks the address of the newest profile on the relays', [now?.count, now?.host], [1, two.now]);
+  mine.equal('...and the dialog has the name of the card', now?.title, `⚡ Zap ${two.person.name}`);
+  mine.equal('...for the same person and the same note', [tag(now?.request, 'p'), tag(now?.request, 'e')], [[two.person.pk], [two.receipt.id]]);
+
+  await openWithCard(none);
+  mine.equal('the newest profile names no address: the dialog says so, and has no Send', await refused(none, 'noaddress'),
+    { said: "This author has no Lightning address on their Nostr profile, so they can't receive zaps.", pay: false, asked: [] });
+
+  for (const f of [two, quiet]) silent.add(f.person.pk);
+  await openWithCard(quiet);
+  mine.equal('no relay answers, and none ever gave this device an address: no Send', await refused(quiet, 'noanswer'),
+    { said: "Could not read this author's Nostr profile: the relays did not answer. Close this and try again.", pay: false, asked: [] });
+  await openWithCard(two);
+  await js(`${card(two)}.querySelector('button[aria-label=Zap]')?.click()`);
+  await until(`!!(${DIALOG})`, 5000);
+  mine.equal('while it asks, the dialog says so and has no Send', await js(`[!!${DIALOG}?.querySelector('[data-zap-payee-pending]'), !!${DIALOG}?.querySelector('.btn-bolt')]`), [true, false]);
+  await shoot('reading');
+  await js(`${DIALOG}?.querySelector('button[aria-label="Close"]')?.click()`);
+  await until(`!(${DIALOG})`, 3000);
+  const kept = await zap(two, undefined, 9000);
+  mine.equal('no relay answers: the address that a relay gave this device before', kept?.host, two.now);
+  for (const f of [two, quiet]) silent.delete(f.person.pk);
+  await openWithCard(quiet);
+  mine.equal('the relays answer again: ⚡ zap works', (await zap(quiet))?.host, quiet.now);
+
+  lines.push(`\n--- 7. Signed out (${size}) ---`);
   await go('/privacy');
   await js(`(() => { for (const k of ['bmb:npub', 'bmb:signer']) localStorage.removeItem(k); return 1; })()`);
   for (const [f, words, mute] of [[normal, 'sign in to reply / repost / quote / zap', sender.pk], [cards.find((f) => f.id === 'anon'), 'sign in to reply / repost / quote', null]]) {
@@ -311,7 +378,8 @@ const both = await Promise.all(Object.keys(SIZES).map(run));
 const [count, fails] = [0, 1].map((i) => both[0][i] + both[1][i]);
 console.log('');
 t.equal('the server\'s own address got no request at all', asked.filter((a) => a.host === server.host).map((a) => a.path), []);
-t.equal('no address but the sender\'s and the author\'s was asked', [...new Set(asked.map((a) => a.host))].sort(), [artist.host, sender.host].sort());
+const right = Object.values(authors).flatMap(({ two, quiet }) => [two.now, quiet.now]);
+t.equal('no address but the sender\'s and the authors\' was asked, and of these the newest', [...new Set(asked.map((a) => a.host))].sort(), [artist.host, sender.host, ...right].sort());
 console.log(`\n${count + t.count - fails - t.fails}/${count + t.count} passed`);
 lnurl.close();
 await exit(fails + t.fails ? 1 : 0);

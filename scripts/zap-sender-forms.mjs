@@ -58,5 +58,5 @@ export function zapSenderForms(domain = 'ln.e2e.invalid') {
     // receipt's. It may stand for a payer it does not name, so nobody is paid.
     { id: 'self', label: 'one key signed the request and the receipt', receipt: receipt(request(server), { P: server }), person: server, zap: false },
   ];
-  return { forms, server, sender, poor, once, artist, viewer, sign, people: [server, sender, poor, once, artist, viewer] };
+  return { forms, server, sender, poor, once, artist, viewer, sign, person, people: [server, sender, poor, once, artist, viewer] };
 }
