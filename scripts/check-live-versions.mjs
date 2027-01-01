@@ -21,6 +21,9 @@
 // morning (scripts/fixtures/live-versions-nmnu.json). Freshness is NOT replayed:
 // it reads the clock, and these events are hours old by the time this runs. The
 // question pinned is the one that is not about time — which version wins.
+//
+// The last part reads the source of `<NostrLiveStreams>`: what it paints, how often it
+// shapes the list, and which shows it asks for first.
 import { readFileSync } from 'node:fs';
 import { keepNewestVersions, streamAddrOf } from '../lib/nostr/live-versions.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
