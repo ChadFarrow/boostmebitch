@@ -30,6 +30,8 @@
 //      the one that they told this device before (`e2e:payeeread` has every such case).
 //  11. PLAY, or a press on the title, before the card has its BOOST, and a player that closes
 //      before its page has it: the BOOST of the player opens when the relays answer.
+//  12. The list refreshes while the pass before still waits for a slow relay: a newer version of
+//      a show stays on the card when that pass ends.
 // A platform's event cannot be made here (its key is its own): `check:livepayees`.
 //
 // Usage:
@@ -422,6 +424,28 @@ if (section(11, 'A press before the card has its BOOST')) {
   };
   t.equal('the player of /live/<npub> closed: the bar pays too', await pays(true, await closed(live(host))), 'host11 100');
   t.equal('...and of /stream/<naddr>', await pays(true, await closed(addr)), 'host11 100');
+  silent = null;
+}
+
+if (section(12, 'Two passes of the list at once')) {
+  const [host, slow] = [person('host12'), person('slow12')];
+  const at = now() - 60;
+  const shows = (version) => `document.body.innerText.includes('Twelve ${version} version')`;
+  stream(host, 's12', { title: 'Twelve first version', at, tags: [split(slow, 1)] });
+  await wait(150);
+  silent = slow.pk; // the first pass waits about 4 s for this payee
+  await open('/live');
+  t.ok('the list has the first version', await until(shows('first'), 30000), await text());
+  const from = Date.now();
+  stream(host, 's12', { title: 'Twelve second version', at: at + 30, tags: [split(host, 1)] });
+  await wait(150);
+  await refreshList();
+  t.ok('a refresh brings the second one, while the first pass still waits', (await until(shows('second'), 3000)) && Date.now() - from < 3500, `${Date.now() - from} ms`);
+  await js(`(() => { window.__back = 0; window.__watch = setInterval(() => { if (${shows('first')}) window.__back += 1; }, 20); return 1; })()`);
+  await wait(8000);
+  t.equal('...and it stays when that pass ends', [await js('window.__back'), await js(shows('second'))], [0, true]);
+  await js('clearInterval(window.__watch)');
+  t.equal('its card pays its own payee', await boostCard('Twelve second version'), 'host12 100');
   silent = null;
 }
 

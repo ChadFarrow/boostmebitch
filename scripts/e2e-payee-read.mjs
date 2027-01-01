@@ -258,6 +258,26 @@ console.log('\n--- A list of shows ---');
   for (const at of named) net.delete(at);
 }
 
+{
+  const { readShowPayees } = await import('../lib/nostr/live-streams.ts');
+  await fresh();
+  const [host, stranger] = [person(), person()];
+  const home = 'wss://home.e2e.invalid';
+  const named = Array.from({ length: 30 }, (_, i) => `wss://planned${i}.e2e.invalid`);
+  await network({});
+  for (const at of named) net.set(at, { ...net.get(MORE[0]), opened: 0 });
+  const only = createRelay({ port: 0, log: null });
+  net.set(home, { ...net.get(MORE[0]), relay: only, url: `ws://127.0.0.1:${await only.ready}`, opened: 0 });
+  const planned = named.map((relay) => ({ status: 'planned', payees: [{ pubkey: stranger.pk, weight: 1, relay }] }));
+  const onAir = { status: 'live', payees: [{ pubkey: host.pk, weight: 1, relay: home }] };
+  hold(home, profile(host, 'home', 60));
+  t.equal('a live show behind 30 planned ones that name a relay each: its own relay is asked', said(await resolveStreamV4V(onAir, readShowPayees([...planned, onAir]))), 'home');
+  t.equal('...and 19 of theirs', named.filter((at) => net.get(at).opened).length, 19);
+  await network({});
+  for (const at of [...named, home]) net.delete(at);
+  await only.close();
+}
+
 t.equal('no unhandled rejection', unhandled, []);
 t.equal('the fence refused nothing', relayGuard.refused, []);
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
