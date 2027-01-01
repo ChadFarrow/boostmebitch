@@ -117,6 +117,7 @@ export const TESTS = {
   },
   askback: { profile: 'switches', needs: ['pi'] },
   headerpicturewebkit: { needs: ['webkit'] },
+  covertapwebkit: { needs: ['webkit'] },
   askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
