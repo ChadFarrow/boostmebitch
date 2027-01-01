@@ -160,7 +160,7 @@ async function run(size) {
       };
       window.__invoices = [];
       window.webln = { enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e' } }), getBalance: async () => ({ balance: 0 }),
-        sendPayment: async (pr) => { window.__invoices.push(pr); return { preimage: 'ab'.repeat(32) }; } };
+        sendPayment: async (pr) => { window.__invoices.push(pr); if (window.__walletWaits) await new Promise((r) => { window.__walletPays = r; }); return { preimage: 'ab'.repeat(32) }; } };
       // Every name that a card shows, from its first paint on.
       window.__names = [];
       new MutationObserver(() => {
@@ -308,6 +308,23 @@ async function run(size) {
   const plain = await zap(control);
   mine.equal('⚡ zap asks the author\'s address', plain?.host, artist.host);
   mine.equal('...for the author and the note', [tag(plain?.request, 'p'), tag(plain?.request, 'e')], [[artist.pk], [control.receipt.id]]);
+
+  // A feed changes by itself: the note with the open window can leave it while the wallet pays.
+  await openThread(control);
+  await js('window.__walletWaits = true');
+  await js(`${card(control)}.querySelector('button[aria-label=Zap]').click()`);
+  const sendZap = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^Send [\\d,]+ sats$/.test(b.textContent.trim()) && !b.disabled)`;
+  await until(`!!${sendZap}`, 8000);
+  const sentBefore = await js('window.__invoices.length');
+  await js(`${sendZap}?.click()`);
+  await until('!!window.__walletPays', 8000);
+  await js(`document.querySelector('header a[href="/"]').click()`);
+  await until(`!${card(control)}`, 5000);
+  mine.equal('the note leaves the page while the wallet pays: the window stays', await js(`[!!${card(control)}, !!(${DIALOG})]`), [false, true]);
+  await js('window.__walletWaits = false; window.__walletPays?.()');
+  mine.ok('...and says that it was paid', await until(`/zapped/i.test(${DIALOG}?.innerText ?? '')`, 5000), await js(`${DIALOG}?.innerText ?? 'no window'`));
+  mine.ok('...then closes itself', await until(`!(${DIALOG})`, 8000));
+  mine.equal('...with one invoice', await js('window.__invoices.length') - sentBefore, 1);
 
   lines.push(`\n--- 6. The address comes from the relays (${size}) ---`);
   const { two, quiet, none } = authors[size];

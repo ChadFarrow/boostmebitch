@@ -67,6 +67,7 @@ export function ZapDialog({
   noAddressText = "This author has no Lightning address on their Nostr profile, so they can't receive zaps.",
   commentPlaceholder = 'great post',
   payeePending = false,
+  covered = false,
 }: {
   recipient: ZapRecipient;
   identity: NonNullable<ReturnType<typeof useApp.getState>['identity']>;
@@ -88,6 +89,8 @@ export function ZapDialog({
    * caller passes the address the settled read found.
    */
   payeePending?: boolean;
+  /** Another pay window is on top: Send stays off, and its tap guard starts when that one closes. */
+  covered?: boolean;
   commentPlaceholder?: string;
 }) {
   // The zap dialog's OWN saved default (SET AS DEFAULT, below the field),
@@ -113,8 +116,8 @@ export function ZapDialog({
   // The ref answers the close handler at once; the state re-renders the shell.
   const stopRef = useRef<AbortController | null>(null);
   const payingRef = useRef(false);
-  // A dialog can also go away with no close: its note card leaves the list, or
-  // the reader goes back a page. Same rule, so the same stop runs on unmount.
+  // A dialog can also go away with no close: the playlist's header or the clip's
+  // page that drew it goes (a note's stands in <PayWindows>). Same rule, so the same stop runs on unmount.
   // And a zap that ends later may not call the parent's `onClose` then: it would
   // close the next dialog that the reader opened on the same note.
   const goneRef = useRef(false);
@@ -154,7 +157,7 @@ export function ZapDialog({
   // its Send is where the opener's finger may still be. Counted from Send's
   // first frame (`canZap`), not the dialog's: it opens before the payee's
   // address is read, and Send appears when the address does.
-  const sendArm = usePayArm(PAY_ARM_MS, canZap);
+  const sendArm = usePayArm(PAY_ARM_MS, canZap && !covered);
 
   async function onZap(press?: { timeStamp?: number }) {
     // A tap inside the guard's window pays nothing, even one the browser

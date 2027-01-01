@@ -20,7 +20,6 @@ import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import { announcedBoost } from '@/lib/nostr/boost-echo';
 import { threadRootId } from '@/lib/nostr/thread-tags';
 import { offersZap } from '@/lib/nostr/zap-request';
-import { NoteZap } from './note-zap';
 import { clipNoteText, clipOfNote, noteFiles } from '@/lib/nostr/clip-event';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { clipRangeLabel } from '@/lib/community/clip-rules';
@@ -339,7 +338,7 @@ function NoteCardImpl({
     if (alreadyReposted && repostState === 'idle') setRepostState('done');
   }, [alreadyReposted, repostState]);
 
-  const [zapOpen, setZapOpen] = useState(false);
+  const openPayWindow = useApp((s) => s.openPayWindow);
   const router = useRouter();
   // The house pattern (tab-bar.tsx), not `window.location.pathname`: the
   // hook is SSR-safe and re-renders on a client navigation.
@@ -745,9 +744,9 @@ function NoteCardImpl({
                 ↗ quote
               </button>
               {blockControl}
-              {zappable && (
+              {zappable && person && (
                 <button
-                  onClick={() => setZapOpen(true)}
+                  onClick={() => openPayWindow({ kind: 'zap', person, eventId: note.id, identity })}
                   className="text-muted hover:text-bolt"
                   aria-label="Zap"
                   title="Zap (NIP-57)"
@@ -820,10 +819,6 @@ function NoteCardImpl({
               {composerErr && <span className="text-[11px] text-red-400">{composerErr}</span>}
             </div>
           </div>
-        )}
-
-        {zapOpen && identity && person && (
-          <NoteZap person={person} eventId={note.id} identity={identity} onClose={() => setZapOpen(false)} />
         )}
       </div>
     </article>
