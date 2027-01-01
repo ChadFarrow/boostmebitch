@@ -48,8 +48,8 @@ const even = (w, ms) => w.__bmbClock.skip(ms, 100, 10);
   near('a timer sees its own time', log[0][1], 999);
   near('…a timer set by a timer too', log[1][1], 5999);
   near('…and the last one', log[2][1], 19_999);
-  near('Date.now moved by the skip', w.Date.now() - t0, 24_999); // whole ms against an exact clock
-  near('new Date() agrees with Date.now()', +new w.Date() - t0, 25_000);
+  near('Date.now moved by the skip', w.Date.now() - t0, 24_999); // a whole ms can be lost: Date.now() rounds down
+  near('new Date() agrees with Date.now()', +new w.Date() - t0, 24_999);
   same('a date with arguments is not moved', new w.Date(5).getTime(), 5);
   ok('new Date() is a Date', new w.Date() instanceof w.Date);
   ok('25 s took under 3 real seconds', performance.now() - real < 3000, `${performance.now() - real} ms`);
@@ -138,9 +138,9 @@ const even = (w, ms) => w.__bmbClock.skip(ms, 100, 10);
   const w = page();
   const t0 = Date.now();
   w.__bmbClock.base(30_000);
-  near('base moves a new page on', w.Date.now() - t0, 30_000);
+  near('base moves a new page on', w.Date.now() - t0, 29_999);
   w.__bmbClock.base(10_000);
-  near('…and never back', w.Date.now() - t0, 30_000);
+  near('…and never back', w.Date.now() - t0, 29_999);
 }
 { // The script's side: how far ahead it says that the page is, and where the next page starts.
   const tab = (w, store) => {

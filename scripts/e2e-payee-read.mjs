@@ -297,6 +297,13 @@ console.log('\n--- A list of shows ---');
   hold(home, profile(host, 'home', 60));
   t.equal('a live show behind 30 planned ones that name a relay each: its own relay is asked', said(await resolveStreamV4V(onAir, readShowPayees([...planned, onAir]))), 'home');
   t.equal('...and 19 of theirs', named.filter((at) => net.get(at).opened).length, 19);
+
+  await fresh();
+  for (const at of [...named, home]) net.get(at).opened = 0;
+  hold(home, profile(host, 'home', 60));
+  const crowd = { status: 'live', payees: named.map((relay) => ({ pubkey: stranger.pk, weight: 1, relay })) };
+  t.equal('a live show behind another live one with 30 people who name a relay each: its own relay is asked', said(await resolveStreamV4V(onAir, readShowPayees([crowd, onAir]))), 'home');
+  t.equal('...and 19 of theirs', named.filter((at) => net.get(at).opened).length, 19);
   await network({});
   for (const at of [...named, home]) net.delete(at);
   await only.close();
