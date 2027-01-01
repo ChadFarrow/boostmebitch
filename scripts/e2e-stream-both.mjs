@@ -316,7 +316,7 @@ const shot = async (name) => {
 const TOP = `([...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1) ?? document.querySelector('[data-settings-group="wallet"]'))`;
 const ROW = (unit) => `${TOP}?.querySelector('[data-stream-amount="${unit}"]')`;
 const SWITCH = (unit) => `${ROW(unit)}?.querySelector('[role="switch"]')`;
-const rows = (look = false) => js(`(() => { const one = (r) => r && { on: r.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true', sats: r.querySelector('input').value, usd: r.querySelector('[data-stream-usd]')?.textContent ?? null, locked: r.querySelector('input').disabled && r.querySelector('[role="switch"]').disabled };
+const rows = (look = false) => js(`(() => { const one = (r) => r && { on: r.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true', sats: r.querySelector('input').value, usd: r.querySelector('[data-stream-usd]')?.textContent ?? null, locked: r.querySelector('input').disabled || r.querySelector('[role="switch"]').disabled };
   const look = (r) => r && { box: r.querySelector('[data-row-onoff]').textContent, idle: r.querySelector('[data-stream-idle]')?.textContent ?? null, heard: document.getElementById(r.querySelector('[role="switch"]').getAttribute('aria-describedby'))?.textContent ?? null, colour: getComputedStyle(r.querySelector('[data-row-onoff]')).color, edge: getComputedStyle(r.querySelector('[data-row-onoff]')).borderStyle };
   return ${look ? 'look' : 'one'}(${ROW('rate')}) && { minute: ${look ? 'look' : 'one'}(${ROW('rate')}), track: ${look ? 'look' : 'one'}(${ROW('track')}) }; })()`);
 /** How far the two number boxes stand from one line. */
@@ -428,7 +428,7 @@ const SECTIONS = {
     const NONE = 'The app found no songs here, so this pays nothing.';
     const row = (await looks()).track;
     t.equal('its window: the row that is picked does not say ON, and says why', [row.box, row.idle, row.heard, row.edge], ['Picked', NONE, NONE, 'dashed']);
-    t.ok('...and the line says that nothing streams', /Follows your default\. Per track is only for music, and the app found no songs here, so nothing streams\./.test(await words()), await words());
+    t.ok('...and the line says that nothing streams', /Per track is only for music, and the app found no songs here, so nothing streams\./.test(await words()), await words());
     const PRESS = `[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Stream this show at ${RATE} sats/min')`;
     t.ok('the way out is 44 px high, and there is no sideways scroll', await js(`${PRESS}.getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth === document.documentElement.clientWidth`), await js(`${PRESS}.getBoundingClientRect().height`));
     t.equal('the two number boxes stand under each other', await js(BOXES), 0);
@@ -436,11 +436,11 @@ const SECTIONS = {
     await tap(PRESS);
     await wait(300);
     const now = await stored();
-    t.equal('one press gives the show its own setting, per minute, and the default stays', [now[`stream_on:${TALKS.podcastGuid}`], now[`stream_mode:${TALKS.podcastGuid}`], now.stream_mode, (await looks()).minute.box], ['1', 'rate', 'track', 'On']);
+    t.equal('one press: per minute for this show alone. It has no ON of its own, and the default stays', [now[`stream_on:${TALKS.podcastGuid}`] ?? null, now[`stream_mode:${TALKS.podcastGuid}`], now.stream_mode, (await looks()).minute.box], [null, 'rate', 'track', 'On']);
     t.equal('...a screen reader hears it, and the focus is on the row that went on', [await said(), await js(`document.activeElement === ${SWITCH('rate')}`)], ['This show now streams per minute.', true]);
     await shots('dialog-nosongs-minute');
     await flip('track');
-    t.ok('...its own "Per track" says the same as the default did', (await looks()).track.idle === NONE && /On this show, overriding your default\. Per track is only for music/.test(await words()) && await js(`!!${PRESS}`), await words());
+    t.ok('...its own "Per track" says the same as the default did', (await looks()).track.idle === NONE && /Per track is only for music/.test(await words()) && await js(`!!${PRESS}`), await words());
     await flip('rate');
     await closeDialog();
     await tapRow('Both talk 17');
@@ -740,7 +740,8 @@ const SECTIONS = {
     t.equal('song A costs one amount: its first seconds by the minute are part of it', got['Artist A'], 270);
     t.ok('song B costs one amount, and the few seconds of the visit before', got['Artist B'] > 270 && got['Artist B'] <= 275, `${got['Artist B']}`);
 
-    await fresh(PER_TRACK({ ...own, [`bmb:stream_mode:${SHOW.podcastGuid}`]: 'track' }));
+    // Chad, 2027-01-01: the show has nothing of its own, and the default is per track.
+    await fresh(PER_TRACK());
     await tapRow('Both item 0');
     await plays();
     await wait(600);
@@ -754,6 +755,25 @@ const SECTIONS = {
     await press();
     await skip(1500); await wait(400);
     t.ok('the other way, 80 seconds before the end of the song: those seconds, and no amount', about(paid()['Artist A'], 72, 4), JSON.stringify(paid()));
+
+    await fresh(PER_TRACK());
+    await tapRow('Both item 0');
+    await plays();
+    await wait(600);
+    await goTo(60);
+    await hearTo(160);
+    await openDialog();
+    await flip('rate');
+    await closeDialog();
+    await hearTo(220);
+    await openDialog();
+    await flip('track');
+    await closeDialog();
+    await hearTo(310);
+    await pause();
+    await press();
+    await skip(1500); await wait(400);
+    t.equal('there and back in one song: its end costs the amount, and the minute in between is a part of it', paid()['Artist A'], 270);
   },
   async album(t) {
     await fresh(PER_TRACK(), ALBUM);
@@ -960,10 +980,10 @@ const SECTIONS = {
     const KEY = SHOW.podcastGuid;
     await fresh(PER_TRACK());
     await openDialog();
-    t.equal('a show that follows the default shows its two rows, read-only', await rows(), {
-      minute: { on: false, sats: '60', usd: '≈ USD 3.2/h', locked: true }, track: { on: true, sats: '300', usd: '≈ USD 0.3/track', locked: true },
+    t.equal('a show with nothing of its own shows the default in its two rows, and they are not locked', await rows(), {
+      minute: { on: false, sats: '60', usd: '≈ USD 3.2/h', locked: false }, track: { on: true, sats: '300', usd: '≈ USD 0.3/track', locked: false },
     });
-    t.ok('...and says so', /Follows your default\. Sends 300 sats at the end of each song/.test(await words()), await words());
+    t.ok('...and says so', /On, as in Settings\. .*Sends 300 sats at the end of each song/.test(await words()), await words());
     await shots('dialog-following');
     const lit = (await looks()).track.colour;
     await tap(`${TOP}.querySelector('[role="switch"][aria-label="Streaming payments"]')`); // on by the default -> off for this show
