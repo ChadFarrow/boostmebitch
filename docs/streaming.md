@@ -154,6 +154,39 @@ Chad, 2026-12-22, to the question "Should an agent change it so that nothing is 
 - **The receivers on the disk are the ONE exception to "a copy from disk names no payee"** (`withoutStoredValue`). It is narrow on purpose: the app read them from the feed or the live socket within the day before, they pay only sats that were already counted for them, and nothing else reads them. `parseStreamBalance` refuses a record that is not whole.
 - **What an artist notices**: a paused item's last minutes arrive at the next press instead of at the pause, and not at all when nothing is pressed for a day. The listener keeps those sats.
 
+### A share that did not arrive
+
+A streamed payment has a leg for each receiver, and one can fail while the others arrive: an old address on a node
+that is gone, or an address that is silent for an hour. Until 2027-01-01 the app counted the whole amount as
+streamed and said nothing. When that leg is the band's 97 of 100, the count was far from true.
+
+- **Count what arrived** (`paidSats`, `lib/util.ts`): the meter, `bmb:streamed` and the kind 3369 record. Nothing about
+  what is sent changed.
+- **The meter says who got nothing** (`missedText`). A leg whose wallet never answered may have paid, so it is never
+  "did not reach": "3 sats to Ada may or may not have arrived (no answer came)". It is not counted as streamed,
+  because that is not known either. Which legs those are is the line that `settleMayHavePaid` draws for a refund
+  (`missedLegs`), so the words and the list promise no more than the engine itself dares to send again.
+- **On alpha the shares wait on a list with ONE button, "Try all again once"** (`<MissedRow>`, Settings › Wallet and
+  payments). Each is tried one time, and then the list is empty, whatever came of it; the row says it once: "Sent 14 of
+  17 sats. 3 sats did not reach Ada: the address does not answer." No button per line, and nothing is ever sent
+  again by itself: most of these wallets are gone for good, so a second automatic try would only fail again.
+- **Nothing pays twice.** `tryMissedAgain` takes the list off the disk before the first payment, and holds a browser lock
+  from the press to the end (`oneTabAtATime`). The disk alone was not enough: two tabs are two processes, each sees the
+  other's write a moment later, and a press in both at once paid twice. A page that is closed in the middle loses the
+  rest, which is the safe direction. A payment that reached nobody is not on the list: its sats
+  are back in the balance (`refund`) and go out with the next one.
+- **A press that cannot start is not the one try**: offline, no wallet, or another tab's NWC wallet. The list stays and the
+  row says why. The same for the shares after a wallet that changed in the middle.
+- **The receiver is asked fresh, and is never somebody else** (`payeeToday`): a new address counts only when the old one is
+  gone from the item's block and exactly one receiver there has the same name, which nobody else had in the first payment.
+  With no answer from the feed in 10 s, the stored receiver is asked.
+- **The payment is the same kind as the first**: `action` by leg, the same item, the name that says less of then and now. It
+  makes no kind 3369: that record says when the sats were heard.
+- **The reason tells a dead node from a silent address** (`missedWhy`): "no route to this wallet" also for the two texts of
+  Alby Hub ("Failed to send the given payment", "payment failed event: RouteNotFound"), "the address does not answer" for
+  an LNURL read that failed. The list keeps a fixed word, never a wallet's or a server's own text.
+- It holds 50 entries and 14 days at most, for a person who never presses.
+
 ### Whose name a streamed payment carries
 
 Chad, 2026-12-23, about "Share on Nostr: MY FEED / ANONYMOUS / DON'T POST" in the boost modal: *"in bmb this setting is also applied to your streaming sats which is nice but I think that setting should be set in the streaming section and not rely on the setting in the Boostagram section"*. So streaming has one choice of its own, **"Name on streamed payments": My name / Anonymous, and None on alpha** (`<StreamNameChoice>`, on Settings › Wallet and payments and in each show's STREAM dialog; `bmb:stream_name`). It is about the PAYMENT and not about a Nostr post. It holds for every show on the device, and neither choice touches the other. Pinned by `check:stream` (`readStreamName`, `anonMsat`), driven by `npm run e2e:streamname`, which reads the boostagram of each payment.
@@ -282,6 +315,8 @@ All in `components/streaming-settings.tsx`; each subscribes to `subscribeStreami
   - **"Nothing was sent" is a claim about money and must be DERIVED, never assumed from the presence of an error** (`sentClause`, shared by `<StreamMeter>` and `<StreamPulse>` so one wording can't drift from the other). Two independent things make it false, and neither is visible on screen. First, the bullet above: a force settle flushes several buckets in one chained batch, so bucket 1 can pay and bucket 2 fail — `lastError` then describes only the last one, beside sats that are already gone. `StreamingStatus.lastErrorSentSats` carries what the failing batch had already paid (`batchSentSats`, reset in `chain` order rather than at enqueue time, or a batch queued behind a running one zeroes the count mid-flight). Second, a NIP-47 reply timeout is not a refusal — the engine still counts it as a failure on purpose, the safe direction for an unattended payer, but `StreamingStatus.lastErrorIndeterminate` stops the readout promoting that to fact. This is the same rule the boost modal follows when it renders `?` instead of `✗`: **losing sats is recoverable, telling someone they still have sats they've already spent is not.** Both fields are scoped to the current item exactly like `lastError` and cleared with it in `clearGiveUp`, or a stale partial-send figure captions the next failure.
   - **`accruedSats` sums EVERY bucket, not the current track's.** A sub-floor carry left over from earlier rate-mode listening therefore reads as part of the current track's figure — which is why a 200-sat credit can show as 204. Correct arithmetic, confusing presentation; it has been raised once and is a UX decision, not a bug.
 - **`<StreamPulse>`** — a `≋ N` chip on the mini-bar's show line (not the controls cluster — that side is tight on mobile). Per track nothing is owed until a block ends, so it says `≋ 300/track` there and not `≋ 0`, and `≋` alone while no amount comes (a gap, a part that is paid, a live channel that is silent). `shrink-0`, so the already-truncating title just truncates ~40 px earlier and nothing else moves. It exists because the mini-bar is where most listening happens: without it, a user who never opens the fullscreen player has **no signal at all** that money is leaving. The `⚠` failure state is never hidden at any width.
+  - **After a payment that missed somebody it says so, in one grey line: "3 sats did not reach Ada"** (`StreamingStatus.short`, `missedText`). No ⚠: the others got theirs, and streaming goes on. The next payment replaces it, and so does the change after the next item.
+- **`<MissedRow>`** — alpha only: **Did not arrive**, the list with the one button ("A share that did not arrive", below). No list and nothing to say: no row.
 - **`<StreamedRow>`** — the `bmb:streamed:<npub>` history, the row **Streamed so far** on Settings › Wallet and payments (`<StreamedRow>`: "N · X sats", or "None yet on this device" with nothing to open). `useStreamedLog(npub)` is its one reader. NWC and WebLN wallets have their own transaction lists and Spark's lives in the SDK, but **none of them carry podcast context** — this is the only record that says which show and which track. It re-reads only when `sessionSentSats` changes, not on every notify. `timeAgo` takes unix **seconds** while `StreamedEntry.ts` is **ms**; the mismatch doesn't throw, it silently renders 1970.
 
 ### The `≋ STREAM` control — four entry points, one hook

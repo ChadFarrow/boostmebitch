@@ -5,7 +5,9 @@
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:heldsats
-//   ONLY=1,3 runs those sections; AUDIO_PORT=4014 moves the audio host
+//   ONLY=1,3 runs those sections; AUDIO_PORT=4014 moves the audio host; SHOTS=<folder> also
+//   writes pictures of the line about a share that did not arrive
+//   ALPHA=1 with ONLY=22,23,24 for an alpha build: only there is the list of what did not arrive
 //   SIDE=1 runs them one after the other (default: 4 at a time, in ONE browser, each with
 //   its own storage, wallet and answers)
 //
@@ -13,21 +15,27 @@
 // player is paused?" Chad: "Yes".
 //
 // NO MONEY: the wallet is a WebLN stand-in. It hands each keysend to this script (amount,
-// receiver, boostagram) and pays nothing. It can refuse, lose its answer or be slow
-// (`e2e:wallet` in localStorage). Every `/api/*` is answered here and the audio is silence
+// receiver, boostagram) and pays nothing. It can refuse, lose its answer or be slow, for all
+// or for the helper only (`e2e:wallet` in localStorage). Every `/api/*` is answered here and the audio is silence
 // from a host on this machine, so no payment, note or feed read leaves it.
 //
 // `Page.crash` ends a page with no `pagehide`, as a phone does with a closed app.
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { goSettings, leaveSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4010');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
 const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
 const SIDE = Number(process.env.SIDE ?? 4);
+const SHOTS = process.env.SHOTS ?? '';
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const sections = [];
 const section = (n, name, run) => { if (!ONLY.length || ONLY.includes(String(n))) sections.push({ n, name, run }); };
+const alphaSection = process.env.ALPHA === '1' ? section : () => {};
 
 // --- the audio host: 8 kHz silence ----------------------------------------------------------
 const wav = (seconds, rate = 8000, bits = 8) => {
@@ -112,8 +120,23 @@ const OFF_EPISODES = [{ ...item(9, 'long.wav'), podcastGuid: OFF_SHOW.podcastGui
 const AU = `document.querySelector('${MINI_BAR} audio')`;
 /** The streaming line of the fullscreen player. */
 const METER = `([...document.querySelectorAll('[data-fullscreen-player] *')].map((e) => e.textContent).filter((x) => /^≋ streaming/.test(x)).sort((a, b) => b.length - a.length)[0] ?? '')`;
+/** The line of the meter about sats that did not arrive, or null. */
+const SHORT_LINE = `(document.querySelector('[data-fullscreen-player] [data-stream-short]')?.textContent ?? null)`;
 const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
 const button = (re) => `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`;
+
+/**
+ * Four songs whose band gets 97 sats of 100 and whose host gets 3. Two bands have a node that is gone (the two
+ * texts that Alby Hub has for it), and two have a Lightning address that does not answer for a while.
+ */
+const band = (k, name, to) => item(k, 'long.wav', { value: { type: 'lightning', method: 'keysend', recipients: [
+  { name, split: 97, ...to }, { name: 'Case host', type: 'node', address: node(991), split: 3 },
+] } });
+const GONE = { [node(810)]: 'received payment failed event: RouteNotFound', [node(820)]: 'PaymentSendingFailed: Failed to send the given payment.' };
+const CASES = [
+  band(10, 'Band A', { type: 'node', address: node(810) }), band(11, 'Band B', { type: 'node', address: node(820) }),
+  band(12, 'Singer C', { type: 'lnaddress', address: 'singer-c@pay.example.invalid' }), band(13, 'Singer D', { type: 'lnaddress', address: 'singer-d@pay.example.invalid' }),
+];
 
 // --- the pages --------------------------------------------------------------------------------
 const chrome = await launchChrome({
@@ -129,8 +152,11 @@ async function listener(t) {
   let onAir = 1;
   let splitsLate = 0;
   let more = [];
-  /** Every keysend that a page asked its wallet for, on any tab. */
+  /** Every payment that a page asked its wallet for, on any tab: a keysend, or an invoice. */
   const legs = [];
+  /** Do the Lightning addresses answer, and what does the feed say about who is paid (by guid)? */
+  let addressesUp = false;
+  const payeesNow = new Map();
 
   async function prepare(tab, name) {
     const { send, on } = tab;
@@ -145,7 +171,7 @@ async function listener(t) {
       });
       try {
         const asked = [...u.searchParams.values()];
-        const ep = [...EPISODES, NOBODY, ...OFF_EPISODES].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+        const ep = [...EPISODES, NOBODY, ...OFF_EPISODES, ...CASES].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
         const off = [OFF_SHOW.podcastGuid, String(OFF_SHOW.id)].some((id) => asked.includes(id)) || OFF_EPISODES.includes(ep);
         const feed = off ? { podcast: OFF_SHOW, episodes: OFF_EPISODES } : { podcast: SHOW, episodes: [...EPISODES, ...more] };
         if (u.pathname === '/api/value-splits' && splitsLate) await wait(splitsLate);
@@ -154,12 +180,20 @@ async function listener(t) {
           '/api/feed': feed,
           '/api/audio-probe': { status: 206 },
           '/api/value-splits': { splits: ep?.valueTimeSplits ? WINDOWS : [] },
-          '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
+          '/api/item-value': { read: true, value: payeesNow.get(ep?.guid) ?? ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
           '/api/live-value': { split: song(onAir), signal: 'remote-item', value: EPISODES[3].value, liveStatus: 'live' },
           '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
           '/api/live-status': { ok: true, items: [{ guid: EPISODES[3].guid, status: 'live' }] },
         };
         if (/^\/api\/(nostr|lightning)\//.test(u.pathname)) { await json({ error: 'e2e' }, 503); return; }
+        if (u.pathname === '/api/lnurl') {
+          const at = new URL(JSON.parse(request.postData).url);
+          const who = at.pathname.split('/').at(-1);
+          const sats = Number(at.searchParams.get('amount')) / 1000;
+          const says = at.pathname.startsWith('/.well-known/') ? { tag: 'payRequest', callback: `https://${at.host}/pay/${who}`, minSendable: 1000, maxSendable: 1e9 } : { pr: `lnbc${sats * 10}n1${who}`, routes: [] };
+          await json(addressesUp ? { status: 200, text: JSON.stringify(says) } : { error: 'e2e: no answer' }, addressesUp ? 200 : 502);
+          return;
+        }
         await json(answers[u.pathname] ?? {});
       } catch { /* the page went away under a paused request */ }
     });
@@ -167,17 +201,27 @@ async function listener(t) {
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
       ${SEEN_WHATS_NEW}
       ${PICK_WEBLN}
+      const listed = () => Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_missed')).length;
       const mode = () => { try { return localStorage.getItem('e2e:wallet') ?? 'ok'; } catch { return 'ok'; } };
       const webln = {
         enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${node(1)}' }, methods: ['keysend', 'getBalance'] }),
         getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
-        sendPayment: async () => { throw new Error('e2e: no invoice is paid here'); },
+        sendPayment: async (pr) => {
+          const [, tenths, who] = /^lnbc(\\d+)n1(.*)$/.exec(pr);
+          window.__leg(JSON.stringify({ to: who, sats: tenths / 10, b: null, listed: listed() }));
+          return { preimage: '00'.repeat(32) };
+        },
         keysend: async (a) => {
           const m = mode();
-          window.__leg(JSON.stringify({ to: a.destination, sats: Number(a.amount), b: JSON.parse(a.customRecords?.['7629169'] ?? 'null'), m }));
+          window.__leg(JSON.stringify({ to: a.destination, sats: Number(a.amount), b: JSON.parse(a.customRecords?.['7629169'] ?? 'null'), m, listed: listed() }));
+          const gone = ${JSON.stringify(GONE)}[a.destination];
+          if (gone) throw new Error(gone);
           if (m === 'slow') await new Promise((r) => setTimeout(r, 2500));
           if (m === 'refuse') throw new Error('insufficient balance');
           if (m === 'lost') throw new Error('Payment timed out');
+          const helper = a.destination.endsWith('2');
+          if (helper && m === 'refuse-helper') throw new Error('no route found');
+          if (helper && m === 'lose-helper') throw new Error('Payment timed out');
           return { preimage: '00'.repeat(32) };
         },
       };
@@ -290,6 +334,7 @@ async function listener(t) {
   return {
     one, legs, nowK, plays, press, pause, tapRow, tapLive, records, owed, editRecords, wallet, fresh, openShow, reopen, hear, hearAndPause, comeToFront, payments, settle, paidOnce,
     secondTab: async () => prepare(await space.openTab(), 'two'),
+    setAddresses: (up) => { addressesUp = up; }, setPayees: (k, recipients) => { payeesNow.set(guid(k), { type: 'lightning', method: 'keysend', recipients }); },
     setOnAir: (n) => { onAir = n; }, setSplitsLate: (ms) => { splitsLate = ms; },
     close: () => space.close(),
   };
@@ -831,6 +876,268 @@ section(16, 'A balance that an older version saved: it is kept, and sent only fo
   await plays();
   await settle();
   t.equal('another item: not sent to that item\'s receivers', payments(other), []);
+});
+
+/** With SHOTS=<folder>: the page as a phone and as a desktop show it. */
+async function shoot(one, name) {
+  if (!SHOTS) return;
+  for (const [size, metrics] of [['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }], ['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }]]) {
+    await one.send('Emulation.setDeviceMetricsOverride', metrics);
+    await wait(700);
+    await one.js(`(() => { const e = document.querySelector('[data-menu-row="missed"]'); if (e) { e.scrollIntoView({ block: 'start' }); window.scrollBy(0, -140); } return 1; })()`);
+    await wait(300);
+    const s = await one.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, `${name}-${size}.png`), Buffer.from((s.result ?? s).data, 'base64'));
+  }
+}
+/** What the meter says under the big player, opened for the look: waits until its line is `want` (null: no line). */
+async function shortLine(one, want, look = async () => null) {
+  await one.js(`(document.querySelector('${MINI_BAR}').click(), 1)`);
+  await one.until(`!!${METER}`, 5000, 50);
+  const ok = await one.until(`${SHORT_LINE} === ${JSON.stringify(want)}`, 3000, 50);
+  const got = { ok, line: await one.js(SHORT_LINE), meter: await one.js(METER), seen: await look() };
+  for (const type of ['keyDown', 'keyUp']) await one.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await one.until(`!${METER}`, 3000, 50);
+  await wait(400);
+  return got;
+}
+
+section(21, 'One receiver is not reached: what arrived is counted, and the meter says who got nothing', async (t, { one, legs, press, pause, tapRow, plays, owed, editRecords, wallet, fresh, hearAndPause, payments, settle }) => {
+  /** What "Streamed so far" reads, oldest first. */
+  const log = () => one.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:streamed')).flatMap((k) => JSON.parse(localStorage.getItem(k))).reverse()`);
+  /** 30 sats wait for item 0: 27 for the host, 3 for the helper. */
+  const thirty = async () => { await hearAndPause(0); await editRecords(`(r) => { r.buckets[''] = 30000; }`); };
+  const keys = () => one.js(`Object.keys(localStorage).map((k) => k.replace(/^(bmb:stream_pending:).*/, '$1')).filter((k) => k !== 'e2e:wallet').sort()`);
+
+  // A whole payment first: it makes the log, and every key that a payment writes.
+  await fresh();
+  await thirty();
+  await press();
+  await settle();
+  await pause();
+  const none = await shortLine(one, null);
+  t.equal('all arrived: 30 sats in the log, and no line', [(await log()).map((e) => e.sats), none.line, /^≋ streaming/.test(none.meter)], [[30], null, true]);
+  const [had, [whole]] = [await keys(), await log()];
+
+  await editRecords(`(r) => { r.buckets[''] = 30000; }`);
+  await wallet('refuse-helper');
+  let mark = legs.length;
+  await press();
+  await settle();
+  const asked = payments(mark);
+  t.equal('the wallet was asked for both shares', [asked.length, asked[0]?.to], [1, { 'Host 0': 27, 'Host 0 helper': 3 }]);
+  const said = await shortLine(one, '3 sats did not reach Host 0 helper', async () => {
+    await wait(900);
+    await shoot(one, 'meter-short');
+    return one.js(`(() => { const e = document.querySelector('[data-fullscreen-player] [data-stream-short]'); if (!e) return null; const r = e.getBoundingClientRect(); return { in: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, cut: e.scrollWidth > e.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+  });
+  t.ok('the meter says who got nothing, and how much', said.ok, said.line);
+  t.ok('…on the screen of a phone, and nothing is cut off', said.seen?.in && !said.seen.cut && said.seen.page === 0, JSON.stringify(said.seen));
+  t.ok('…and it is no stop: streaming goes on', /^≋ streaming 600 sats\/min/.test(said.meter) && !/⚠/.test(said.meter), said.meter);
+  t.equal('the log counts the 27 that arrived', (await log()).map((e) => [e.sats, e.ok]), [[30, true], [27, true]]);
+  t.equal('…in the same fields as a whole payment', Object.keys((await log())[1] ?? {}).sort(), Object.keys(whole).sort());
+  t.equal('…and the disk has no new key', await keys(), had);
+
+  await pause();
+  await wallet('ok');
+  mark = legs.length;
+  const since = await owed(0);
+  await press();
+  await settle();
+  t.equal('the next payment holds only what was heard since', payments(mark).map((p) => p.sats), since >= 10 ? [since] : []);
+  { const now = await shortLine(one, null); t.ok('…and it arrived whole, so the line is gone', now.ok, now.line); }
+
+  // A wallet that gave no answer: it may have paid, so nobody may say that it did not.
+  await pause();
+  await editRecords(`(r) => { r.buckets[''] = 30000; }`);
+  await wallet('lose-helper');
+  await press();
+  await settle();
+  { const now = await shortLine(one, '3 sats to Host 0 helper may or may not have arrived (no answer came)'); t.ok('no answer: the line says that nobody knows', now.ok, now.line); }
+  t.equal('…and the log counts what surely arrived', (await log()).at(-1)?.sats, 27);
+
+  // An item is paid when the next one plays already: the line goes along, for that one item.
+  await fresh({ rate: 60 }); // 10 sats, the floor, take 10 seconds
+  await thirty();
+  await wallet('refuse-helper');
+  await tapRow(1);
+  t.ok('item 1 plays', await plays());
+  await settle();
+  { const now = await shortLine(one, '3 sats did not reach Host 0 helper'); t.ok('item 0 is paid while item 1 plays, and the line says it there', now.ok, now.line); }
+  const sent = legs.length;
+  await tapRow(0);
+  { const now = await shortLine(one, null); t.ok('the item after that says no more of it', now.ok, now.line); }
+  t.equal('…with no payment in between', legs.length, sent);
+});
+
+// --- the list of what did not arrive (alpha) ---------------------------------------------------
+const MISSED_ROW = `document.querySelector('[data-menu-row="missed"]')`;
+/** What the list says: the sum, a line for each receiver, the words under it, and its buttons. */
+const MISSED = `(() => { const row = ${MISSED_ROW}; if (!row) return null; const all = row.parentElement; const text = (e) => e.textContent.replace(/\\s+/g, ' ').trim();
+  return { lines: [...all.querySelectorAll('[data-missed-list] li')].map((li) => [...li.children].map(text).join(' | ')), said: text(all.querySelector('[data-missed-said]')), buttons: [...all.querySelectorAll('button')].map(text).filter((x) => /^(Try|Clear)/.test(x)) }; })()`;
+const missedButton = (label) => `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '${label}')`;
+const missedKeys = `Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_missed'))`;
+/** The clock of these sections: 1 sat a second, so that what is heard on the way stays under the 10 sats that go out. */
+const SLOW = { rate: 60, extra: CASES };
+/** Item `k` is paid `sats`, by a press on play, and then it is paused again. */
+async function hundred({ tapRow, plays, pause, press, editRecords, settle }, k, sats = 100) {
+  await tapRow(k);
+  await plays();
+  await wait(1500);
+  await pause();
+  await editRecords(`(r) => { if (r.key.endsWith('${guid(k)}')) r.buckets[''] = ${sats * 1000}; }`);
+  await press();
+  await settle();
+  await pause();
+}
+const wordsOf = (L) => L.one.js(MISSED);
+const openList = async (L) => { await goSettings(L.one.js, 'wallet'); await wait(500); };
+
+alphaSection(22, 'What did not arrive stands on a list, and one press tries all of it one time', async (t, L) => {
+  const { one, legs, press, pause, settle, fresh, setAddresses } = L;
+  await fresh(SLOW);
+  await openList(L);
+  t.equal('nothing missed: no box', await wordsOf(L), null);
+  await leaveSettings(one.js);
+  for (const k of [10, 11, 12, 13]) await hundred(L, k);
+  const hosts = legs.filter((l) => l.to === node(991));
+  t.equal('the host got a share of each, and the bands none', [hosts.length, hosts.every((l) => l.sats === 3), legs.some((l) => /^singer/.test(l.to))], [4, true, false]);
+  const last = await shortLine(one, '97 sats did not reach Singer D');
+  t.ok('the meter says it of the last one', last.ok, last.line);
+  await openList(L);
+  const list = await wordsOf(L);
+  t.equal('a line for each receiver: who, how many sats, which show, why', list?.lines.map((x) => x.replace(/ · (just now|\d+m ago)$/, '')).sort(), [
+    'Band A97 sats | E2E Held Show · no route to this wallet', 'Band B97 sats | E2E Held Show · no route to this wallet',
+    'Singer C97 sats | E2E Held Show · the address does not answer', 'Singer D97 sats | E2E Held Show · the address does not answer',
+  ]);
+  t.equal('…and one button for all of it', list?.buttons, ['Try all again once', 'Clear']);
+  t.ok('the sum is on the row', /388 sats · 4 receivers/.test(await one.js(`${MISSED_ROW}.textContent`)), await one.js(`${MISSED_ROW}.textContent`));
+  const small = await one.js(`[...document.querySelectorAll('button')].filter((b) => /^(Try all|Clear)/.test(b.textContent.trim())).map((b) => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height); })`);
+  t.ok('the two buttons are large enough for a thumb, and the page is not too wide', small.every((n) => n >= 44) && await one.js('document.documentElement.scrollWidth - document.documentElement.clientWidth') === 0, JSON.stringify(small));
+  await shoot(one, 'list');
+
+  // Only the press sends: not the wait, not the addresses that answer again, not a press on play.
+  setAddresses(true);
+  let mark = legs.length;
+  await press();
+  await settle();
+  await pause();
+  t.equal('a press on play sends nothing of the list', legs.slice(mark).filter((l) => l.to !== node(991) && !GONE[l.to] && l.sats === 97).length, 0);
+  t.equal('…and the list stays', (await wordsOf(L))?.lines.length, 4);
+
+  // A press that cannot start is not the one try.
+  await one.js(`(window.webln = undefined, 1)`);
+  mark = legs.length;
+  await one.tap(missedButton('Try all again once'));
+  t.ok('no wallet: it says so', await one.until(`${MISSED}?.said === 'No wallet is connected, so nothing was sent. The list stays.'`, 3000, 100), JSON.stringify(await wordsOf(L)));
+  await one.js(`(window.webln = window.__webln, Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }), 1)`);
+  await one.tap(missedButton('Try all again once'));
+  t.ok('offline: it says so', await one.until(`${MISSED}?.said === 'You are offline, so nothing was sent. The list stays.'`, 3000, 100), JSON.stringify(await wordsOf(L)));
+  t.equal('…nothing went out, and the list stays', [legs.length - mark, (await wordsOf(L))?.lines.length], [0, 4]);
+  await one.js(`(delete navigator.onLine, 1)`);
+
+  // The one try. Two presses in one moment are one.
+  const logged = await one.js(`JSON.parse(localStorage.getItem('bmb:streamed:guest')).length`);
+  mark = legs.length;
+  await one.js(`(() => { const b = ${missedButton('Try all again once')}; b.click(); b.click(); return 1; })()`);
+  t.ok('it says what came of it, one time', await one.until(`${MISSED}?.said === 'Sent 194 of 388 sats. 194 sats did not reach Band A and Band B: no route to this wallet.'`, 15000, 100), JSON.stringify(await wordsOf(L)));
+  const tries = legs.slice(mark);
+  t.equal('each share was tried one time, with its own sats, to its own receiver', tries.map((l) => [l.to, l.sats]).sort(), [[node(810), 97], [node(820), 97], ['singer-c', 97], ['singer-d', 97]].sort());
+  t.equal('the list was off the disk at each of them', tries.map((l) => l.listed), [0, 0, 0, 0]);
+  const a = tries.find((l) => l.to === node(810))?.b;
+  t.equal('…and the payment names the item that it was for', [a?.episode_guid, a?.remote_item_guid, a?.podcast, a?.value_msat_total, a?.action], [guid(10), guid(10), SHOW.title, 97000, 'stream']);
+  t.equal('the list is empty, and no button is left', [(await wordsOf(L))?.lines, (await wordsOf(L))?.buttons, await one.js(`${missedKeys}.length`)], [[], [], 0]);
+  t.equal('what arrived counts as sent', (await one.js(`JSON.parse(localStorage.getItem('bmb:streamed:guest'))`)).slice(0, -logged).map((e) => [e.sats, e.ok]), [[97, true], [97, true]]);
+  await shoot(one, 'list-after');
+  await leaveSettings(one.js);
+  await openList(L);
+  t.equal('…and the next look at the page has no box', await wordsOf(L), null);
+  mark = legs.length;
+  await L.openShow();
+  await wait(3000);
+  t.equal('a start of the app sends nothing', legs.length, mark);
+});
+
+alphaSection(23, 'The list in two tabs is paid once, and a phone that ends the page sends nothing later', async (t, L) => {
+  const { one, legs, fresh, reopen, secondTab, setAddresses } = L;
+  await fresh(SLOW);
+  await hundred(L, 12);
+  await hundred(L, 12);
+  const two = await secondTab();
+  await L.openShow(two);
+  await goSettings(two.js, 'wallet');
+  await openList(L);
+  const both = [await wordsOf(L), await two.js(MISSED)].map((x) => x?.lines.map((l) => l.replace(/ · [^·]*$/, '')));
+  t.equal('two misses of one receiver are one line, in both tabs', both, Array(2).fill(['Singer C194 sats | E2E Held Show · the address does not answer']));
+  t.ok('…that says how often', /2 times, last/.test((await wordsOf(L))?.lines[0]), (await wordsOf(L))?.lines[0]);
+  let mark = legs.length;
+  await reopen();
+  await wait(3000);
+  t.equal('the app starts again: nothing of the list goes out', legs.length, mark);
+  setAddresses(true);
+  await openList(L);
+  mark = legs.length;
+  await Promise.all([one, two].map((tab) => tab.js(`(${missedButton('Try all again once')}.click(), 1)`)));
+  await wait(4000);
+  t.equal('a press in each tab: one payment', legs.slice(mark).map((l) => [l.to, l.sats]), [['singer-c', 194]]);
+  t.equal('both lists are empty', [(await wordsOf(L))?.lines ?? [], (await two.js(MISSED))?.lines ?? []], [[], []]);
+});
+
+alphaSection(24, 'Who is paid at the second try, what is not on the list, and Clear', async (t, L) => {
+  const { one, legs, fresh, wallet, setAddresses, setPayees } = L;
+  const host = CASES[0].value.recipients[1];
+  await fresh(SLOW);
+  setAddresses(true);
+  await hundred(L, 10);
+  await openList(L);
+  setPayees(10, [{ name: 'Band A', type: 'node', address: node(811), split: 97 }, host]);
+  let mark = legs.length;
+  await one.tap(missedButton('Try all again once'));
+  t.ok('the feed has a new address for the same receiver: that one is paid', await one.until(`${MISSED}?.said === 'Sent all 97 sats.'`, 8000, 100), JSON.stringify(await wordsOf(L)));
+  t.equal('…and no other', legs.slice(mark).map((l) => [l.to, l.sats]), [[node(811), 97]]);
+
+  await leaveSettings(one.js);
+  setPayees(10, CASES[0].value.recipients);
+  await hundred(L, 10);
+  await openList(L);
+  setPayees(10, [{ name: 'Somebody else', type: 'node', address: node(812), split: 97 }, host]);
+  mark = legs.length;
+  await one.tap(missedButton('Try all again once'));
+  await one.until(`/^Sent 0 of 97 sats/.test(${MISSED}?.said ?? '')`, 8000, 100);
+  t.equal('somebody else in its place: the one who missed it is asked, and nobody else', legs.slice(mark).map((l) => l.to), [node(810)]);
+
+  await leaveSettings(one.js);
+  setPayees(10, CASES[0].value.recipients);
+  await hundred(L, 10);
+  await openList(L);
+  const raw = await one.js(`localStorage.getItem('bmb:stream_missed:guest')`);
+  mark = legs.length;
+  await one.tap(missedButton('Clear'));
+  await wait(500);
+  t.equal('Clear: no list, no box, no payment', [await one.js(`${missedKeys}.length`), await wordsOf(L), legs.length - mark], [0, null, 0]);
+  /** The page reads `text` from the disk. */
+  const reads = async (text) => { await one.js(`(localStorage.setItem('bmb:stream_missed:guest', ${JSON.stringify(text)}), 1)`); await leaveSettings(one.js); await openList(L); return wordsOf(L); };
+  const edited = (fn) => { const list = JSON.parse(raw); fn(list[0]); return JSON.stringify(list); };
+  t.equal('the same list from the disk is there again', (await reads(raw))?.lines.length, 1);
+  t.equal('an entry of 15 days ago is not', await reads(edited((m) => { m.balance.savedMs -= 15 * 86_400_000; })), null);
+  t.equal('nor one with no whole amount, or with a second receiver', [await reads(edited((m) => { m.balance.buckets[''] = 1500; })), await reads(edited((m) => { m.balance.payees[''].value.recipients.push(host); }))], [null, null]);
+  await one.js(`(localStorage.removeItem('bmb:stream_missed:guest'), localStorage.setItem('bmb:stream_missed:npub1somebodyelse', ${JSON.stringify(raw)}), 1)`);
+  await leaveSettings(one.js);
+  await openList(L);
+  t.equal('the list of another account is not shown', await wordsOf(L), null);
+  await one.js(`localStorage.removeItem('bmb:stream_missed:npub1somebodyelse')`);
+
+  // No answer is not "did not arrive", and a payment that reached nobody goes back to the balance. One of both is
+  // not given back, so the share that surely failed is on the list.
+  await leaveSettings(one.js);
+  await wallet('lose-helper');
+  await hundred(L, 0, 30);
+  await wallet('refuse');
+  await hundred(L, 1);
+  t.equal('no answer, or nobody reached: nothing on the list', await one.js(`${missedKeys}.length`), 0);
+  await wallet('lost');
+  await hundred(L, 10);
+  t.equal('one surely failed and the other gave no answer: the first is on it', await one.js(`JSON.parse(localStorage.getItem('bmb:stream_missed:guest') ?? '[]').map((m) => m.balance.buckets[''])`), [97000]);
 });
 
 // ---------------------------------------------------------------------------------------------

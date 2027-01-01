@@ -61,7 +61,7 @@ import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
   redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, isProvenSong, noMusicIn, playsMusic, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
-  trackSharePct, boostShares, payeeLine, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
+  trackSharePct, boostShares, payeeLine, payeeWeight, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1636,6 +1636,14 @@ const MIX_VECTORS = [
   { label: 'a Lightning address in other capitals is the same payee', args: { block: [{ ...payee('A', 10, 1), type: 'lnaddress', address: 'Show@Example.com' }, payee('B', 90, 2)], host: [{ ...payee('A', 100, 1), type: 'lnaddress', address: 'show@example.com' }], mixes: true }, expect: '90|1' },
 ];
 const sharesText = ({ trackPct, hostInside }) => `${trackPct === null ? null : Number(trackPct.toFixed(2))}|${hostInside.length}`;
+console.log('\npayeeWeight — the weight that splitSats counts, also for a text of digits');
+{
+  const weights = [90, '10', 0, -5, NaN, Infinity, undefined, 'x', ' 7 '];
+  const block = weights.map((split, i) => ({ type: 'node', address: `a${i}`, split }));
+  check('each kind of weight', JSON.stringify(block.map(payeeWeight)), '[90,10,0,0,0,0,0,0,7]');
+  check('…and a payee has a weight exactly when it is paid', JSON.stringify(splitSats(10_700, block).map((n) => n / 100)), JSON.stringify(block.map(payeeWeight)));
+}
+
 console.log('\nboostShares — a block that mixes the song\'s payees and the show\'s');
 for (const v of MIX_VECTORS) check(v.label, sharesText(boostShares(v.args)), v.expect);
 replayVectors({

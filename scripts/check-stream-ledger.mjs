@@ -52,6 +52,11 @@
 // ---------------------------------------------------------------------------
 
 import {
+  addMissed,
+  missedParts,
+  MISSED_CAP,
+  MISSED_MAX_AGE_MS,
+  readMissed,
   accrue,
   accruedSats,
   balanceWaits,
@@ -1370,6 +1375,32 @@ console.log('\nparseStreamBalance — a record from the disk becomes a payment, 
   ]) check(`${why}: no balance`, read(o), null);
   check('text that is not JSON: no balance', parseStreamBalance('{'), null);
   check('no record: no balance', parseStreamBalance(null), null);
+
+  // The list for "Try all again once" (Chad, 2027-01-01). Each entry becomes a payment too.
+  console.log('\nreadMissed, addMissed — the shares that did not arrive');
+  const share = (id, sats, { ageMs = 0, ...o } = {}) => ({
+    id, balance: { ...createLedger('show::ep', T0 - ageMs), buckets: { [HOST_BUCKET]: sats * 1000 }, savedMs: T0 - ageMs, item: good.item, payees: { [HOST_BUCKET]: good.payees[HOST_BUCKET] } }, why: 'no_route', times: 1, ...o,
+  });
+  const back = (list, now = T0) => readMissed(JSON.stringify(list), now);
+  const says = (list) => JSON.stringify(list.map((m) => [m.id, missedParts(m)?.sats, m.times, m.why]));
+  check('an entry reads back with its receiver, its sats and its item', JSON.stringify(back([share('a', 97, { alone: true })]).map((m) => [missedParts(m)?.to.address, missedParts(m)?.sats, m.balance.item?.episode.guid, m.alone, m.why])), '[["02ab",97,"g",true,"no_route"]]');
+  const two = addMissed([share('a', 3, { ageMs: 5000 })], [share('b', 4, { ageMs: 1000 }), share('a', 2, { why: 'lnurl_silent', alone: true })], T0);
+  check('the same receiver for the same item adds up, and the newest miss says why', says(two), '[["a",5,2,"lnurl_silent"],["b",4,1,"no_route"]]');
+  check('…with the time of the newest', two[0].balance.savedMs, T0);
+  const marked = (o) => { const m = share('a', 3); return { ...m, balance: { ...m.balance, ...o } }; };
+  check('sats of time without a name stay so when they add up', JSON.stringify(addMissed([marked({ anonMsat: { [HOST_BUCKET]: 3000 }, noneMsat: { [HOST_BUCKET]: 3000 } })], [share('a', 2)], T0).map((m) => [m.balance.anonMsat, m.balance.noneMsat])), '[[{"":3000},{"":3000}]]');
+  check('14 days, and then it is gone', JSON.stringify([0, 1].map((ms) => back([share('a', 3, { ageMs: MISSED_MAX_AGE_MS + ms })]).length)), '[1,0]');
+  const many = Array.from({ length: 60 }, (_, i) => share(`m${i}`, 1, { ageMs: i }));
+  check('50 entries at most, and the oldest go', JSON.stringify([addMissed([], many, T0).length, addMissed([], many, T0).at(-1).id, MISSED_CAP]), '[50,"m49",50]');
+  const a = share('a', 3);
+  const payee = good.payees[HOST_BUCKET];
+  for (const [why, m] of [
+    ['nothing', null], ['an id that is no text', { ...a, id: 5 }], ['no reason', { ...a, why: undefined }], ['a count that is text', { ...a, times: '2' }], ['no balance', { ...a, balance: undefined }],
+    ['two amounts', marked({ buckets: { [HOST_BUCKET]: 3000, 't:1': 3000 } })], ['no amount', marked({ buckets: {} })], ['half a sat', marked({ buckets: { [HOST_BUCKET]: 1500 } })], ['0 sats', marked({ buckets: { [HOST_BUCKET]: 0 } })],
+    ['no item', marked({ item: undefined, payees: undefined })], ['two receivers', marked({ payees: { [HOST_BUCKET]: { value: { ...payee.value, recipients: [payee.value.recipients[0], { type: 'node', address: '02cd', split: 1 }] } } } })],
+    ['an amount with no receiver of its own', marked({ buckets: { 't:9': 3000 } })],
+  ]) check(`${why}: not on the list`, JSON.stringify(back([m, share('b', 4)]).map((x) => x.id)), '["b"]');
+  check('no list, half a list, a thing that is no list', JSON.stringify([null, '[{', '{}', '"x"', 'null'].map((t) => readMissed(t, T0).length)), '[0,0,0,0,0]');
 }
 
 // ---------------------------------------------------------------------------
@@ -2281,6 +2312,11 @@ check('a correction asks who plays, at the place that it counted last, and a son
   // Which seconds a record may name: the choice before and after each, and the switch.
   check('…nor does time that was not heard under the name: the clock of `markHeard` starts again',
     /const by = recordBy\(\);\s*if \(by !== heardBy\) \{ heardBy = by; openAtMs = by \? now : Infinity; \}/.test(engine), true);
+  // "Streamed so far", the meter and the public record count what arrived, and the list is paid by a press alone.
+  // Behaviour: `e2e:heldsats` 21 to 24.
+  const press = /\nexport function tryMissedAgain\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? '';
+  check('three places count the sats that arrived', [/const paid = paidSats\(results\);\s*sessionSentSats \+= paid;\s*batchSentSats \+= paid;/.test(engine), /storage\.streamed\.add\(npub, \{\s*ts: Date\.now\(\),\s*sats: paid,/.test(engine), /const msat = paidSats\(results\) \* 1000;/.test(engine)].join(), 'true,true,true');
+  check('the list leaves the disk before the first payment, and in one place', [press.indexOf('streamMissed.take(') > 0 && press.indexOf('streamMissed.take(') < press.indexOf('payMissed('), engine.match(/streamMissed\.take\(/g)?.length, engine.match(/payMissed\(/g)?.length, engine.match(/tryMissedAgain\(/g)?.length].join(), 'true,1,2,1');
   check('the choice is streaming\'s own, never the boost modal\'s',
     /const streamingName = \(\): StreamName => storage\.streamName\.get\(\);/.test(engine)
       && /function streamingIsAnonymous\(\): boolean \{\s*return streamingName\(\) !== 'name';\s*\}/.test(engine), true);

@@ -35,6 +35,7 @@
 // Keep it that way.
 
 import {
+  missedLegs, missedText, missedWhy, paidSats, payeeToday, triedAgainText,
   boostCelebrates,
   boostClosesItself,
   boostOutcome,
@@ -946,6 +947,52 @@ console.log('\nboostOutcome');
   check('less than half, or nothing', [boostCelebrates(209, 420), boostCelebrates(20, 420), boostCelebrates(0, 420), boostCelebrates(0, 0)], [false, false, false, false]);
   // `naive()`: the rule before, any leg paid.
   check('(naive) celebrates 20 of 420 sats', 20 > 0 && !boostCelebrates(20, 420), true);
+
+  {
+    // A streamed payment that reached some of its receivers. Four cases: the
+    // band gets 97 sats of 100 and the host 3, and the band's node is gone, or its address is silent for a while.
+    console.log('\nmissedText, triedAgainText — what a streamed payment did not deliver');
+    const leg = (name, sats, error, extra = {}) => ({ recipient: { name, type: 'node', address: `${name}@x.example`, split: 1 }, sats, ok: !error, ...(error ? { error } : {}), ...extra });
+    const DEAD = 'received payment failed event: RouteNotFound';
+    const SILENT = 'direct: Load failed; proxy: proxy returned 502';
+    const cases = [['Band A', DEAD], ['Band B', 'PaymentSendingFailed: Failed to send the given payment.'], ['Singer C', SILENT], ['Singer D', 'LNURL lookup failed for d@x.example']];
+    for (const [who, error] of cases) {
+      const rs = [leg(who, 97, error), leg('Host', 3)];
+      check(`${who}: 3 of 100 arrived, and the line names who got nothing`, [paidSats(rs), missedText(rs)], [3, `97 sats did not reach ${who}`]);
+    }
+    check('the reason tells a node that is gone from an address that is silent', cases.map(([, e]) => missedWhy(explainPaymentError(e).code)),
+      ['no route to this wallet', 'no route to this wallet', 'the address does not answer', 'the address does not answer']);
+    check('…also behind a keysend that was tried first', explainPaymentError(`keysend: no route found; LNURL retry: ${SILENT}`).code, 'lnurl_silent');
+    check('a silent address offers no more in the boost window than before', [explainPaymentError(SILENT).nothingSent, explainPaymentError(SILENT).whose], [false, 'unknown']);
+    check('other last words of Alby Hub', ['RetriesExhausted', 'RecipientRejected'].map((x) => explainPaymentError(`received payment failed event: ${x}`).code), ['no_route', 'other']);
+    check('a probe that failed says nothing of a route', explainPaymentError('Failed to send the given payment probe.').code, 'other');
+    const closing = [leg('A', 10, 'LDK event subscription closed (node shutting down)'), leg('B', 5)];
+    check('a node that shuts down in the middle may have paid', [settleMayHavePaid(closing), missedLegs(closing), missedText(closing)], [true, [], '10 sats to A may or may not have arrived (no answer came)']);
+    const mixed = [leg('A', 3, DEAD), leg('B', 1, 'Payment timed out'), leg('C', 26), leg('D', 0, DEAD), leg('E', 4, SILENT)];
+    check('both kinds on one line, the larger first, and a leg of 0 sats is none', [paidSats(mixed), missedText(mixed)], [26, '7 sats did not reach E and A; 1 sat to B may or may not have arrived (no answer came)']);
+    check('all arrived: no line', missedText([leg('A', 3), leg('B', 1)]), null);
+    check('one receiver, two legs: one name', missedText([leg('A', 3, DEAD), leg('A', 2, SILENT), leg('B', 9)]), '5 sats did not reach A');
+    check('the two kinds are apart: no leg is both, and none is lost', mixed.filter((r) => !r.ok && r.sats > 0).length, missedLegs(mixed).length + 1);
+    check('the words after the one try', [
+      triedAgainText([leg('A', 14), leg('Ada', 3, SILENT)]), triedAgainText([leg('A', 17)]), triedAgainText([leg('A', 1, DEAD)]),
+      triedAgainText([leg('A', 2, DEAD), leg('B', 3, SILENT), leg('C', 4, DEAD), leg('D', 5, 'Payment timed out'), leg('E', 1200)]),
+    ], [
+      'Sent 14 of 17 sats. 3 sats did not reach Ada: the address does not answer.', 'Sent all 17 sats.', 'Sent 0 of 1 sat. 1 sat did not reach A: no route to this wallet.',
+      'Sent 1,200 of 1,214 sats. 6 sats did not reach C and A: no route to this wallet. 3 sats did not reach B: the address does not answer. 5 sats to D may or may not have arrived (no answer came).',
+    ]);
+    check('a word that this build does not know', missedWhy('from a later build'), 'the payment failed');
+
+    console.log('\npayeeToday — the one who missed it, at the address of today, and never somebody else');
+    const was = { name: 'Ada', type: 'lnaddress', address: 'old@x.example', split: 100 };
+    const host = { name: 'Host', type: 'node', address: '02aa', split: 90 };
+    const moved = { name: ' ada ', type: 'lnaddress', address: 'new@x.example', split: 10 };
+    const today = (block, alone = true) => payeeToday(was, block, alone).address;
+    check('the same name at a new address', payeeToday(was, [host, moved], true), { ...moved, split: 100 });
+    check('the old address is still in the block: that one', today([host, moved, { ...was, split: 5 }]), 'old@x.example');
+    check('the name is gone, or stands there twice, or stood there twice, or is paid nothing now: that one too',
+      [today([host]), today([]), today([moved, { ...moved, address: 'b@x.example' }]), today([host, moved], false), today([host, { ...moved, split: 0 }])], Array(5).fill('old@x.example'));
+    check('no name: nobody has the same one', payeeToday({ ...was, name: undefined }, [host, { ...moved, name: '' }], true).address, 'old@x.example');
+  }
 
   console.log('\nneedsKeysend — the address decides, never the declared type');
   check('a Lightning address labelled node needs no keysend', needsKeysend({ type: 'node', address: 'a@getalby.com' }), false);

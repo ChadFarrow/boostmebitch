@@ -4469,7 +4469,7 @@ export function lnurlErrorReason(body: string): string | undefined {
  */
 export type PaymentErrorCode =
   | 'engine' | 'wallet_changed' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
-  | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
+  | 'lnurl_refused' | 'lnurl_bad' | 'lnurl_silent' | 'balance' | 'budget' | 'wallet_cancelled'
   | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'fee_cap' | 'other';
 
 export interface PaymentErrorExplanation {
@@ -4615,9 +4615,13 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
   // browser's fetch error says only that no answer was read. A relay's own refusal
   // ("failed to publish: … blocked: …") is not one of these: it took nothing. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
   // there was no invoice yet, so no payment whose answer could be lost.
-  const ownRead = has(/^direct: /);
+  if (has(/^direct: /)) {
+    // `nothingSent` stays false: the boost window offers no RETRY for it, as before. That is a choice of its own.
+    return { code: 'lnurl_silent', cause: "The recipient's Lightning address did not answer.", whose: 'unknown', nothingSent: false };
+  }
   const unreadable = has(/failed to deserialize response|response from NWC failed validation/i);
-  if (!ownRead && (unreadable || has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage|authenticate after|get challenge|verify challenge)|relay connection (?:closed|errored)|networkerror when|network error|deadline exceeded|load failed/i))) {
+  // Alby Hub ends its wait with "event subscription closed (node shutting down)": that payment goes on without it.
+  if (unreadable || has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage|authenticate after|get challenge|verify challenge)|relay connection (?:closed|errored)|networkerror when|network error|deadline exceeded|load failed|node shutting down/i)) {
     return {
       code: 'no_answer',
       cause: unreadable
@@ -4670,7 +4674,9 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
-  if (has(/no route|route not found|unable to find a (?:path|route)|could not find a route/i)) {
+  // The second line is Alby Hub's: LDK's last word on a payment that it could not start, or could not finish.
+  if (has(/no route|route not found|unable to find a (?:path|route)|could not find a route/i)
+    || has(/failed to send the given payment\b(?! probe)|payment failed event: (?:RouteNotFound|RetriesExhausted)/i)) {
     return {
       code: 'no_route',
       cause: 'Your wallet could not find a payment route to this recipient.',
@@ -4679,7 +4685,7 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
-  if (!ownRead && has(/timed? ?out/i)) {
+  if (has(/timed? ?out/i)) {
     return {
       code: 'timeout',
       cause: 'Your wallet or its relay did not respond in time.',
@@ -4803,7 +4809,7 @@ export function retryableLegs(results: readonly (BoostResult | undefined)[]): nu
  * becomes one short line, and it loses the characters that turn the text after
  * it around: those could make "was not paid" read as something else.
  */
-function payeeLineName(r: ValueRecipient): string {
+export function payeeLineName(r: ValueRecipient): string {
   const clean = (s: string) => s.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
   const name = clean(r.name ?? '') || clean(recipientAddress(r));
   return name.length > 40 ? `${name.slice(0, 39).trimEnd()}…` : name;
@@ -4934,6 +4940,103 @@ export function boostOutcomeText(o: BoostOutcome): string {
     o.partly.length && `${nameList(o.partly)} ${be(o.partly, 'was', 'were')} paid only in part.`,
     o.unconfirmed.length && `${nameList(o.unconfirmed)} ${be(o.unconfirmed, 'is', 'are')} unconfirmed: look below before you boost again.`,
   ].filter(Boolean).join(' ');
+}
+
+// ── A streamed payment that reached some of its receivers ──────────────────
+
+/** The sats that surely arrived. The log "Streamed so far", the meter and the public record (kind 3369) all count
+ *  these, so the three say one number. */
+export function paidSats(results: readonly BoostResult[]): number {
+  return results.reduce((n, r) => (r.ok && r.sats > 0 ? n + r.sats : n), 0);
+}
+
+/** The legs that did not arrive. Not one that may have paid all the same (`mayHavePaid`): the same line that
+ *  `settleMayHavePaid` draws for a run that paid nobody. */
+export function missedLegs(results: readonly BoostResult[]): BoostResult[] {
+  return results.filter((r) => !r.ok && r.sats > 0 && !mayHavePaid(r));
+}
+
+const satsNoun = (n: number) => `${satsText(n)} ${n === 1 ? 'sat' : 'sats'}`;
+
+/** "3 sats did not reach Ada", with one name for each receiver, biggest amount first. */
+function legsText(legs: readonly BoostResult[], say: (sats: string, names: string) => string): string {
+  const byName = new Map<string, number>();
+  for (const r of legs) byName.set(payeeLineName(r.recipient), (byName.get(payeeLineName(r.recipient)) ?? 0) + r.sats);
+  const names = [...byName].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+  return say(satsNoun(legs.reduce((n, r) => n + r.sats, 0)), nameList(names));
+}
+
+const unansweredText = (results: readonly BoostResult[]): string | null => {
+  const legs = results.filter((r) => r.sats > 0 && mayHavePaid(r));
+  return legs.length ? legsText(legs, (sats, names) => `${sats} to ${names} may or may not have arrived (no answer came)`) : null;
+};
+
+/** What a payment did not deliver, as one line, or null. Each leg that gave no answer has words of its own:
+ *  nobody knows whether it arrived. */
+export function missedText(results: readonly BoostResult[]): string | null {
+  const missed = missedLegs(results);
+  return [missed.length && legsText(missed, (sats, names) => `${sats} did not reach ${names}`), unansweredText(results)].filter(Boolean).join('; ') || null;
+}
+
+/** Why a share did not arrive, in a few words. A dead node and an address that is silent for a while are the two
+ *  that a listener sees most, and only the second can get better by itself. */
+const MISSED_WHY: Record<PaymentErrorCode, string> = {
+  no_route: 'no route to this wallet',
+  lnurl_silent: 'the address does not answer',
+  lnurl_bad: 'the address does not answer',
+  lnurl_refused: 'the address gave no invoice',
+  bad_invoice_amount: 'the address sent a wrong invoice',
+  no_keysend: 'your wallet cannot pay a Lightning node',
+  balance: 'not enough sats in your wallet',
+  budget: "your wallet's budget was used up",
+  not_allowed: 'your wallet did not allow it',
+  wallet_cancelled: 'cancelled in your wallet',
+  fee_cap: 'the network fee was too high',
+  relay_unreachable: 'your wallet could not be reached',
+  no_wallet: 'no wallet was connected',
+  wallet_changed: 'the wallet changed',
+  engine: 'the payment code did not load',
+  timeout: 'no answer came',
+  no_answer: 'no answer came',
+  other: 'the payment failed',
+};
+export function missedWhy(code: string): string {
+  return (MISSED_WHY as Record<string, string | undefined>)[code] ?? MISSED_WHY.other;
+}
+
+/** What one press on "Try all again once" came to. */
+export function triedAgainText(results: readonly BoostResult[]): string {
+  const total = results.reduce((n, r) => n + r.sats, 0);
+  const paid = paidSats(results);
+  const byWhy = new Map<string, BoostResult[]>();
+  for (const r of missedLegs(results)) {
+    const why = missedWhy(explainPaymentError(r.error).code);
+    byWhy.set(why, [...(byWhy.get(why) ?? []), r]);
+  }
+  const unanswered = unansweredText(results);
+  return [
+    paid === total ? `Sent all ${satsNoun(total)}.` : `Sent ${satsText(paid)} of ${satsNoun(total)}.`,
+    ...[...byWhy].map(([why, legs]) => `${legsText(legs, (sats, names) => `${sats} did not reach ${names}`)}: ${why}.`),
+    unanswered && `${unanswered}.`,
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * The receiver `was`, as its feed names it today: a share that did not arrive can be late because the address
+ * changed. **Never somebody else.** It counts as the same one when its address is gone from the block and ONE
+ * receiver there has its name. `alone` = no other receiver of that first payment had the name; without that, or
+ * with no such one, it stays as it was.
+ */
+export function payeeToday(was: ValueRecipient, block: readonly ValueRecipient[], alone: boolean): ValueRecipient {
+  const id = payeeId(was);
+  if (!alone || block.some((r) => payeeId(r) === id)) return was;
+  const name = payeeNameKey(was);
+  const same = name ? block.filter((r) => payeeNameKey(r) === name) : [];
+  return same.length === 1 && payeeWeight(same[0]!) > 0 ? { ...same[0]!, split: was.split } : was;
+}
+/** A receiver's own name, to compare. Empty: it has none. */
+export function payeeNameKey(r: Pick<ValueRecipient, 'name'>): string {
+  return String(r.name ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /**
@@ -5548,10 +5651,7 @@ export function splitSats(total: number, recipients: ValueRecipient[]): number[]
   // false for NaN, so a NaN leg was attempted rather than skipped. `Number()`
   // keeps the coercion the old `Math.max` did, because a digit-STRING weight
   // reaches here from stored data and must keep paying (`check:playlistdb`).
-  const w = (r: ValueRecipient) => {
-    const n = Math.max(0, Number(r.split) || 0);
-    return Number.isFinite(n) ? n : 0;
-  };
+  const w = payeeWeight;
   const totalWeight = recipients.reduce((s, r) => s + w(r), 0);
   if (totalWeight === 0) return recipients.map(() => 0);
   const exact = recipients.map((r) => (total * w(r)) / totalWeight);
@@ -6438,14 +6538,16 @@ export function trackSharePct(remotePercentage: number | undefined, hostHasRecip
 
 /** One payee, whatever its name or weight: the address, and the sub-account behind it, whose value
  *  is told apart by case too (one node holds many accounts). */
-function payeeId(r: ValueRecipient): string {
+export function payeeId(r: ValueRecipient): string {
   const text = (v: unknown) => String(v ?? '').trim();
   return [text(r.address).toLowerCase(), text(r.customKey), text(r.customValue)].join('|');
 }
 
-/** A payee's weight as `splitSats` counts it: one that is no finite number, or under 0, is 0. */
+/** A payee's weight as `splitSats` counts it: one that is no finite number, or under 0, is 0. `Number`, as there:
+ *  a weight from stored data can be a text of digits, and that payee is paid. */
 export function payeeWeight(r: ValueRecipient): number {
-  return Number.isFinite(r.split) ? Math.max(0, r.split) : 0;
+  const n = Math.max(0, Number(r.split) || 0);
+  return Number.isFinite(n) ? n : 0;
 }
 
 /** What the boost sheet's header says about the shares. Words only: no leg is sized from it. */
