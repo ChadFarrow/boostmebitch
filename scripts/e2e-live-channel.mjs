@@ -74,6 +74,8 @@ function play(block) {
   onAir = block;
   for (const ws of channel.clients) if (ws.ns) ws.send(`42${ws.ns},${JSON.stringify(['remoteValue', block])}`);
 }
+// As The Split Kit does: the block again, every 5 s.
+setInterval(() => play(onAir), 5000).unref();
 /** Between the page and the channel. `hangs`: a new connection is taken, and nothing ever answers it. `refuses`: it is ended at once. */
 const way = { hangs: false, refuses: false, asked: [], pairs: new Set(), most: 0 };
 const gate = net.createServer((page) => {
@@ -264,6 +266,7 @@ console.log('\n4. A good connection, and a page that stays on the screen');
   }
   play(B);
   t.ok('a new song comes over it', await until(`${PAYS} === 'Song B'`, 3000));
+  await wait(13000); // it looks one more time, 12 s after PLAY
   t.equal('no new connection for three pauses', way.asked.length, 1);
 }
 

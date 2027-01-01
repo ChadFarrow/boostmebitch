@@ -149,9 +149,11 @@ export function dropHolds(droppedMs: number, nowMs: number, feedKey: string, pla
   return nowMs - droppedMs < LIVE_DROP_HOLD_MS && feedKey !== playsKey;
 }
 
-/** How long one attempt to connect may take. The library's own 20 s, three times in a row, was over a minute without a payee. */
+/** How long the first tries to connect may take, and the longest wait between two. At 20 s each, three that hung were over a minute without a payee. */
 const OPEN_MS = 5_000;
-/** So many attempts come quickly, each at most 5 s after the one before. After them the server is down, and not the phone. */
+/** How long try `n` may take (0 is the first). It grows, because a slow link can need more than 5 s, and then no number of short tries is enough. */
+export const openMs = (n: number) => (n < 4 ? OPEN_MS : n < 8 ? 10_000 : 20_000);
+/** After so many tries the server is down, and not the phone: then up to 30 s between two. */
 const QUICK_TRIES = 12;
 /** Split Kit says the block again about every 5 s. Two of them can be lost on the way. */
 const HEARD_MS = 12_000;
@@ -217,40 +219,47 @@ export function connectLiveValue(uri: string, onBlock: Handler, onEvent: (e: Liv
       let why: Extract<LiveChannelEvent, { what: 'open' }>['why'] = 'start';
 
       const heard = () => { heardMs = Date.now(); };
+      /** The times of try `n`. They stay on the library until somebody sets them again. */
+      const times = (n: number) => { s.io.timeout(openMs(n)); s.io.reconnectionDelayMax(n > QUICK_TRIES ? 30_000 : OPEN_MS); };
       let later: ReturnType<typeof setTimeout> | undefined;
       disconnect = () => { clearTimeout(later); s.disconnect(); };
-      wake = (reason, asleepSince) => {
+      const look = (reason: 'play' | 'back', asleepSince: number, again: boolean) => {
         const now = Date.now();
-        if (s.connected && surelyAlive(heardMs, asleepSince, now)) return;
+        clearTimeout(later);
+        if (s.connected && surelyAlive(heardMs, asleepSince, now)) {
+          // Look one more time: a page that wakes can get what came while it slept, over a channel that is dead by now.
+          if (!again) later = setTimeout(() => look(reason, now + 1_000, true), HEARD_MS);
+          return;
+        }
         // One is on its way. It ends by itself, and the next one follows.
         if (trying && now - triedMs < OPEN_MS) return;
         // One in 5 s, however often the app comes and goes. When that one failed, one in a second: the library's
         // own next one can be 30 s away. Too early is later, and not never: a page can leave right after it connected.
         const early = triedMs + (s.connected ? OPEN_MS : 1_000) - now;
-        clearTimeout(later);
-        if (early > 0) { later = setTimeout(() => wake(reason, asleepSince), early); return; }
+        if (early > 0) { later = setTimeout(() => look(reason, asleepSince, again), early); return; }
         why = reason;
         triedMs = sinceMs = now;
         trying = true;
         tries = 1;
         failed = false;
-        s.io.timeout(OPEN_MS);
-        s.io.reconnectionDelayMax(OPEN_MS);
+        times(0);
         // One connection: the old one is let go before the new one is asked for.
         s.disconnect().connect();
       };
+      wake = (reason, asleepSince) => look(reason, asleepSince, false);
 
       s.io.on('reconnect_attempt', (n: number) => {
         triedMs = Date.now();
         trying = true;
         tries += 1;
-        if (n > QUICK_TRIES) { s.io.timeout(20_000); s.io.reconnectionDelayMax(30_000); }
+        times(n);
       });
       s.io.on('ping', heard);
       s.io.on('packet', heard);
       s.on('connect', () => {
         if (process.env.NODE_ENV !== 'production') console.debug('[live-value] socket connected:', uri);
         trying = named = false;
+        times(0); // for the next time that it is lost
         onEvent({ what: 'open', why, tries, ms: Date.now() - sinceMs });
         sinceMs = Date.now();
       });
