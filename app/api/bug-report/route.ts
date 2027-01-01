@@ -16,7 +16,8 @@ import { bugReportBody, bugReportTitle, parseBugReport } from '@/lib/bug-report'
 // `bugReportBody` fencing all caller text so it cannot @mention anyone.
 // GitHub's error body is never reflected; see lib/bug-report.ts.
 
-// Three answers at MAX_ANSWER_CHARS, the snapshot, a full playback log
+// Three answers at MAX_ANSWER_CHARS (a tab from before 2027-01-01 sends
+// `expected` and `steps` too), the snapshot, a full playback log
 // (PLAYBACK_LOG_CAP lines, typically under 80 characters each) and the
 // optional "Who sent it" line (MAX_SENDER_CHARS).
 const MAX_REQUEST_BYTES = 48 * 1024;
