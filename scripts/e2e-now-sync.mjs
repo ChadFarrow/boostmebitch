@@ -456,6 +456,20 @@ async function world(section) {
       await phone.pickUp(); await phone.goesOn(1, 600); await wait(2000);
       t.equal('PICK UP is a press on ▶: what waited for item 1 goes out, once, to its own payee', phone.legs, [{ to: payee(1), sats: waits }]);
     },
+    async held() {
+      console.log('\nheld: this device holds the item and never played it');
+      const me = person(); await mac.setup(me); await mac.play(1); await mac.pause();
+      const bar = await mac.js(`localStorage.getItem('bmb:now_playing')`);
+      const you = person(); await mac.setup(you, { extra: { 'bmb:now_playing': bar } }); plant(you, 1, 640, now());
+      // Where each move of the playhead comes from: the press itself, or the element after its play.
+      await mac.open(); await mac.js(`(() => { window.__moves = []; const p = HTMLMediaElement.prototype; const ct = Object.getOwnPropertyDescriptor(p, 'currentTime'); Object.defineProperty(p, 'currentTime', { ...ct, set(v) { window.__moves.push([window.event?.type ?? '', Math.round(v)]); ct.set.call(this, v); } }); return 1; })()`);
+      t.ok('it asks, with the item in the bar at 0:00', await mac.asked(1, 'at 10:40') && (await mac.k()) === 1 && (await mac.js(`${AU}.currentTime`)) === 0);
+      await mac.pickUp();
+      t.ok('PICK UP: it plays at the place', await mac.goesOn(1, 640), await mac.log());
+      const moves = await mac.js('window.__moves');
+      t.ok('...and the element is moved after its play, never in the press: an iPhone loses that one', moves.length > 0 && moves.every(([from]) => ['play', 'playing', 'canplay', 'loadedmetadata'].includes(from)), JSON.stringify(moves));
+      await mac.pause();
+    },
     async card() {
       console.log('\ncard: where it stands, and what a screen reader gets');
       const me = person(); await phone.setup(me); await mac.setup(me);
@@ -467,6 +481,10 @@ async function world(section) {
           barFree: [...document.querySelectorAll('${MINI_BAR} button')].map((x) => x.getBoundingClientRect()).filter((x) => x.width).every((x) => !!document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2)?.closest('${MINI_BAR}')),
           noSideways: document.documentElement.scrollWidth <= document.documentElement.clientWidth && c.scrollWidth <= c.clientWidth, buttonsSeen: b.every(seen) }; })()`);
       const good = { aboveBar: true, inside: true, tall: true, barFree: true, noSideways: true, buttonsSeen: true };
+      const enterOn = async (d, button) => {
+        await d.js(`${CARD}.querySelector('[data-${button}]').focus(); 1`);
+        for (const type of ['keyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
+      };
       for (const d of [phone, mac]) {
         await d.play(1, 700); await d.listen(); await d.pause(); await wait(2500);
         await d.js(`document.querySelector('header a, header button').focus(); window.__focus = document.activeElement; window.__said = []; new MutationObserver(() => { const s = [...document.querySelectorAll('[data-other-device-said]')].map((x) => x.textContent).join(''); if (s && window.__said.at(-1) !== s) window.__said.push(s); }).observe(document.body, { subtree: true, childList: true, characterData: true }); 1`);
@@ -477,23 +495,48 @@ async function world(section) {
         t.equal(`${d.name}: above the bar, over none of its buttons, and its own are 44 px`, await look(d), good);
         t.equal(`${d.name}: the focus stays where it was`, await d.js('document.activeElement === window.__focus'), true);
         await d.shot('card');
+        const theme = (light) => d.js(`document.documentElement.toggleAttribute('data-theme', ${light}); ${light} && document.documentElement.setAttribute('data-theme', 'light'); 1`);
+        if (SHOTS) { await theme(true); await wait(300); await d.shot('card-light'); await theme(false); await wait(300); }
         await d.js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(500);
         t.equal(`${d.name}: the same at 200% text`, await look(d), good);
         await d.shot('card-200');
         await d.js(`document.documentElement.style.fontSize = ''; 1`); await wait(300);
+        // The header's menu lies in the layer of the page, under the card: the card steps aside.
+        if (await d.js(`!!${TRIGGER}`)) {
+          await d.tap(TRIGGER); await d.until(`!!document.querySelector('[role="menu"]')`, 5000); await wait(200);
+          t.equal(`${d.name}: away while the account menu is open`, await d.js(`!!${CARD}`), false);
+          await d.tap(TRIGGER);
+          t.ok(`${d.name}: ...and back after it`, await till(() => d.js(`!document.querySelector('[role="menu"]') && !!${CARD}`), 5000));
+          await d.js('window.__focus.focus(); 1');
+        }
         // The full-screen player has its own place for it: the move there is not said again.
         await d.js(`document.querySelector('${MINI_BAR}').click(); 1`);
         t.ok(`${d.name}: in the full-screen player too`, await till(() => d.js(`!!${CARD}?.closest('[data-fullscreen-player]')`), 5000)); await wait(500); await d.shot('card-full-player');
         t.ok(`${d.name}: ...over none of its play buttons`, await d.js(`(() => { const c = ${CARD}.getBoundingClientRect(); return [...document.querySelectorAll('[data-fullscreen-player] button')].filter((b) => /^(Play|Pause|Skip|Close fullscreen)/.test(b.getAttribute('aria-label') ?? '') && b.checkVisibility({ visibilityProperty: true })).every((b) => { const r = b.getBoundingClientRect(); return r.bottom <= c.top || r.top >= c.bottom || r.right <= c.left || r.left >= c.right; }); })()`));
+        // A new bookmark says so, with its UNDO, over the card. Only a build with clips has the button.
+        if (await d.js(`!!document.querySelector('[data-fullscreen-player] [data-bookmark]')`)) {
+          await d.tap(`document.querySelector('[data-fullscreen-player] [data-bookmark]')`);
+          t.ok(`${d.name}: UNDO of a new bookmark is over the card`, await till(() => d.js(`(() => { const u = document.querySelector('[data-fullscreen-player] [data-bookmark-undo]'); if (!u) return false; const r = u.getBoundingClientRect(); return u.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`), 4000));
+          await d.shot('card-bookmark');
+        } else console.log(`  --   ${d.name}: no bookmark button in this build, so its line is not tested`);
         await d.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
         await till(() => d.js(`!!${CARD} && !${CARD}.closest('[data-fullscreen-player]')`), 5000);
         const said = await d.js('window.__said');
         t.ok(`${d.name}: a screen reader hears it once, with the episode and the place`, said.length === 1 && /another device\. Pick up where you left off\? Sync item 2, E2E Sync Show, at 12:10/.test(said[0]), JSON.stringify(said));
         // From the keyboard: the card goes, and the focus is not lost with it.
-        await d.js(`${CARD}.querySelector('[data-keep-mine]').focus(); 1`);
-        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'rawKeyDown' ? { text: '\r' } : {}) });
-        await d.send('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', text: '\r' });
+        await enterOn(d, 'keep-mine');
         t.ok(`${d.name}: Enter on NO THANKS, and the focus goes to the player`, await till(() => d.js(`!(${CARD}) && !!document.activeElement.closest('${MINI_BAR}')`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
+        // The same with an empty player, which has no bar before the answer.
+        const you = person(); await d.setup(you); plant(you, 2, 730, now()); await d.open(); await d.asked(2);
+        await enterOn(d, 'pick-up');
+        t.ok(`${d.name}: Enter on PICK UP with an empty player: it plays, and the focus is on the new bar`, await till(() => d.js(`!${AU}.paused && !!document.activeElement.closest('${MINI_BAR}')`), 8000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
+        await d.pause(); await d.setup(you); plant(you, 2, 760, now() + 5); await d.open(); await d.asked(2);
+        await enterOn(d, 'keep-mine');
+        t.ok(`${d.name}: Enter on NO THANKS with an empty player: the focus is on the tab bar`, await till(() => d.js(`!(${CARD}) && !!document.activeElement.closest('nav[aria-label="Main"]')`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
+        if (SHOTS) {
+          await d.settings(); await wait(600); await d.js(`${ROW}.scrollIntoView({ block: 'center' }); 1`); await wait(300); await d.shot('settings-row');
+          await d.js(`(() => { for (const x of document.querySelectorAll('details')) x.open = true; [...document.querySelectorAll('p')].find((x) => x.textContent.startsWith('My place is what'))?.scrollIntoView({ block: 'center' }); return 1; })()`); await wait(400); await d.shot('settings-text');
+        }
       }
     },
     async webkit() {
@@ -550,7 +593,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts', 'keep', 'card', 'webkit'];
+const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts', 'keep', 'held', 'card', 'webkit'];
 const fails = await runWorlds(ALL, world);
 print(fails ? `\n${fails} now-playing check(s) FAILED.` : '\nAll now-playing checks passed.');
 closeHost();

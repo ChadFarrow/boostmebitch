@@ -60,10 +60,15 @@ export function OtherDeviceCard({ inPlayer = false }: { inPlayer?: boolean }) {
   }, [shown]);
 
   if (!PLACE_SYNC) return null;
-  /** The card goes with its buttons: a person on the keyboard goes on at the player. */
+  /** The card goes with its buttons: a person on the keyboard goes on at the player, which can
+   *  need this render to be there, or at the tab bar when this device plays nothing. */
   const answer = (act: () => void) => (e: MouseEvent) => {
     act();
-    if (e.detail === 0) document.querySelector<HTMLElement>(inPlayer ? '[data-fullscreen-player]' : '[data-mini-player] button')?.focus({ preventScroll: true });
+    if (e.detail !== 0) return;
+    requestAnimationFrame(() => {
+      const to = inPlayer ? ['[data-fullscreen-player]'] : ['[data-mini-player] button', 'nav[aria-label="Main"] a'];
+      to.map((x) => document.querySelector<HTMLElement>(x)).find(Boolean)?.focus({ preventScroll: true });
+    });
   };
   const button = 'min-h-[44px] flex-1 basis-32 px-3';
   return (
@@ -71,16 +76,20 @@ export function OtherDeviceCard({ inPlayer = false }: { inPlayer?: boolean }) {
       <p role="status" className="sr-only" data-other-device-said>{spoken}</p>
       {shown && (
         <div
-          className={inPlayer
-            ? 'absolute inset-x-0 top-full z-20 mt-2 px-3 pointer-events-none'
-            : 'fixed inset-x-0 z-30 px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] pb-2 mx-auto max-w-7xl pointer-events-none'}
+          // Away while a menu is open: the header's own menu is in the page's layer, under this one,
+          // and its last rows would lie behind the card. Under the line of a new bookmark (`z-20`).
+          className={`pointer-events-none [body:has([role=menu])_&]:invisible ${inPlayer
+            ? 'absolute inset-x-0 top-full z-[15] mt-2 px-3'
+            : 'fixed inset-x-0 z-30 px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] pb-2 mx-auto max-w-7xl'}`}
           style={inPlayer ? undefined : { bottom: `calc(var(--dock-b) + ${barHeight}px)`, transform: 'translateY(var(--kb-inset, 0px))' }}
         >
           <section
             aria-label="From your other device"
-            className={`pointer-events-auto max-h-[55dvh] flex flex-col border border-bolt/60 bg-ink p-3 shadow-2xl ${inPlayer
+            // Never over the header, whose height follows the text.
+            style={inPlayer ? undefined : { maxHeight: `calc(100dvh - var(--dock-b) - ${barHeight}px - 5rem - env(safe-area-inset-top))` }}
+            className={`pointer-events-auto flex flex-col border border-bolt/60 bg-ink p-3 shadow-2xl ${inPlayer
               // On the cover's half: the other one has the play buttons.
-              ? 'sm:max-w-[min(28rem,calc(50vw-1.5rem))]' : 'sm:ml-auto sm:max-w-md'}`}
+              ? 'max-h-[55dvh] sm:max-w-[min(28rem,calc(50vw-1.5rem))]' : 'sm:ml-auto sm:max-w-md'}`}
             data-other-device={shown.note.id}
           >
             {/* With large text this part scrolls, and the buttons stay in sight. */}

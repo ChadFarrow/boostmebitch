@@ -14,6 +14,7 @@
 // ▶ does, and `keepMine` remembers the answer. The item is read from its feed BEFORE the card
 // shows, so the play is in the tap's own task, which an iPhone asks for.
 
+import { flushSync } from 'react-dom';
 import type { Place } from '@/components/player/use-resume-position';
 import { PLACE_SYNC } from './beta';
 import { useApp } from './store';
@@ -208,7 +209,10 @@ async function ask(npub: string, h: NowCopy, since: Since): Promise<void> {
   }
   const song = !!item && playsAsTracks(item.podcast);
   // Not found, or no answer: this device keeps its own item, and looks again next time.
-  setOffer(item && free() && worthAsking(h, heldNow(), song) ? { npub, note: h, item, t: startOf(h, song) } : null);
+  // A stream that keeps no place begins at its start, and the card says so.
+  const here = heldNow();
+  const t = item && (canResume(item.episode, item.podcast) || (here?.item === h.item && here.feed === h.feed)) ? startOf(h, song) : 0;
+  setOffer(item && free() && worthAsking(h, here, song) ? { npub, note: h, item, t } : null);
 }
 
 /** The item in the player, by the ids of the note, and its place. */
@@ -227,7 +231,9 @@ export function pickUp(): void {
   const { note: h, item, t } = o;
   const held = heldNow();
   takePosition(item.episode, item.podcast, t, h.d);
-  if (held?.item === h.item && held.feed === h.feed) app.requestSeek(t);
+  // Rendered before the play: an iPhone loses a seek of an element that never played, and
+  // `moveHead` keeps the place for ▶ only while the element is paused (player/start-seek.ts).
+  if (held?.item === h.item && held.feed === h.feed) flushSync(() => app.requestSeek(t));
   else {
     app.revealTaken(item);
     storage.liveLast.clear();

@@ -2934,12 +2934,15 @@ how long ago, PICK UP and NO THANKS. It is no window: it takes no focus, and a s
   is kept (`bmb:now_copy`), so the signer is not asked again.
 - **PICK UP plays at once** (`pickUp`). The item is read from its feed BEFORE the card shows, because an
   iPhone gives sound only to a `play()` in the task of the tap. An item that cannot be read gets no card.
-  The same item on both devices moves only its place; another one leaves the old item its place in
-  `bmb:resume`. For streaming sats the tap is a press on ▶.
+  The same item on both devices moves only its place, and that is rendered BEFORE the play (`flushSync`):
+  an iPhone loses a seek of an element that never played once its play was asked for (`start-seek.ts`).
+  Another item leaves the old one its place in `bmb:resume`. For streaming sats the tap is a press on ▶.
 - **NO THANKS marks that one note** (`kept` in `bmb:now_copy`): it is not asked about again, also not
   after a reload. The next note has no mark, so a later listening over there asks again.
 - **▶ on the bar, or another item, is a no too.** A sign-out, another account and the switch turned off
   take the card away with no mark.
+- **It steps aside** while a menu is open (`role="menu"`, in CSS): the header's menu lies in the page's own
+  layer, under the card. In the full-screen player a new bookmark's line with UNDO lies over it.
 - **No card when there is nothing to choose** (`worthAsking`): the item ended there with nothing after
   it, or this device holds the same item less than 15 s away. The same song is never a choice: it starts
   at 0:00 on each device.
