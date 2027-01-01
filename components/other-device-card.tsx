@@ -78,7 +78,9 @@ export function OtherDeviceCard({ inPlayer = false }: { inPlayer?: boolean }) {
         >
           <section
             aria-label="From your other device"
-            className="pointer-events-auto sm:ml-auto sm:max-w-md max-h-[55dvh] flex flex-col border border-bolt/60 bg-ink p-3 shadow-2xl"
+            className={`pointer-events-auto max-h-[55dvh] flex flex-col border border-bolt/60 bg-ink p-3 shadow-2xl ${inPlayer
+              // On the cover's half: the other one has the play buttons.
+              ? 'sm:max-w-[min(28rem,calc(50vw-1.5rem))]' : 'sm:ml-auto sm:max-w-md'}`}
             data-other-device={shown.note.id}
           >
             {/* With large text this part scrolls, and the buttons stay in sight. */}
