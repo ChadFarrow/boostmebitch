@@ -497,6 +497,11 @@ export interface BoostResult {
    */
   stopped?: boolean;
   /**
+   * The recipient's Lightning address gave no invoice, so no wallet was asked to pay: this leg surely did
+   * not pay. A fact from the code (`payLnurl`), where `error` is a text, and can be the recipient's own.
+   */
+  noInvoice?: boolean;
+  /**
    * How to ask the NWC wallet about this leg, and how to pay the SAME payment
    * again: set on a leg the wallet never answered (and kept through a resend).
    * IN MEMORY ONLY — a keysend's preimage is in it, and `storedBoostLegs` maps

@@ -222,6 +222,7 @@ async function listener(t) {
           const helper = a.destination.endsWith('2');
           if (helper && m === 'refuse-helper') throw new Error('no route found');
           if (helper && m === 'lose-helper') throw new Error('Payment timed out');
+          if (helper && m === 'odd-helper') throw new Error('PAYMENT_FAILED');
           return { preimage: '00'.repeat(32) };
         },
       };
@@ -1091,6 +1092,12 @@ alphaSection(24, 'Who is paid at the second try, what is not on the list, and Cl
   await hundred(L, 10);
   await openList(L);
   setPayees(10, [{ name: 'Band A', type: 'node', address: node(811), split: 97 }, host]);
+  await wallet('refuse');
+  await one.tap(missedButton('Try all again once'));
+  t.ok('an empty wallet: it says so', await one.until(`${MISSED}?.said === 'Nothing was sent. 97 sats stay on the list: not enough sats in your wallet.'`, 8000, 100), JSON.stringify(await wordsOf(L)));
+  t.equal('…and the list and its button stay', [(await wordsOf(L))?.lines.length, (await wordsOf(L))?.buttons], [1, ['Try all again once', 'Clear']]);
+  await shoot(one, 'list-empty-wallet');
+  await wallet('ok');
   let mark = legs.length;
   await one.tap(missedButton('Try all again once'));
   t.ok('the feed has a new address for the same receiver: that one is paid', await one.until(`${MISSED}?.said === 'Sent all 97 sats.'`, 8000, 100), JSON.stringify(await wordsOf(L)));
@@ -1130,11 +1137,15 @@ alphaSection(24, 'Who is paid at the second try, what is not on the list, and Cl
   // No answer is not "did not arrive", and a payment that reached nobody goes back to the balance. One of both is
   // not given back, so the share that surely failed is on the list.
   await leaveSettings(one.js);
+  await wallet('odd-helper');
+  await hundred(L, 0, 30);
+  const odd = await shortLine(one, '3 sats to Host 0 helper may or may not have arrived (no clear answer came)');
+  t.ok('an error that nobody knows: the meter does not say "did not reach"', odd.ok, odd.line);
   await wallet('lose-helper');
   await hundred(L, 0, 30);
   await wallet('refuse');
   await hundred(L, 1);
-  t.equal('no answer, or nobody reached: nothing on the list', await one.js(`${missedKeys}.length`), 0);
+  t.equal('that, no answer, or nobody reached: nothing on the list', await one.js(`${missedKeys}.length`), 0);
   await wallet('lost');
   await hundred(L, 10);
   t.equal('one surely failed and the other gave no answer: the first is on it', await one.js(`JSON.parse(localStorage.getItem('bmb:stream_missed:guest') ?? '[]').map((m) => m.balance.buckets[''])`), [97000]);

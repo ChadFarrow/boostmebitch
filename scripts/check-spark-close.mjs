@@ -58,6 +58,8 @@ console.warn = (...a) => { warned.push(a.join(' ')); };
 // ── The Lightning addresses ──────────────────────────────────────────────────
 /** Set: the callback of an address waits for it before it answers with an invoice. */
 let invoiceHold = null;
+/** What the callback of an address says in place of an invoice, by its name. */
+let refuses = {};
 const json = (x) => new Response(JSON.stringify(x), { status: 200, headers: { 'content-type': 'application/json' } });
 globalThis.fetch = async (input) => {
   const u = String(input);
@@ -66,6 +68,7 @@ globalThis.fetch = async (input) => {
   const cb = /^https:\/\/pay\.test\/cb\/(\w+)\?amount=(\d+)/.exec(u);
   if (cb) {
     if (invoiceHold) await invoiceHold;
+    if (refuses[cb[1]]) return json({ status: 'ERROR', reason: refuses[cb[1]] });
     return json({ pr: `lnbc${Number(cb[2]) / 100}n1${cb[1]}` });
   }
   return new Response('', { status: 404 });
@@ -85,6 +88,8 @@ globalThis.__sdk = {
       async payLightningInvoice({ invoice }) {
         w.paid.push(invoice);
         await how.pay?.p;
+        const no = w.says?.[invoice.split('n1').pop()];
+        if (no) throw new Error(no);
         if (w.closed) throw new Error('Failed to fetch');
         return {};
       },
@@ -667,6 +672,31 @@ tryMissedAgain(A.npub);
 await until(() => !missedStatus().trying);
 eq('the next press of that account pays the rest, once', [payees(wallets[3]), listOf(A), /^Sent all \d\d sats\.$/.test(missedStatus().said)], [['x', 'y'].filter((who) => who !== firstPaid), [], true]);
 eq('both count as sent, in its own log', [storage.streamed.get(A.npub).reduce((n, e) => n + (e.ok ? e.sats : 0), 0), storage.streamed.get(B.npub)], [50, []]);
+
+console.log('\n10i. …and what stops it, or keeps a share on the list, is a word of our own wallet');
+/** One press of A on a list of 30 for x, 20 for y and 10 for z. What the wallet paid, what stays, and the words. */
+const press = async () => {
+  const w = wallets.at(-1);
+  w.paid.length = 0;
+  tryMissedAgain(A.npub);
+  await until(() => !missedStatus().trying);
+  return { asked: payees(w).sort(), stays: listOf(A).map(([who]) => who).sort(), said: missedStatus().said };
+};
+const three = () => storage.streamMissed.add(A.npub, [missed('x', 30), missed('y', 20), missed('z', 10)]);
+for (const words of ['No payment provider available', 'the wallet changed before this was paid', 'payment engine failed to load', 'insufficient balance']) {
+  three();
+  refuses = { x: `Sorry.\n${words}` };
+  eq(`an address that refuses with "${words}" holds nobody up`, await press(), { asked: ['y', 'z'], stays: [], said: 'Sent 30 of 60 sats. 30 sats did not reach x: the address gave no invoice.' });
+}
+refuses = {};
+three();
+wallets.at(-1).says = { x: 'insufficient balance', y: 'insufficient balance' };
+eq('too few sats in the wallet: those shares stay, and the small one goes out', await press(), { asked: ['x', 'y', 'z'], stays: ['x', 'y'], said: 'Sent all 10 sats. 50 sats stay on the list: not enough sats in your wallet.' });
+wallets.at(-1).says.y = 'PAYMENT_FAILED';
+eq('an error that nobody knows may have paid: it is off the list', await press(), { asked: ['x', 'y'], stays: ['x'], said: 'Sent 0 of 20 sats. 20 sats to y may or may not have arrived (no clear answer came). 30 sats stay on the list: not enough sats in your wallet.' });
+eq('an empty wallet: nothing was sent, and the list stays', await press(), { asked: ['x'], stays: ['x'], said: 'Nothing was sent. 30 sats stay on the list: not enough sats in your wallet.' });
+wallets.at(-1).says = {};
+eq('sats in the wallet again: the next press pays it', await press(), { asked: ['x'], stays: [], said: 'Sent all 30 sats.' });
 
 console.log('\n11. The callers, read from their source');
 const source = (path) => readFileSync(new URL(path, ROOT), 'utf8');
