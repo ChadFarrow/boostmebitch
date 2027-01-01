@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   fetchNostrLiveEvents,
-  readPayees,
+  readShowPayees,
   resolveStreamV4V,
   shapeLiveStreams,
   streamAddrOf,
@@ -99,6 +99,9 @@ export function NostrLiveStreams() {
   // thing that can take it off the screen — and only if it is in this map when
   // the newest version is chosen (`keepNewestVersions`).
   const seenRef = useRef<Map<string, Event>>(new Map());
+  // `seenRef`, shaped: written each time a pass puts versions into it, and there
+  // alone. A shape can check a signature per show, so a paint never makes one.
+  const shapedRef = useRef<NostrLiveStream[]>([]);
   // V4V blocks already resolved, by `v4vKey`. The payees are read from the
   // relays, so re-running that on every commit would pay the whole bill again —
   // and the early paint below would blank a boost button that was working a
@@ -142,7 +145,7 @@ export function NostrLiveStreams() {
   async function commit(events: Event[]) {
     if (!events.length || !mountedRef.current) return;
     keepNewestVersions(seenRef.current, events);
-    const merged = shapeLiveStreams([...seenRef.current.values()]);
+    const merged = shapedRef.current = shapeLiveStreams([...seenRef.current.values()]);
 
     // PAINT FIRST, with whatever is already known, and enrich underneath.
     //
@@ -153,7 +156,10 @@ export function NostrLiveStreams() {
     // measured at 7.3s to first row against a 56ms index response. A card
     // renders from the event itself; the profile is a nicer name and avatar,
     // and `v4v` only gates the BOOST button.
-    const paint = () => merged.map((stream) => ({
+    //
+    // From `shapedRef`, never from `merged`: another pass can bring a newer
+    // version while this one waits for a slow relay.
+    const paint = () => shapedRef.current.map((stream) => ({
       stream,
       profile: storage.profile.get(stream.pubkey) ?? null,
       v4v: valueRef.current.get(v4vKey(stream)) ?? null,
@@ -205,7 +211,7 @@ export function NostrLiveStreams() {
     // cap subscriptions per connection and drop the overflow SILENTLY. Each
     // card gets its BOOST by itself: a relay that one stranger's broadcast
     // names can be slow.
-    const readPayee = readPayees(pending.flatMap((s) => s.payees));
+    const readPayee = readShowPayees(pending);
     await Promise.all(pending.map(async (stream) => {
       const read = await resolveStreamV4V(stream, readPayee);
       // Two passes can ask for one stream at once: an answer stays.

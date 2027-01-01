@@ -360,7 +360,7 @@ export function blossomServersFromTags(tags: unknown): string[] {
       continue;
     }
     if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) continue;
-    const base = `https://${u.host}${u.pathname.replace(/\/+$/, '')}`;
+    const base = `https://${u.host}${u.pathname.replace(/(^|[^/])\/+$/, '$1')}`;
     if (!out.includes(base)) out.push(base);
   }
   return out;
