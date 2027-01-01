@@ -690,11 +690,21 @@ export function readPayees(payees: readonly LivePayee[]): (payee: LivePayee) => 
     }
     const profile = parseProfileContent(e.content);
     if (profile) storage.profile.set(pubkey, profile);
-    const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address: profile?.lud16 ?? profile?.lud06 };
+    const known = { at: e.created_at, name: profile?.display_name ?? profile?.name, address: profile?.lud16 ?? profile?.lud06, lud06: profile?.lud06 };
     if (sure) storage.payee.set(pubkey, known);
     return { known, answered };
   };
 }
+
+/** The same read for one person who is no payee of a show: the author of a note (⚡ zap), and the
+ *  signed-in person (the reply address of a boost). It never rejects. */
+export function readOnePayee(pubkey: string): Promise<PayeeRead> {
+  const payee = { pubkey, weight: 1 };
+  return readPayees([payee])(payee).catch(() => ({ known: null, answered: false }));
+}
+
+/** What a relay gave this device for this person in the last 7 days, with no question to anybody. */
+export const keptPayee = (pubkey: string) => storage.payee.get(pubkey);
 
 /**
  * Resolve a ValueBlock for V4V boosts against a Nostr live stream: the Lightning

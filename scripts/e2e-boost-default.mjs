@@ -56,7 +56,9 @@ await requireApp(`${APP}/privacy`,
 
 const t = checker();
 const section = (s) => console.log(`\n${s}`);
-const { page } = await launchChrome({ name: 'boostdefault', args: ['--disable-gpu'] });
+// The stand-in for the public relays: it has the profile of the note's author (section 3).
+const publicRelay = createRelay({ port: 0, log: null });
+const { page } = await launchChrome({ name: 'boostdefault', args: ['--disable-gpu'], outsideRelay: `ws://127.0.0.1:${await publicRelay.ready}/` });
 const { send, js, until } = page;
 const exceptions = [];
 page.on((m) => {
@@ -314,6 +316,9 @@ const NOTE = {
   episodeGuids: [], amountSats: 21, quotesResolved: true, replies: [], rawEvent: rawNote,
   author: { name: 'Zap Test', lud16: 'zaptest@example.invalid' },
 };
+// ⚡ zap reads the address from the relays, not off the card.
+const authorProfile = finalizeEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000) - 60, tags: [], content: JSON.stringify(NOTE.author) }, authorSk);
+publicRelay.events.set(authorProfile.id, authorProfile);
 const ZAP_BUTTON = `[...document.querySelectorAll('article')].find((a) => a.innerText.includes('E2E-ZAP'))?.querySelector('button[aria-label="Zap"]')`;
 
 /** Signed in, the seeded note on the home feed. `extra` runs before load. */

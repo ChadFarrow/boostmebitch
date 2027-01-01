@@ -15,7 +15,7 @@
 //   import { register } from 'node:module';
 //   register('./e2e-resolve-hook.mjs', import.meta.url);
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path, { dirname } from 'node:path';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -32,7 +32,7 @@ export async function resolve(specifier, context, next) {
     const base = isRel
       ? path.resolve(path.dirname(fileURLToPath(context.parentURL)), spec)
       : fileURLToPath(spec);
-    if (!existsSync(base) || base.endsWith(path.sep)) {
+    if (!statSync(base, { throwIfNoEntry: false })?.isFile()) { // a folder too: its index
       for (const ext of EXTS) {
         if (existsSync(base + ext)) return next(copy(pathToFileURL(base + ext).href), context);
       }
