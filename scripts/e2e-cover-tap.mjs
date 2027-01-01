@@ -15,13 +15,17 @@
 // The flick between the phone pager's pages starts on this picture too: `e2e:irc`.
 //
 // Chrome only: the fingers that move (Playwright's WebKit has a tap and no more), the hover and the reduced motion.
+// `--shots <folder>` saves the four pictures of section 2 (Chrome).
 // Every `/api/*` is answered in the page; the sound and the cover come from this process.
 import { createServer } from 'node:http';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://localhost:3123');
 const WEBKIT = process.argv.includes('--webkit');
+const SHOTS = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Run it with \`npm run e2e -- only covertap\`.`);
 const t = checker();
 const section = (s) => console.log(`\n${s}${WEBKIT ? ', in WebKit' : ''}`);
@@ -102,6 +106,7 @@ async function chrome() {
     hold: async (x, y, ms) => { await touch('touchStart', [x, y]); await wait(ms); await touch('touchEnd'); },
     key: async (key, code, n, text) => { await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, code, windowsVirtualKeyCode: n, ...(text ? { text } : {}) }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: n }); },
     calm: (on) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: on ? 'reduce' : '' }] }),
+    shot: async (name) => { if (SHOTS) writeFileSync(`${SHOTS}/${name}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); },
     iphone: () => send('Network.setUserAgentOverride', { userAgent: IPHONE, platform: 'iPhone' }),
   };
 }
@@ -187,16 +192,20 @@ for (const [name, size, phone] of [['390 x 844, a finger', PHONE, true], ['1280 
   if (!WEBKIT && phone) {
     await wait(1200);
     t.equal('a phone: no sign at rest', await signAt(), 0);
+    await b.shot('rest-phone');
     await b.tap(x, y);
     t.ok('...a tap shows it', await until(`Number(getComputedStyle(${SIGN}).opacity) > 0.9`, 1500));
+    await b.shot('tapped-phone');
     t.equal('...the sign of the button', await js(`${SIGN}.textContent === ${BUTTON('Pause')}.textContent`), true);
     t.ok('...and it goes by itself', await until(`getComputedStyle(${SIGN}).opacity === '0'`, 3000));
   }
   if (!WEBKIT && !phone) {
     await b.move(5, 5); await wait(1200);
     t.equal('a mouse: no sign at rest', await signAt(), 0);
+    await b.shot('rest-desktop');
     await b.move(x, y);
     t.ok('...the sign on hover', await until(`Number(getComputedStyle(${SIGN}).opacity) > 0.9`, 1500));
+    await b.shot('hover-desktop');
     t.equal('...▶ while it is paused', await js(`${SIGN}.textContent`), '▶');
     await b.click(x, y); await until(PLAYS, 4000);
     t.equal('...❚❚ while it plays', await js(`${SIGN}.textContent`), '❚❚');
