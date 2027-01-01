@@ -10,7 +10,7 @@
 // - it opens only after `QUIET_MS` with no touch, no key and no scroll, and over no other window;
 // - its buttons, Esc and the press beside it answer only after `ARM_MS`, and no button has focus.
 
-import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PLACE_SYNC } from '@/lib/beta';
 import { currentOffer, keepMine, openOffer, pickUp, subscribeOffer } from '@/lib/now-sync-run';
 import { isAdminPath } from '@/lib/admin-sections';
@@ -69,17 +69,7 @@ export function OtherDeviceCard() {
   if (!PLACE_SYNC || !shown) return null;
   const { episode, podcast } = shown.item;
   const place = shown.t > 0 ? `Left off at ${fmt(shown.t)} on another device` : 'Played on another device';
-  /** From the keyboard the focus must go on somewhere: the window gives it back, but when the app
-   *  has just opened nothing had it. */
-  const answer = (act: () => void) => (e: MouseEvent) => {
-    if (!armed) return;
-    act();
-    if (e.detail !== 0) return;
-    requestAnimationFrame(() => {
-      if (document.activeElement && document.activeElement !== document.body) return;
-      ['[data-mini-player] button', 'nav[aria-label="Main"] a'].map((x) => document.querySelector<HTMLElement>(x)).find(Boolean)?.focus({ preventScroll: true });
-    });
-  };
+  const answer = (act: () => void) => () => { if (armed) act(); };
   const button = 'w-full px-4 font-mono text-sm uppercase tracking-wider border-2 border-on-bolt transition active:translate-y-px focus-visible:!outline-on-bolt';
   return (
     <ModalShell

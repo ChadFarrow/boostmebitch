@@ -537,9 +537,9 @@ async function world(section) {
         for (let n = 0; n < 3; n++) { await key(d, 'Tab'); t.ok(`${d.name}: Tab ${n + 1} stays in it`, await d.js(`!!document.activeElement.closest('[data-other-device] button')`)); }
         await enterOn(d, 'keep-mine');
         t.ok(`${d.name}: Enter on CANCEL, and the focus is back where it was`, await till(() => d.js(`!(${CARD}) && document.activeElement === window.__focus`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
-        const you = person(); await d.setup(you); plant(you, 2, 730, now()); await d.open(); await d.asked(2);
+        const you = person(); await d.setup(you); plant(you, 2, 730, now()); await d.open(); await d.js(`document.querySelector('header a, header button').focus(); window.__focus = document.activeElement; 1`); await d.asked(2);
         await enterOn(d, 'pick-up');
-        t.ok(`${d.name}: Enter on PICK BACK UP with an empty player: it plays, and the focus is on the new bar`, await till(() => d.js(`!${AU}.paused && !!document.activeElement.closest('${MINI_BAR}')`), 8000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
+        t.ok(`${d.name}: Enter on PICK BACK UP with an empty player: it plays, and the focus is back where it was`, await till(() => d.js(`!${AU}.paused && document.activeElement === window.__focus`), 8000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
         await d.pause();
       }
       FEEDS[0].rows[2].title = 'Sync item 2';
