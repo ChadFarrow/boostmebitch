@@ -1348,6 +1348,16 @@ The trigger is the avatar and a ▾ in the bar's chip size, the name `hidden sm:
 
 **A Podcasting 2.0 live item is this layout — unless it has the IRC chat (next section) — and a Nostr live stream is not.** `liveStreamId` renders the video + `<LiveChat>` pane, whose `flex-1 min-h-0` chat gives up its own height first; it never overflowed at 375×667 or 393×852. To drive a live item when no show is on air, intercept `/api/feed` with CDP `Fetch` and set `liveStatus` on its episodes — one field of one response, everything downstream shipping code.
 
+### A press on the big cover (`<CoverTap>`, `components/player/cover-tap.tsx`)
+
+**The cover of the full-screen player does what ▶ / ❚❚ does** (Chad, 2027-01-01, at desktop width, an audio episode, paused: *"could I click on the chapter art on the left to start playing the episode again?"*). It calls the same `togglePlay`, in every state, so nothing new starts or pays. The video stage had this already.
+
+- **No sign at rest: the picture is the content.** A mouse gets the stage's round sign on hover (`(hover: hover)` only); a press shows it for 0.7 s, which is all a phone gets. It is the glyph of the ▶ / ❚❚ button, so the two never disagree.
+- **It is a plain `<div aria-hidden>` where a ▶ button is on the same screen**, as in the picture of a clip's page: a second "Pause" beside the first is a stop that does nothing new. Not a button with `tabIndex={-1}`: a mouse press focuses that one, and `usePlayerHotkeys` leaves every key to a focused button, so ← and → would stop skipping.
+- **A Nostr live stream as sound has no ▶ on this screen** (its row is BOOST, ♡, SHARE, mute). There the cover is a real button, `sole`, with its name, a tab stop and the focus ring, and it keeps its ▶ on the picture while it is paused, as the video stage does.
+- **A scroll and a flick of the pager never reach it**: the browser makes no click of them. What does make one, and is refused: a finger that holds for more than 500 ms, a pointer that ends more than 10 px away, and the press that closes an open menu.
+- Pinned by `e2e:covertap` and `e2e:covertapwebkit`; the pager's flick from the picture by `e2e:irc`. iOS's long press on a picture was not tested on a phone.
+
 ### With the IRC chat: three tabs, and a fixed phone cover (docs/irc.md)
 
 An RSS live item from the opt-in list (`lib/irc/shows.ts`) swaps the RSS pane's scroll body for **CHAT · PLAYED · ABOUT**, CHAT first (Chad, 2026-11-21); a tab with nothing in it is left out, so a show with no Split Kit socket reads CHAT · ABOUT. The PLAYED and ABOUT bodies are built once (`playedBody`, `aboutBody`) and the ordinary scroll body stacks the same two, so the layouts cannot drift. **`<IrcChat>` stays mounted behind the other tabs** (`hidden`): unmounting it leaves the channel, and a look at ABOUT must not cost the listener the conversation.

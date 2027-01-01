@@ -168,6 +168,8 @@
     "e2e:artbytes": "node scripts/e2e-artbytes.mjs",
     "e2e:coverladder": "node scripts/e2e-cover-ladder.mjs",
     "e2e:coverhold": "node scripts/e2e-cover-hold.mjs",
+    "e2e:covertap": "node scripts/e2e-cover-tap.mjs",
+    "e2e:covertapwebkit": "node scripts/e2e-cover-tap.mjs --webkit",
     "e2e:coverrepair": "node scripts/e2e-cover-repair.mjs",
     "e2e:minibar": "node scripts/e2e-minibar-height.mjs",
     "e2e:album": "node scripts/e2e-album.mjs",
