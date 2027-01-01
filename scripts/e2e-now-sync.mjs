@@ -32,7 +32,9 @@ const SHOW = show(1, 'podcast', 'E2E Sync Show');
 const ALBUM = show(2, 'music', 'E2E Sync Album');
 const LIVE = show(4, 'podcast', 'E2E Live Show');
 const LOST = show(3, 'podcast', 'E2E Lost Show');
-const FEEDS = [{ show: SHOW, rows: [0, 1, 2].map((k) => item(SHOW, k)) }, { show: ALBUM, rows: [10, 11, 12].map((k) => item(ALBUM, k)) },
+/** The sections run at the same time on these feeds: a title is changed for all of them, or for none. */
+const LONG = { ...item(SHOW, 3), title: 'Sync item 3: a long title that goes on and on, with a guest, a second guest and everything that they said about it' };
+const FEEDS = [{ show: SHOW, rows: [...[0, 1, 2].map((k) => item(SHOW, k)), LONG] }, { show: ALBUM, rows: [10, 11, 12].map((k) => item(ALBUM, k)) },
   { show: LIVE, rows: [{ ...item(LIVE, 20), liveStatus: 'live', duration: 0 }] }];
 
 // --- one section: its own relay, and two devices with a storage of their own ------------------
@@ -498,17 +500,16 @@ async function world(section) {
       const enterOn = async (d, button) => { await d.armed(); await d.js(`${CARD}.querySelector('[data-${button}]').focus(); 1`); await key(d, 'Enter', '\r'); };
       const size = (d, width, height, mobile) => d.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
       for (const d of [phone, mac]) { await d.play(1, 700); await d.listen(); await d.pause(); await wait(2500); }
-      FEEDS[0].rows[2].title = 'Sync item 2: a long title that goes on and on, with a guest, a second guest and everything that they said about it';
-      plant(me, 2, 1645, now() + 30);
+      plant(me, 3, 1645, now() + 30);
       for (const d of [phone, mac]) {
         await d.js(`document.querySelector('header a, header button').focus(); window.__focus = document.activeElement; 1`);
-        await d.front(); t.ok(`${d.name}: it asks, and names the place`, await d.asked(2, 'Left off at 27:25 on another device'));
+        await d.front(); t.ok(`${d.name}: it asks, and names the place`, await d.asked(3, 'Left off at 27:25 on another device'));
         const was = await d.kept();
         t.equal(`${d.name}: a screen reader hears a dialog with a name`, await d.js(`(() => { const c = ${DIALOG}; return [c.getAttribute('aria-modal'), document.getElementById(c.getAttribute('aria-labelledby')).textContent.replace(/: a long.*?about it,/, ',')]; })()`),
-          ['true', 'Pick back up? Sync item 2, E2E Sync Show. Left off at 27:25 on another device.']);
+          ['true', 'Pick back up? Sync item 3, E2E Sync Show. Left off at 27:25 on another device.']);
         t.equal(`${d.name}: the focus is in it, on no button`, await d.js(`document.activeElement === ${DIALOG}`), true);
         await key(d, 'Enter', '\r'); await key(d, ' ', ' '); await wait(900);
-        t.equal(`${d.name}: an Enter and a Space meant for the page answer nothing`, [await d.asks(), await d.kept()], [2, was]);
+        t.equal(`${d.name}: an Enter and a Space meant for the page answer nothing`, [await d.asks(), await d.kept()], [3, was]);
         t.equal(`${d.name}: in the middle, over the player bar, both buttons in sight`, await look(d), good);
         await d.shot('card');
         const theme = (light) => d.js(`document.documentElement.toggleAttribute('data-theme', ${light}); ${light} && document.documentElement.setAttribute('data-theme', 'light'); 1`);
@@ -522,18 +523,18 @@ async function world(section) {
         }
         if (d === phone) await size(d, 390, 844, true);
         // Over the full-screen player, in the middle of the whole screen.
-        await d.armed(); await enterOn(d, 'keep-mine'); await till(async () => (await d.asks()) === -1, 3000);
+        await d.armed(); await enterOn(d, 'keep-mine'); await till(async () => (await d.asks()) === -1, 3000); await wait(600); // its step back in the history
         if (d === mac) await size(d, 1920, 1080, false);
         await d.js(`document.querySelector('${MINI_BAR}').click(); 1`); await d.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`, 5000);
-        plant(me, 2, 1645, now() + (d === phone ? 60 : 90)); await d.front();
-        t.ok(`${d.name}: it asks with the full-screen player open`, await d.asked(2, 'Left off at 27:25')); await d.armed();
+        plant(me, 3, 1645, now() + (d === phone ? 60 : 90)); await d.front();
+        t.ok(`${d.name}: it asks with the full-screen player open`, await d.asked(3, 'Left off at 27:25') && await d.js(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`)); await d.armed();
         t.equal(`${d.name}: ...in the middle of the whole screen`, await look(d), good); await d.shot('card-full-player');
         for (const type of ['keyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         t.ok(`${d.name}: ...and Esc closes the pop-up and not the player`, await till(() => d.js(`!(${CARD}) && document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`), 3000)); await wait(500);
         await d.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`); await d.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') !== 'dialog'`, 5000);
         if (d === mac) await size(d, 1280, 800, false);
         await d.js('window.__focus.focus(); 1');
-        plant(me, 2, 1645, now() + (d === phone ? 75 : 105)); await d.front(); await d.asked(2); await d.armed();
+        plant(me, 3, 1645, now() + (d === phone ? 75 : 105)); await d.front(); await d.asked(3); await d.armed();
         for (let n = 0; n < 3; n++) { await key(d, 'Tab'); t.ok(`${d.name}: Tab ${n + 1} stays in it`, await d.js(`!!document.activeElement.closest('[data-other-device] button')`)); }
         await enterOn(d, 'keep-mine');
         t.ok(`${d.name}: Enter on CANCEL, and the focus is back where it was`, await till(() => d.js(`!(${CARD}) && document.activeElement === window.__focus`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
@@ -542,7 +543,6 @@ async function world(section) {
         t.ok(`${d.name}: Enter on PICK BACK UP with an empty player: it plays, and the focus is back where it was`, await till(() => d.js(`!${AU}.paused && document.activeElement === window.__focus`), 8000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
         await d.pause();
       }
-      FEEDS[0].rows[2].title = 'Sync item 2';
       await phone.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
       const last = person(); await phone.setup(last); plant(last, 2, 760, now() + 5); await phone.open(); await phone.asked(2);
       t.ok('with reduced motion it does not move', await phone.js(`parseFloat(getComputedStyle(${DIALOG}).animationDuration) < 0.001 || getComputedStyle(${DIALOG}).animationName === 'none'`));
