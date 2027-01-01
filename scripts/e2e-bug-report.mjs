@@ -227,6 +227,7 @@ t.equal('an emoji built with a zero-width joiner keeps it', parsedSender('👨\u
 // "Include my Nostr name": the npub is never cut, the name is.
 t.equal('no profile name: the npub alone', senderFromProfile(NPUB, undefined), NPUB);
 t.equal('a blank profile name: the npub alone', senderFromProfile(NPUB, ' \n '), NPUB);
+t.equal('a profile name that is a key: the npub alone', [NSEC, HEX, NWC, SEED].map((x) => senderFromProfile(NPUB, x)), [NPUB, NPUB, NPUB, NPUB]);
 t.equal('a short name: "Name (npub)"', senderFromProfile(NPUB, 'Ann'), `Ann (${NPUB})`);
 for (const [label, name] of [
   ['a long name', 'Ann the very long listener name '.repeat(10)],
@@ -614,7 +615,7 @@ for (const [who, phone, label] of [[A, true, 'A (profile name), phone'], [B, fal
   const { says, ...rest } = ticked;
   t.equal(`${label}: off again in a new window; a press anywhere on the line ticks it; 44 px tall, inside the card`,
     rest, { startedOff: true, on: true, tall: true, inDialog: true, pageOverflow: 0 });
-  t.equal(`${label}: it says what becomes public`, /public/i.test(says) && says.includes(who.npub.slice(0, 8)) && (!who.profile || says.includes('octocat')), true);
+  t.equal(`${label}: it says what becomes public, and beside what`, /public too, next to the app info/i.test(says) && says.includes(who.npub.slice(0, 8)) && (!who.profile || says.includes('octocat')), true);
   t.equal(`${label}: ...and the tick reads no profile from a relay (no kind:0 REQ sent, no socket opened)`,
     { relay: kind0After.length, frames: kind0Frames.length, sockets: ws.opened.length - opened0 },
     { relay: 0, frames: 0, sockets: 0 });

@@ -8,7 +8,6 @@ import { pickRail } from '@/lib/v4v/boost';
 import { BRAND } from '@/lib/brand';
 import { reportSite } from '@/lib/beta';
 import { BUILD_ID } from '@/lib/build-id';
-import { getErrorMessage } from '@/lib/util';
 import { shortNpub } from '@/lib/nostr/profile-metadata';
 import { playbackLogLines } from '@/lib/playback-log';
 import {
@@ -87,15 +86,15 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
   // on the screen when it opens by itself was never seen on a real one.
   const [startInBox] = useState(() => window.matchMedia?.('(hover: hover) and (pointer: fine)').matches ?? false);
 
-  // `display_name || name`, as the boost modal reads it. What the line under
-  // the checkbox shows is what SEND sends, with the npub whole.
+  // `display_name || name`, as the boost modal reads it. The line under
+  // the checkbox shows it with the npub shortened; SEND sends the npub whole.
+  // A name that looks like a key is left out there (`senderFromProfile`).
   const sender = identity
     ? senderFromProfile(identity.npub, identity.profile?.display_name || identity.profile?.name)
     : '';
 
   // The refusal is RENDERED, never silent: a user told nothing retypes the key.
-  // The name is relay data, so it is tested too, as the route will.
-  const secret = secretInReport(`${happened}\n${includeName ? sender : ''}`);
+  const secret = secretInReport(happened);
   const empty = !happened.trim();
   const sending = status.kind === 'sending';
   const blocked = secret !== null || empty || sending;
@@ -129,8 +128,9 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
         return;
       }
       setStatus({ kind: 'sent', number: data.number ?? null });
-    } catch (e) {
-      setStatus({ kind: 'failed', message: getErrorMessage(e, 'The report did not send.') });
+    } catch {
+      // The browser's own words here are "Load failed", which tell nobody what to do.
+      setStatus({ kind: 'failed', message: 'The report did not send. Check your connection and try again.' });
     }
   }
 
@@ -204,7 +204,7 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
           <span>
             Include app info
             <span className="block text-[11px] text-muted">
-              Your device, sign-in, wallet type and recent playback. No keys or balances.
+              Your device, sign-in, wallet type, recent playback and payments. No keys or balances.
             </span>
           </span>
         </label>
@@ -244,7 +244,8 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
             <span className="min-w-0">
               Include my Nostr name, so we can tell you when it&apos;s fixed
               <span className="block text-[11px] text-muted [overflow-wrap:anywhere]">
-                Public too: {sender.replace(identity.npub, shortNpub(identity.npub))}
+                {/* A named npub makes the app info facts about that person. */}
+                Public too{includeInfo ? ', next to the app info' : ''}: {sender.replace(identity.npub, shortNpub(identity.npub))}
               </span>
             </span>
           </label>

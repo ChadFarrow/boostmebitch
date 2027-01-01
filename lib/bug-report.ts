@@ -228,14 +228,15 @@ export function cleanSender(raw: string): string {
 
 /**
  * What "Include my Nostr name" sends: `Name (npub1…)`, or the npub
- * alone when the app has no profile name. The name is cut, never the npub, so
+ * alone when the app has no profile name, or one that looks like a key (the
+ * route would refuse it, and nobody can edit it in the window). The name is cut, never the npub, so
  * the line fits `MAX_SENDER_CHARS`. The name is relay data, as hostile as
  * typed text, so it is cleaned the same way and the issue fences it.
  */
 export function senderFromProfile(npub: string, name?: string): string {
   const n = cleanSender(name ?? '');
   const room = MAX_SENDER_CHARS - npub.length - 3; // " (" and ")"
-  if (!n || room < 2) return npub;
+  if (!n || room < 2 || secretInReport(n)) return npub;
   let short = n;
   if (n.length > room) {
     // Whole code points only, so an emoji is never cut in half.

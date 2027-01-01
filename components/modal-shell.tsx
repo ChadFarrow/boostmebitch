@@ -213,7 +213,7 @@ function useAboveKeyboard(active: boolean): { top: number; height: number } | nu
   useEffect(() => {
     if (height) document.activeElement?.scrollIntoView({ block: 'nearest' });
   }, [height]);
-  return box;
+  return active ? box : null;
 }
 
 export function ModalShell({
