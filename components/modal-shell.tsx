@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { aboveKeyboardBox } from '@/lib/keyboard-inset';
 import { lockScroll } from '@/lib/scroll-lock';
 import { useModalHistory } from './use-modal-history';
 import { ScrollCue, useScrollCue } from './scroll-cue';
@@ -132,6 +133,12 @@ export interface ModalShellProps {
    * an Enter or a Space that was meant for the page answers nothing. One Tab reaches the first.
    */
   focusCard?: boolean;
+  /**
+   * While a phone's keyboard is up, the overlay is only the part of the screen above it, so the
+   * card ends there and scrolls inside itself. For a window whose point is typing: give its
+   * buttons a sticky foot, and they stay in reach.
+   */
+  aboveKeyboard?: boolean;
 }
 
 // `false` on the server and while hydrating, `true` from the first render of a
@@ -174,6 +181,36 @@ function useIsClient(): boolean {
   return useSyncExternalStore(noSubscribe, () => true, () => false);
 }
 
+/** `aboveKeyboardBox()`, kept current. Measured a frame late: see rule 4 in lib/keyboard-inset.ts. */
+function useAboveKeyboard(active: boolean): { top: number; height: number } | null {
+  const [box, setBox] = useState<{ top: number; height: number } | null>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!active || !vv) return;
+    let frame = 0;
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const next = aboveKeyboardBox();
+        setBox((b) => (b?.top === next?.top && b?.height === next?.height ? b : next));
+      });
+    };
+    schedule();
+    vv.addEventListener('resize', schedule);
+    vv.addEventListener('scroll', schedule);
+    document.addEventListener('focusin', schedule);
+    document.addEventListener('focusout', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      vv.removeEventListener('resize', schedule);
+      vv.removeEventListener('scroll', schedule);
+      document.removeEventListener('focusin', schedule);
+      document.removeEventListener('focusout', schedule);
+    };
+  }, [active]);
+  return box;
+}
+
 export function ModalShell({
   onClose,
   label,
@@ -183,10 +220,12 @@ export function ModalShell({
   clearsPlayer = true,
   closeButton = false,
   focusCard = false,
+  aboveKeyboard = false,
 }: ModalShellProps) {
   const mounted = useIsClient();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const labelId = useId();
+  const keyboardBox = useAboveKeyboard(mounted && aboveKeyboard);
   // Where focus goes back to on close. Read in the FIRST render, before the
   // card commits: an `autoFocus` inside it takes focus during that commit, so
   // an effect would read the card's own control.
@@ -349,6 +388,8 @@ export function ModalShell({
     // so a press on it still has the overlay as its target and closes.
     <div
       className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] ${clearsPlayer ? "after:content-[''] after:block after:shrink-[999] after:h-[calc(7rem-max(1rem,env(safe-area-inset-bottom)))]" : ''}`}
+      // The keyboard covers the home bar, so no inset is paid above it.
+      style={keyboardBox ? { ...keyboardBox, paddingBottom: '0.5rem' } : undefined}
       // A backdrop click closes, but only when the press STARTED on the
       // backdrop. Without the target check, dragging to select text inside the
       // card and releasing outside it would close the modal mid-sentence.
