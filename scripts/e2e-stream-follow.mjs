@@ -219,9 +219,13 @@ if (runs(1)) {
   await shot('1-default');
   let v = await look();
   t.equal('the window shows the default, and nothing in it is dead', v, { on: true, minute: { box: 'Off', sats: '600' }, track: { box: 'On', sats: '300' }, dead: 0 });
+  t.equal('a screen reader hears why it is on', await js(`document.getElementById(${MAIN}.getAttribute('aria-describedby'))?.textContent`), 'On, as in Settings. Turn streaming off there and this show stops too.');
   t.ok('...it says why it is on, what goes out, and where the default is', /On, as in Settings\. Turn streaming off there and this show stops too\./.test(await words()) && /Sends 300 sats at the end of each song/.test(await words())
     && /Both numbers are your default amounts\. You set those in Settings, Wallet and payments\./.test(await words()), await words());
   t.equal('...and there is no "Use default amounts", because they are', await js(`!!(${FILL})`), false);
+  await tap(SWITCH('rate'));
+  await tap(SWITCH('track'));
+  await holds('per minute, and back to per track as the default is: the show has no pick of its own', THE_DEFAULT);
   await tap(SWITCH('rate'));
   v = await look();
   t.equal('one press: per minute is on for this show, and per track is off', [v.on, v.minute.box, v.track.box], [true, 'On', 'Off']);
@@ -298,7 +302,7 @@ if (runs(3)) {
   t.equal('...and nothing is paid, nothing waits, and the player has no mark', [await legs(), await waiting(), await says()], [[], 0, null]);
   await openWindow();
   await tap(MAIN);
-  t.ok('the switch of the show starts it, and the window says so', (await look()).on && /On for this show, also while streaming is off in Settings\./.test(await words()) && /Streams 900 sats\/min on this show\./.test(await words()), await words());
+  t.ok('the switch of the show starts it, and the window says so', (await look()).on && /On for this show, whatever the switch in Settings says\./.test(await words()) && /Streams 900 sats\/min on this show\./.test(await words()), await words());
   await shot('7-on-by-itself');
   await holds('...that is its own ON', withShow({ on: '1', mode: 'rate', rate: '900' }, OFF));
   await wait(1200);
@@ -322,11 +326,16 @@ if (runs(4)) {
   t.equal('streaming goes off there: this show stops too', [(await stored()).on, await says()], ['0', null]);
   await inSettings();
   await mark();
+  await tap(`document.querySelector('[data-settings-group="wallet"] [data-stream-amount="track"] [role="switch"]')`);
+  const line = await js(`document.querySelector('[data-settings-group="wallet"] [data-menu-row="streaming"]')?.textContent ?? ''`);
+  t.ok('on again, and both amounts off there: Settings says that this show still streams, and it does',
+    /nothing streams by default — but 1 show with a setting of its own still streams\./.test(line) && /^Streaming 900 sats\/min/.test(await says() ?? ''), `${line} | ${await says()}`);
+  await tap(`document.querySelector('[data-settings-group="wallet"] [data-stream-amount="track"] [role="switch"]')`);
   t.ok('...and on again', /^Streaming 900 sats\/min/.test(await says() ?? ''), await says());
   await open(RADIO);
   await openWindow();
   await tap(MAIN);
-  t.ok('the show goes off by its own switch, and the window says that it stays off', /Off for this show, also while streaming is on in Settings\. No sats go out\./.test(await words()), await words());
+  t.ok('the show goes off by its own switch, and the window says that it stays off', /Off for this show, whatever the switch in Settings says\. No sats go out\./.test(await words()), await words());
   await shot('8-off-by-itself');
   await tap(SWITCH('track'));
   await typeIn('track', '500');
@@ -360,6 +369,13 @@ if (runs(5)) {
     await closeWindow();
     await holds('...and looking at it stored nothing', was);
   }
+  // A build from before copied the default's number into a show that somebody turned on.
+  await fresh(SEED({ 'bmb:stream_mode': 'rate', [`bmb:stream_on:${g}`]: '1', [`bmb:stream_rate:${g}`]: String(RATE) }));
+  await openWindow();
+  t.ok('its own number, the same as the default: the window does not call it the default, and offers the way back', await js(`!!(${FILL})`) && /The same numbers today, but a change in Settings does not reach this show\./.test(await words()), await words());
+  await tap(FILL);
+  t.ok('...after that press it is', !await js(`!!(${FILL})`) && /Done: both numbers are your default amounts now\./.test(await words()), await words());
+  await holds('...and only its ON is left', withShow({ on: '1' }, { ...THE_DEFAULT, mode: 'rate' }));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -373,6 +389,12 @@ if (runs(6)) {
     await shot(`9-on-by-itself-${width}`);
     t.equal(`${width} px: no sideways scroll, and each thing to press is ${width < 640 ? 44 : 24} px high`, await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, ${WINDOW}.scrollWidth - ${WINDOW}.clientWidth,
       [${FILL}, ${BACK}, ${MAIN}, ${SWITCH('rate')}, ${SWITCH('track')}].filter((e) => { const r = e.getBoundingClientRect(); return r.height < ${width < 640 ? 43.5 : 24} || r.right > innerWidth; }).length]`), [0, 0, 0]);
+  }
+  if (SHOTS) {
+    await size(390);
+    await fresh(SEED({ 'bmb:theme': 'light', [`bmb:stream_on:${g}`]: '0' }));
+    await openWindow();
+    await shot('10-off-by-itself-light');
   }
 }
 

@@ -68,6 +68,7 @@ function StreamSwitch({
   label = 'Streaming payments',
   tone = 'bolt',
   data,
+  describedBy,
 }: {
   on: boolean;
   onChange: (v: boolean) => void;
@@ -78,6 +79,8 @@ function StreamSwitch({
   tone?: SwitchTone;
   /** Extra `data-*` attributes tests select by. */
   data?: Record<`data-${string}`, string>;
+  /** The id of the line that says why it is on or off. */
+  describedBy?: string;
 }) {
   const t = TONE_ON[tone];
   return (
@@ -90,6 +93,7 @@ function StreamSwitch({
       // Each switch names itself: the two receipts switches said "Streaming
       // payments" too until 2026-12-06.
       aria-label={label}
+      aria-describedby={describedBy}
       onClick={() => onChange(!on)}
       {...data}
       className={`inline-flex items-center gap-2 min-h-[44px] py-2 ${dimmed ? 'opacity-60' : ''}`}
@@ -221,7 +225,7 @@ interface StreamRateView {
   mode: StreamMode;
   rate: number;
   amount: number;
-  /** Shows with an explicit per-show ON override. Global scope only. */
+  /** Shows that stream by a setting of their own (`showsExplicitlyOn`). Global scope only. */
   showsOn: number;
   /** Show scope: what the window was opened for plays no music (`noMusicIn`). */
   noSongs: boolean;
@@ -271,7 +275,7 @@ function streamRateDescription(v: StreamRateView): string {
     // On, and it pays nothing: the one ON that must not read as one. A show with its own
     // choice can still stream, so this has the same limit as "Off" above.
     return v.showsOn > 0
-      ? `Both amounts are off, so nothing streams by default — but ${v.showsOn === 1 ? '1 show you turned on individually still streams' : `${v.showsOn} shows you turned on individually still stream`}.`
+      ? `Both amounts are off, so nothing streams by default — but ${v.showsOn === 1 ? '1 show with a setting of its own still streams' : `${v.showsOn} shows with settings of their own still stream`}.`
       : 'Both amounts are off, so nothing streams.';
   }
   if (v.mode === 'track') return perTrack;
@@ -292,8 +296,8 @@ function showSwitchWords(own: boolean | null, globalOn: boolean): string {
     return globalOn ? 'On, as in Settings. Turn streaming off there and this show stops too.'
       : 'Off, as in Settings, so no sats go out. To stream only this show, press this switch.';
   }
-  return own ? 'On for this show, also while streaming is off in Settings.'
-    : 'Off for this show, also while streaming is on in Settings. No sats go out.';
+  return own ? 'On for this show, whatever the switch in Settings says.'
+    : 'Off for this show, whatever the switch in Settings says. No sats go out.';
 }
 
 export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting' | 'stream-anonymous';
@@ -607,8 +611,9 @@ export function StreamRate({
     amount: storage.streaming.getEffectiveAmount(showKey),
     defaultRate: storage.streaming.getRemembered(),
     defaultAmount: storage.streaming.getAmountRemembered(),
-    /** A number or a pick of this show alone: the default's change does not reach it. */
-    ownAmounts: !!showKey && (storage.streaming.getShowMode(showKey) ?? storage.streaming.getShowRemembered(showKey) ?? storage.streaming.getShowAmountRemembered(showKey)) !== null,
+    /** A number, and a pick, of this show alone: a change of the default does not reach it. */
+    ownNumber: !!showKey && (storage.streaming.getShowRemembered(showKey) ?? storage.streaming.getShowAmountRemembered(showKey)) !== null,
+    ownPick: !!showKey && storage.streaming.getShowMode(showKey) !== null,
     // Only the global control needs this, and only to avoid lying — see below.
     showsOn: showKey ? 0 : storage.streaming.showsExplicitlyOn(),
     // The switch couldn't be written to disk (storage blocked or full). It
@@ -636,8 +641,8 @@ export function StreamRate({
     const next = s.mode === unit ? 'none' : unit;
     setMode(next);
     keepTyped();
-    // Counted after the press: a show that is on by itself and has no choice of its own went off with this.
-    setSaid(next === 'none' ? (!showKey && storage.streaming.showsExplicitlyOn() ? 'Both amounts are off by default. A show that you turned on can still stream.' : 'Both amounts are off, so nothing streams.')
+    // Counted after the press: a show that is on by itself and has no pick of its own went off with this.
+    setSaid(next === 'none' ? (!showKey && storage.streaming.showsExplicitlyOn() ? 'Both amounts are off by default. A show with a setting of its own can still stream.' : 'Both amounts are off, so nothing streams.')
       : s.mode === 'none' ? ''
       : unit === 'track' ? 'Per minute is now off.' : 'Per track is now off.');
   }
@@ -693,9 +698,13 @@ export function StreamRate({
   }
   // Also for a number that is typed and not stored yet.
   const notDefault = !!showKey && (minute.shown !== s.defaultRate || track.shown !== s.defaultAmount);
+  // A number of its own can equal the default: builds before 2027-01-02 wrote the default's into
+  // each show that somebody turned on. It is not the default: a lower one in Settings would not
+  // reach it, and the show would pay on as before.
+  const canFill = notDefault || s.ownNumber;
   const defaultsLine = useRef<HTMLParagraphElement>(null);
   const [filled, setFilled] = useState(false);
-  useEffect(() => { if (notDefault) setFilled(false); }, [notDefault]);
+  useEffect(() => { if (canFill) setFilled(false); }, [canFill]);
   /** Fills both numbers in, and touches no switch: the show has no number of its own after it. */
   function useDefaults() {
     storage.streaming.clearShowAmounts(showKey!);
@@ -714,6 +723,7 @@ export function StreamRate({
     setTimeout(() => showSwitch.current?.querySelector<HTMLElement>('[role="switch"]')?.focus(), 0);
   }
   const showSwitch = useRef<HTMLDivElement>(null);
+  const why = useId();
   const trackIdle = idle ?? (songless ? 'The app found no songs here, so this pays nothing.' : null);
   const wide = s.mode === 'rate' ? !!idle : s.mode === 'track' && !!trackIdle;
   const amounts = (
@@ -763,17 +773,17 @@ export function StreamRate({
     <div>
       <p className="text-[11px] uppercase tracking-widest text-muted mb-2">Stream this show</p>
       <div ref={showSwitch} className="flex flex-wrap items-center gap-3">
-        <StreamSwitch on={on} onChange={setOn} dimmed={songless || (on && s.mode === 'none')} />
+        <StreamSwitch on={on} onChange={setOn} dimmed={songless || (on && s.mode === 'none')} describedBy={why} />
         {/* The amounts sync, this switch never does; for one show nothing does. */}
         <DeviceOnly />
       </div>
       {/* Its own OFF is the one state that the switch in Settings cannot undo, and it looks like
           any other OFF, so it has the colour of an exception. */}
-      <p className={`text-[11px] ${s.showOn === false ? 'text-nostr' : 'text-muted'}`} data-stream-why>
+      <p id={why} className={`text-[11px] ${s.showOn === false ? 'text-nostr' : 'text-muted'}`} data-stream-why>
         {showSwitchWords(s.showOn, s.globalOn)}
       </p>
       {s.showOn !== null && (
-        <button type="button" onClick={followSettings} className="btn-ghost mt-1 !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px]">
+        <button type="button" onClick={followSettings} className="btn-ghost mt-2 !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px]">
           Use the switch in Settings again ({s.globalOn ? 'on' : 'off'})
         </button>
       )}
@@ -784,19 +794,22 @@ export function StreamRate({
         </button>
       )}
       <div ref={rows} className="mt-2 border-t border-bone/15">{amounts}</div>
-      {notDefault ? (
+      {canFill ? (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
           <button type="button" onClick={useDefaults} className="btn-ghost !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px]">
             Use default amounts
           </button>
-          <span className="text-[11px] text-muted">{s.defaultRate.toLocaleString()} sats/min, {s.defaultAmount.toLocaleString()} sats/track</span>
+          <span className="text-[11px] text-muted" data-stream-defaults>
+            {notDefault ? `${s.defaultRate.toLocaleString()} sats/min, ${s.defaultAmount.toLocaleString()} sats/track`
+              : 'The same numbers today, but a change in Settings does not reach this show.'}
+          </span>
         </div>
       ) : (
         <p ref={defaultsLine} tabIndex={-1} className="text-[11px] text-muted mt-2 outline-none" data-stream-defaults>
           {filled ? 'Done: both numbers are your default amounts now.' : 'Both numbers are your default amounts.'} You set those in Settings, Wallet and payments.
         </p>
       )}
-      <AmountSyncs ownAmount={s.ownAmounts} />
+      <AmountSyncs ownAmount={s.ownNumber || s.ownPick} />
       {s.ephemeral && (
         <p className="text-[11px] text-bolt/80 mt-2">
           Storage is restricted or full — this setting works now but won&apos;t

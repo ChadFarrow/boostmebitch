@@ -2826,6 +2826,11 @@ export const storage = {
    * that followed the default was locked: one typed digit would have pinned it ON past a later
    * global OFF (security review of #941).
    *
+   * **What equals the default is the default:** a number or a pick that a person gives a show and
+   * that is the default's too is not stored, so a later change of the default reaches the show,
+   * as its window says ("Both numbers are your default amounts"). Only "both amounts off" is
+   * always stored: an OFF must not go away with a later ON in Settings.
+   *
    * **The rate and the on/off switch are separate keys.** The control is a
    * toggle plus a number, and a user who switches streaming off must get their
    * number back when they switch it on again — so "off" can never be encoded as
@@ -2860,20 +2865,20 @@ export const storage = {
     getRemembered: (): number =>
       saneRate(safeGet(KEYS.streamRate)) ?? DEFAULT_STREAM_RATE_PER_MIN,
     /**
-     * How many shows carry an explicit `on` override.
+     * How many shows stream by a setting of their own, whatever the default says now. Zero is the
+     * one answer that lets a screen say "nothing streams" about the default.
      *
-     * The global switch cannot promise "nothing is sent" — a per-show override
-     * outranks it by design (that's the whole point of the tri-state), so a
-     * global control reading OFF while a show streams in the background is
-     * telling the user something false about their own money. This is what
-     * lets it say so instead. Counts only explicit `'1'`; a show following the
-     * global rate is already covered by the switch itself. One with both amounts
-     * off is not counted: it streams nothing.
+     * A show that somebody turned ON counts, unless its amounts are both off. So does one with its
+     * own pick and no switch, **while the main switch is on and both default amounts are off**:
+     * then its pick is what makes it stream. With the main switch off such a show stops, and with
+     * an amount on, the default's line says already that shows stream.
      */
     showsExplicitlyOn: (): number => {
-      const prefix = `${KEYS.streamOn}:`;
-      return safeKeys().filter((k) => k.startsWith(prefix) && safeGet(k) === '1'
-        && storage.streaming.getEffectiveMode(k.slice(prefix.length)) !== 'none').length;
+      const withOwn = (name: string) => safeKeys().filter((k) => k.startsWith(`${name}:`)).map((k) => k.slice(name.length + 1));
+      const byPick = storage.streaming.isOn() && storage.streaming.getMode() === 'none'
+        ? withOwn(KEYS.streamMode).filter((show) => storage.streaming.getShowOn(show) !== false) : [];
+      return [...new Set([...withOwn(KEYS.streamOn).filter((show) => storage.streaming.getShowOn(show)), ...byPick])]
+        .filter((show) => storage.streaming.getEffectiveMode(show) !== 'none').length;
     },
     /**
      * Flip the global switch. Turning it on with nothing remembered seeds the
@@ -2941,8 +2946,13 @@ export const storage = {
     setShowRate: (showKey: string, satsPerMin: number) => {
       if (!showKey) return;
       const n = Math.min(STREAM_RATE_MAX_PER_MIN, Math.max(1, Math.floor(satsPerMin)));
-      safeSet(`${KEYS.streamRate}:${showKey}`, String(n));
-      if (storage.streaming.getShowOn(showKey) === null) safeSet(`${KEYS.streamOn}:${showKey}`, NO_SWITCH);
+      const own = n !== storage.streaming.getRemembered();
+      if (own) safeSet(`${KEYS.streamRate}:${showKey}`, String(n));
+      else safeRemove(`${KEYS.streamRate}:${showKey}`);
+      if (storage.streaming.getShowOn(showKey) === null) {
+        if (own) safeSet(`${KEYS.streamOn}:${showKey}`, NO_SWITCH);
+        else safeRemove(`${KEYS.streamOn}:${showKey}`);
+      }
       streamRateObservable.notify();
     },
     /** "Use default amounts": this show has no number of its own any more, so the two defaults
@@ -2994,7 +3004,7 @@ export const storage = {
     setShowMode: (showKey: string, mode: StreamMode | null) => {
       if (!showKey) return;
       const key = `${KEYS.streamMode}:${showKey}`;
-      if (mode === null) safeRemove(key);
+      if (mode === null || (mode !== 'none' && mode === storage.streaming.getMode())) safeRemove(key);
       else safeSet(key, mode);
       streamRateObservable.notify();
     },
@@ -3022,7 +3032,8 @@ export const storage = {
     setShowAmount: (showKey: string, sats: number) => {
       if (!showKey) return;
       const n = clampAmount(sats);
-      safeSet(`${KEYS.streamAmount}:${showKey}`, String(n));
+      if (n === storage.streaming.getAmountRemembered()) safeRemove(`${KEYS.streamAmount}:${showKey}`);
+      else safeSet(`${KEYS.streamAmount}:${showKey}`, String(n));
       streamRateObservable.notify();
     },
   },

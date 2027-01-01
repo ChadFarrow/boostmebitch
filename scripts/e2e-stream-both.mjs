@@ -732,7 +732,7 @@ const SECTIONS = {
     await hearTo(70);
     await openDialog();
     await flip('track');
-    t.equal('per track goes on for this show while song A plays, and per minute goes off', [(await stored())[`stream_mode:${SHOW.podcastGuid}`], (await rows()).minute.on, (await rows()).track.on], ['track', false, true]);
+    t.equal('per track goes on for this show while song A plays, and per minute goes off: as the default, so the show has no pick of its own now', [(await stored())[`stream_mode:${SHOW.podcastGuid}`] ?? null, (await rows()).minute.on, (await rows()).track.on], [null, false, true]);
     await closeDialog();
     await hearTo(470);
     const got = paid();
@@ -930,7 +930,7 @@ const SECTIONS = {
     // The default is off and one show is on by itself: it takes the default's amount, or has its own.
     for (const [what, own, heard] of [
       ['with no amount of its own', {}, 'Both amounts are off, so nothing streams.'],
-      ['with an amount of its own', { [`bmb:stream_mode:${SHOW.podcastGuid}`]: 'track', [`bmb:stream_amount:${SHOW.podcastGuid}`]: '500' }, 'Both amounts are off by default. A show that you turned on can still stream.'],
+      ['with an amount of its own', { [`bmb:stream_mode:${SHOW.podcastGuid}`]: 'track', [`bmb:stream_amount:${SHOW.podcastGuid}`]: '500' }, 'Both amounts are off by default. A show with a setting of its own can still stream.'],
     ]) {
       await fresh({ 'bmb:stream_mode': 'track', 'bmb:stream_amount': '300', [`bmb:stream_on:${SHOW.podcastGuid}`]: '1', ...own });
       await goSettings(js, 'wallet');
