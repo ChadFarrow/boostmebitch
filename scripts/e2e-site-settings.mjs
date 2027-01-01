@@ -160,7 +160,7 @@ async function world(section) {
     await phone.first(me, kind, { 'bmb:theme': 'light', 'bmb:zap_default': '500', 'bmb:stream_on': '1' });
     await wait(9000); await phone.flip('spam'); await wait(9000); await phone.open(); await wait(6000);
     t.equal(`${what}: two loads and a changed setting, and it is asked nothing`, [phone.s.calls, notes().length, await phone.asks()], [[], 0, false]);
-    phone.s.delay = slow; await phone.settings();
+    phone.s.delay = slow; await phone.settings(); await till(phone.state, 30000); // `next dev` draws the card late
     t.equal('...the screen has a button for it', [await phone.state(), await phone.js(`!!${phone.button('SYNC NOW')}`)], ['press', true]);
     await phone.press(phone.button('SYNC NOW'));
     t.ok('...the press sends the settings', await till(() => val(me, 'zap') === 500 && val(me, 'hideSpam') === false, 150_000), await phone.said());
@@ -168,7 +168,7 @@ async function world(section) {
     await mac.first(me, kind, { 'bmb:zap_default': '300', 'bmb:stream_on': '1' });
     await wait(9000);
     t.equal('...the second device asks neither the person nor the signer', [mac.s.calls, await mac.asks(), await mac.ls('bmb:zap_default')], [[], false, '300']);
-    mac.s.delay = slow; await mac.settings(); await mac.press(mac.button('SYNC NOW')); await mac.close();
+    mac.s.delay = slow; await mac.settings(); await till(mac.state, 30000); await mac.press(mac.button('SYNC NOW')); await mac.close();
     t.ok('...its press brings the question', await mac.meeting(150_000), await mac.said());
     t.equal('...and nothing about money changed yet', [await mac.ls('bmb:zap_default'), await mac.ls('bmb:stream_rate')], ['300', null]);
     const second = mac.s.calls.length;
