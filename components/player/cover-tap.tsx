@@ -20,7 +20,8 @@ const SIGN_MS = 700;
  *   press would focus that one, and `usePlayerHotkeys` gives every key to a focused button, so the
  *   arrows stopped skipping after a press on the picture.
  * - **`sole`: a Nostr live stream as sound has no ▶ button on this screen.** There it is a real button
- *   with a name, a tab stop and the app's focus ring.
+ *   with a name, a tab stop and the app's focus ring, and it
+ *   keeps its ▶ while it is paused: nothing else on the screen says that a press plays.
  * - **A scroll or a flick of the pager makes no click**, by the browser's own rules. The two tests below
  *   are for what does: a long hold on an iPhone, and a drag that ends on the picture. A press that
  *   closes an open menu only closes it.
@@ -73,7 +74,7 @@ export function CoverTap({ isPlaying, onToggle, sole, children }: {
         <span
           data-cover-sign
           className={`flex items-center justify-center w-16 h-16 rounded-full bg-ink/55 text-bone text-2xl backdrop-blur-sm transition-opacity duration-200 ${
-            sign ? 'opacity-100' : 'opacity-0 [@media(hover:hover)]:group-hover/cover:opacity-100'
+            sign || (sole && !isPlaying) ? 'opacity-100' : 'opacity-0 [@media(hover:hover)]:group-hover/cover:opacity-100'
           }`}
         >
           {isPlaying ? '❚❚' : '▶'}

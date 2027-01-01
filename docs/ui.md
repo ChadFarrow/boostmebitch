@@ -1350,7 +1350,7 @@ The trigger is the avatar and a ▾ in the bar's chip size, the name `hidden sm:
 
 - **No sign at rest: the picture is the content.** A mouse gets the stage's round sign on hover (`(hover: hover)` only); a press shows it for 0.7 s, which is all a phone gets. It is the glyph of the ▶ / ❚❚ button, so the two never disagree.
 - **It is a plain `<div aria-hidden>` where a ▶ button is on the same screen**, as in the picture of a clip's page: a second "Pause" beside the first is a stop that does nothing new. Not a button with `tabIndex={-1}`: a mouse press focuses that one, and `usePlayerHotkeys` leaves every key to a focused button, so ← and → would stop skipping.
-- **A Nostr live stream as sound has no ▶ on this screen** (its row is BOOST, ♡, SHARE, mute). There the cover is a real button, `sole`, with its name, a tab stop and the focus ring.
+- **A Nostr live stream as sound has no ▶ on this screen** (its row is BOOST, ♡, SHARE, mute). There the cover is a real button, `sole`, with its name, a tab stop and the focus ring, and it keeps its ▶ on the picture while it is paused, as the video stage does.
 - **A scroll and a flick of the pager never reach it**: the browser makes no click of them. What does make one, and is refused: a finger that holds for more than 500 ms, a pointer that ends more than 10 px away, and the press that closes an open menu.
 - Pinned by `e2e:covertap` and `e2e:covertapwebkit`; the pager's flick from the picture by `e2e:irc`. iOS's long press on a picture was not tested on a phone.
 

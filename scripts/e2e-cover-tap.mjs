@@ -221,6 +221,14 @@ t.ok('the show with no cover plays', await open(LETTER) && await until(PLAYS));
 {
   const [x, y] = await coverAt();
   await nothing('a drag of the mouse over the picture', () => b.drag(x - 60, y, 120));
+  // The click that an iPhone makes of a long hold, which no test browser does.
+  const finger = (ms) => js(`(() => { const e = document.elementFromPoint(${x}, ${y}), at = { bubbles: true, clientX: ${x}, clientY: ${y}, detail: 1 };
+    e.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerType: 'touch' }));
+    setTimeout(() => e.dispatchEvent(new MouseEvent('click', at)), ${ms}); return 1; })()`);
+  await nothing('a click that comes 800 ms after the finger', async () => { await finger(800); await wait(900); });
+  await finger(100);
+  t.ok('...one after 100 ms is a press', await until(PAUSED, 4000));
+  await b.click(x, y); await until(PLAYS, 4000);
   await b.click(x, y);
   t.ok('...and a press there still pauses', await until(PAUSED, 4000));
   await b.click(x, y); await until(PLAYS, 4000);
@@ -278,6 +286,11 @@ t.ok('it is open, with its cover', await open(STREAM));
     t.equal(`${name} presses it, once`, [was === null, await js(`${named}[0]?.getAttribute('aria-label')`)], [false, next]);
   }
   t.equal('...and twice is the first state', await js(`${named}[0]?.getAttribute('aria-label')`), first);
+  for (const [state, want] of [['Play', 1], ['Pause', 0]]) {
+    if (await js(`${named}[0]?.getAttribute('aria-label')`) !== state) { await js(`${named}[0]?.click(), 1`); await wait(300); }
+    await wait(1200);
+    t.equal(`at rest, ${state === 'Play' ? 'paused: ▶ stays on it' : 'playing: no sign'}`, [await js(`${named}[0]?.getAttribute('aria-label')`), await signAt()], [state, want]);
+  }
   t.ok('...with a ring around it', await js(`(() => { const s = getComputedStyle(${named}[0]); return s.outlineStyle === 'solid' && parseFloat(s.outlineWidth) >= 2; })()`));
 }
 
