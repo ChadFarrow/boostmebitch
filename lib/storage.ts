@@ -22,7 +22,7 @@ import type { Heard, HeardHere } from './now-sync';
 import { keepNotes, readLog, type Change, type OpenedNote, type RelayWord } from './queue-sync';
 import type { Event as NostrEvent } from 'nostr-tools';
 // An import-free leaf (`check:stream` runs it under plain Node).
-import { parseStreamBalance, readStreamMode, readStreamName, type StreamBalance, type StreamMode, type StreamName } from './v4v/stream-ledger';
+import { addMissed, parseStreamBalance, readMissed, readStreamMode, readStreamName, type MissedShare, type StreamBalance, type StreamMode, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
@@ -281,6 +281,7 @@ const KEYS = {
   streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamRecordAs: 'bmb:stream_record_as', // + ':<npub>' or ':guest' — 'self' | 'site' | 'none': who signs the public record of a streamed payment ("Streamed sats" on Settings › Nostr, alpha only). Absent = not chosen yet, which sends nothing. Per account and per device: a user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   streamRecord: 'bmb:stream_record',   // + ':<id>' — one public record (kind 3369) of a streamed payment that waits for the signer or for a relay (lib/nostr/quiet-record.ts). Gone when it is sent, when the choice changes, and after 7 days. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
+  streamMissed: 'bmb:stream_missed',   // + ':<npub>' or ':guest' — the shares of streamed payments that did not arrive, for "Try all again once" (alpha only). 50 at most, 14 days at most, and gone with the press. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamedPrefix: 'bmb:streamed',     // + ':<npub>' — settled-stream log. Deliberately NOT bmb:boosts (see the accessor note).
   // The amount each boost surface OPENS with, saved by its SET AS DEFAULT control. Three keys, never one: boost-all multiplies its number by the track count, so a single-boost default read there is an album spend N times larger. Digits only; absent = the surface's own start (blank for the single boost, 100 for the other two). Device settings, not caches — deliberately absent from EVICTABLE_PREFIXES.
   boostDefault: 'bmb:boost_default',        // the single boost modal
@@ -3105,6 +3106,27 @@ export const storage = {
       return safeGet(key) === null;
     },
     drop: (npub: string | null) => { for (const { id } of storage.streamRecords.list(npub)) storage.streamRecords.take(id); },
+  },
+
+  /**
+   * The shares of streamed payments that did not arrive, newest first (`MissedShare`, lib/v4v/stream-ledger.ts).
+   * Per account, like the log below: another person on this browser neither sees nor pays them.
+   *
+   * **Take the list before you pay it** (`take`): a payment of it is made only by whoever took it off the disk, so
+   * two presses, or two tabs, pay it once. One key and not one for each entry, because the press takes them all.
+   */
+  streamMissed: {
+    list: (npub: string | null | undefined): MissedShare[] => readMissed(safeGet(identityKey(KEYS.streamMissed, npub)), Date.now()),
+    add: (npub: string | null | undefined, more: readonly MissedShare[]) => {
+      if (more.length) safeSet(identityKey(KEYS.streamMissed, npub), JSON.stringify(addMissed(storage.streamMissed.list(npub), more, Date.now())));
+    },
+    /** All of them, off the disk. None when they are gone already, or do not go: then pay nothing. */
+    take: (npub: string | null | undefined): MissedShare[] => {
+      const key = identityKey(KEYS.streamMissed, npub);
+      const all = storage.streamMissed.list(npub);
+      safeRemove(key);
+      return safeGet(key) === null ? all : [];
+    },
   },
 
   /**

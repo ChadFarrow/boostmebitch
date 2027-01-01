@@ -1617,6 +1617,65 @@ export function parseStreamBalance(raw: string | null): StreamBalance | null {
   }
 }
 
+// ── What did not arrive (`bmb:stream_missed:<npub>`, alpha only) ────────────
+
+/**
+ * One share of a streamed payment that did not arrive, while another receiver of that payment got theirs. A
+ * payment that reached nobody has none: its sats go back to the balance (`refund`). Nor has a share whose wallet
+ * gave no answer: it may have arrived.
+ *
+ * `balance` is a record as it waits in a pause, of this share alone: one bucket, one receiver, and the item it
+ * was for. So the press on "Try all again once" pays it as any other streamed payment.
+ */
+export interface MissedShare {
+  /** The receiver, the item, and the part of it. Two misses of the same are one entry. */
+  id: string;
+  balance: StreamBalance;
+  /** Why, the last time: a fixed word (`PaymentErrorCode`), never a text from a wallet or a server. */
+  why: string;
+  times: number;
+  /** No other receiver of that payment had this name (`payeeToday`). */
+  alone?: boolean;
+}
+
+/** The list stays short for a person who never presses. */
+export const MISSED_CAP = 50;
+export const MISSED_MAX_AGE_MS = 14 * 86_400_000;
+
+/** What one entry pays, or null when it is not whole: it becomes a payment, so half an entry is none. */
+export function missedParts({ balance: b }: MissedShare): { bucket: string; to: BalancePayee['value']['recipients'][number]; sats: number } | null {
+  const [only, more] = Object.entries(b.buckets);
+  if (!only || more) return null;
+  const [bucket, msat] = only;
+  const recipients = b.payees?.[bucket]?.value.recipients ?? [];
+  return b.item && recipients.length === 1 && msat >= 1000 && Number.isSafeInteger(msat / 1000) ? { bucket, to: recipients[0]!, sats: msat / 1000 } : null;
+}
+
+const notTooOld = (m: MissedShare, nowMs: number) => nowMs - m.balance.savedMs <= MISSED_MAX_AGE_MS;
+
+/** The list from the disk, newest first. An entry that is not whole, or too old, is not in it. */
+export function readMissed(raw: string | null, nowMs: number): MissedShare[] {
+  let list: unknown;
+  try { list = JSON.parse(raw ?? '[]'); } catch { return []; }
+  return (Array.isArray(list) ? list : []).slice(0, MISSED_CAP).flatMap((m: unknown): MissedShare[] => {
+    const balance = isObject(m) && isText(m.id) && isText(m.why) && Number.isSafeInteger(m.times) ? parseStreamBalance(JSON.stringify(m.balance)) : null;
+    if (!balance) return [];
+    const { id, why, times, alone } = m as unknown as MissedShare;
+    const whole = { id, balance, why, times: Math.max(1, times), ...(alone === true ? { alone } : {}) };
+    return missedParts(whole) && notTooOld(whole, nowMs) ? [whole] : [];
+  });
+}
+
+/** `list` with `more` on it, newest first. The sats of one receiver for one item add up; the newest miss says why. */
+export function addMissed(list: readonly MissedShare[], more: readonly MissedShare[], nowMs: number): MissedShare[] {
+  const byId = new Map(list.map((m) => [m.id, m]));
+  for (const m of more) {
+    const had = byId.get(m.id);
+    byId.set(m.id, had ? { ...m, balance: { ...m.balance, ...addSats(had.balance, m.balance) }, times: had.times + m.times } : m);
+  }
+  return [...byId.values()].filter((m) => notTooOld(m, nowMs)).sort((a, b) => b.balance.savedMs - a.balance.savedMs).slice(0, MISSED_CAP);
+}
+
 // ── The name on a streamed payment (`bmb:stream_name`) ──────────────────────
 
 /**

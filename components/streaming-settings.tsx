@@ -6,19 +6,23 @@ import { BRAND } from '@/lib/brand';
 import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
+  forgetTried,
+  missedStatus,
   streamShowKey,
   streamingStatus,
   subscribeStreaming,
+  tryMissedAgain,
   type StreamIdle,
   type StreamingStatus,
 } from '@/lib/v4v/streaming';
-import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, type StreamMode, type StreamName } from '@/lib/v4v/stream-ledger';
+import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, missedParts, type MissedShare, type StreamMode, type StreamName } from '@/lib/v4v/stream-ledger';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { pickRail } from '@/lib/v4v/boost';
 import { useApp } from '@/lib/store';
+import { missedWhy, payeeLineName } from '@/lib/util';
 import { ModalShell } from './modal-shell';
 import { MenuRowFrame, OnOffBox, PageRows, RowChevron } from './menu-row';
 import { ChoiceRow, UnderRow } from './settings/parts';
@@ -973,7 +977,7 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   const songless = status.idle === 'music';
   const usd = live && !songless ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
-  if (!status.active && !status.lastError) return null;
+  if (!status.active && !status.lastError && !status.short) return null;
 
   const mins = Math.ceil(status.msUntilSettle / 60_000);
   // A resolved rate of 0 means streaming is OFF for what's playing, so the only
@@ -1056,6 +1060,8 @@ export function StreamMeter({ className = '' }: { className?: string }) {
                 : null}
         </div>
       )}
+      {/* Not a warning: the others got theirs and streaming goes on, so it has no colour of its own. */}
+      {status.short && <div className="text-muted mt-0.5 break-words" data-stream-short>{status.short}</div>}
     </div>
   );
 }
@@ -1277,6 +1283,85 @@ export function StreamedRow({ npub }: { npub?: string | null }) {
           </ul>
         </UnderRow>
       )}
+    </>
+  );
+}
+
+/** One receiver of the list: all that it missed. */
+interface MissedLine { name: string; sats: number; times: number; where: string[]; why: string; ts: number }
+function missedLines(shares: readonly MissedShare[]): MissedLine[] {
+  const byReceiver = new Map<string, MissedLine>();
+  // Newest first, so the first share of a receiver says why, and when it was the last time.
+  for (const m of shares) {
+    const { to, sats, bucket } = missedParts(m)!;
+    const { item, payees, savedMs } = m.balance;
+    const where = [item!.podcast.title, payees?.[bucket]?.title].filter(Boolean).join(' · ') || 'a show';
+    const key = [to.address, to.customKey, to.customValue].join('|');
+    const line = byReceiver.get(key) ?? { name: payeeLineName(to as Parameters<typeof payeeLineName>[0]), sats: 0, times: 0, where: [], why: missedWhy(m.why), ts: savedMs };
+    line.sats += sats;
+    line.times += m.times;
+    if (!line.where.includes(where)) line.where.push(where);
+    byReceiver.set(key, line);
+  }
+  return [...byReceiver.values()].sort((a, b) => b.sats - a.sats);
+}
+
+/**
+ * The shares of streamed payments that did not arrive, and one button that tries them all one time (alpha).
+ *
+ * One button for the whole list, and none for each line: after the press the list is empty, whatever came of it,
+ * and the screen says so one time (Chad, 2027-01-01). Nothing missed and nothing to say: no box at all.
+ */
+export function MissedRow({ npub }: { npub?: string | null }) {
+  const [shares, setShares] = useState<MissedShare[]>([]);
+  const [{ trying, said }, setStatus] = useState(missedStatus);
+  useEffect(() => {
+    const read = () => { setShares(storage.streamMissed.list(npub)); setStatus(missedStatus()); };
+    read();
+    return subscribeStreaming(read);
+  }, [npub]);
+  useEffect(() => forgetTried, []);
+  if (!shares.length && !trying && !said) return null;
+
+  const lines = missedLines(shares);
+  const sats = (n: number) => `${n.toLocaleString()} sat${n === 1 ? '' : 's'}`;
+  const clear = () => { storage.streamMissed.take(npub); forgetTried(); setShares([]); setStatus(missedStatus()); };
+  return (
+    <>
+      <MenuRowFrame
+        id="missed"
+        glyph="↻"
+        glyphClass="text-bolt"
+        label="Did not arrive"
+        value={trying ? 'Trying them again…' : lines.length ? `${sats(lines.reduce((n, l) => n + l.sats, 0))} · ${lines.length} recipient${lines.length === 1 ? '' : 's'}` : 'The list is empty'}
+      />
+      <UnderRow>
+        {lines.length > 0 && (
+          <ul data-missed-list className="space-y-2.5">
+            {lines.map((l, i) => (
+              <li key={i} className="text-xs">
+                <span className="flex items-baseline gap-2">
+                  <span className="truncate flex-1 min-w-0">{l.name}</span>
+                  <span className="shrink-0 tabular-nums text-bolt">{sats(l.sats)}</span>
+                </span>
+                <span className="block text-muted break-words">
+                  {l.where[0]}{l.where.length > 1 && ` and ${l.where.length - 1} more`} · {l.why} · {l.times > 1 && `${l.times} times, last `}{timeAgo(Math.floor(l.ts / 1000))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p role="status" data-missed-said className={`text-xs break-words ${said && lines.length ? 'mt-3' : ''}`}>{said}</p>
+        {lines.length > 0 && (
+          <>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-bolt min-h-11 disabled:opacity-40" disabled={trying} onClick={() => tryMissedAgain(npub ?? null)}>Try all again once</button>
+              <button type="button" className="btn-ghost min-h-11 disabled:opacity-40" disabled={trying} onClick={clear}>Clear</button>
+            </div>
+            <p className="mt-2 text-[11px] text-muted">Each one is tried one time. After that the list is empty, also when it fails again.</p>
+          </>
+        )}
+      </UnderRow>
     </>
   );
 }

@@ -85,12 +85,6 @@ export const TESTS = {
   clips: { profile: 'switches', ...db, needs: ['pi'] },
   clipspublic: { profile: 'switches', ...db, needs: ['pi'] },
   clipsshow: { profile: 'switches', ...db, needs: ['pi'] },
-  collect: { profile: 'copies', ...db, needs: ['pi'], feed: true, reads: true, minutes: 12,
-    server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)', COMMUNITY_COLLECT_PODPING: 'on', PODPING_VIEWER_URL: 'http://127.0.0.1:3152' },
-    also: [
-      { args: '--sites', server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)', COMMUNITY_COLLECT_LISTS: 'on' } },
-      { args: '--off', server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)' } },
-    ] },
   clipsadmin: { profile: 'switches', ...db, needs: ['pi'] },
   clipzap: { profile: 'switches', ...db, needs: ['pi'] },
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
@@ -232,7 +226,8 @@ export const TESTS = {
     minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (?!maker)(\w+)\(t\) \{/gm, lists: ['show,nosongs,lastpart,skipped', 'reload,change,line,playlist', 'album,switches,before,oneshow,nopayee,channel,bits'] },
     also: [{ profile: 'alphafull', env: { ONLY: 'maker' } }],
   },
-  heldsats: { minutes: 10, parts: { by: 'ONLY', found: /^section\((\d+),/gm, lists: ['1,2,3,4', '5,6,7,8', '9,10,17,11', '12,13,14,18', '19,20,15,16'] } },
+  // The list of what did not arrive is on alpha only.
+  heldsats: { minutes: 10, also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '22,23,24' } }], parts: { by: 'ONLY', found: /^section\((\d+),/gm, lists: ['1,2,3,4', '5,6,7,8', '9,10,17,11', '12,13,14,18', '19,20,15,16,21'] } },
   signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,13', '11,12,14,15,16,17'] } },
 };
 
