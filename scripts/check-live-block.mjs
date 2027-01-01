@@ -23,7 +23,7 @@
 // importable by plain Node because its only import is `import type` — keep it
 // that way.
 
-import { LIVE_DROP_HOLD_MS, dropHolds, noPayee, parseLiveBlock } from '../lib/v4v/live-block.ts';
+import { LIVE_DROP_HOLD_MS, dropHolds, noPayee, parseLiveBlock, surelyAlive } from '../lib/v4v/live-block.ts';
 
 let failures = 0;
 
@@ -207,6 +207,15 @@ check('…also 59 seconds after it, and in a song', dropHolds(1_000, 60_000, 'tr
 check('the block that plays is the one that the feed names: it is taken', dropHolds(1_000, 6_000, 'track:now', 'track:now'), false);
 check('a minute later the feed is all there is', dropHolds(1_000, 1_000 + LIVE_DROP_HOLD_MS, 'track:old', ''), false);
 check('a channel that never said a word holds nothing', dropHolds(0, Date.now(), 'track:old', ''), false);
+
+console.log('surelyAlive — PLAY and a return to the app connect again, unless the channel was heard just now');
+// `heard, left the screen, now`. A phone can take the connection of a page that is away, and say nothing.
+check('heard 4 s ago, and the page never left', surelyAlive(100_000, 0, 104_000), true);
+check('heard 12 s ago: two of its words can be late', surelyAlive(100_000, 0, 112_000), true);
+check('heard longer ago: nobody knows', surelyAlive(100_000, 0, 112_001), false);
+check('heard 2 s ago, and then the page left: nobody knows', surelyAlive(100_000, 101_000, 102_000), false);
+check('the page is away with its sound on, and heard it there', surelyAlive(100_000, 40_000, 104_000), true);
+check('never heard', surelyAlive(0, 0, 104_000), false);
 
 if (failures) {
   console.error(`\n${failures} live-block check(s) FAILED.`);

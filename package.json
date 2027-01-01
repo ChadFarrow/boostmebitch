@@ -80,6 +80,8 @@
     "e2e:clipsound": "node scripts/e2e-clip-sound.mjs",
     "e2e:askback": "node scripts/e2e-ask-back.mjs",
     "e2e:askbackwebkit": "node scripts/e2e-ask-back.mjs --webkit",
+    "e2e:livechannel": "node scripts/e2e-live-channel.mjs",
+    "e2e:livechannelwebkit": "node scripts/e2e-live-channel.mjs --webkit",
     "e2e:clippost": "node scripts/e2e-clip-post.mjs",
     "e2e:clipcard": "node scripts/e2e-clip-card.mjs",
     "e2e:communitynote": "node --experimental-strip-types scripts/e2e-community-note.mjs",
