@@ -95,7 +95,7 @@ export function OtherDeviceCard() {
           <div className="min-w-0 mt-4 [@media(max-height:479px)]:mt-0">
             <p className="font-display text-xl leading-tight line-clamp-2 break-words">{episode.title}</p>
             <p className="mt-1 text-sm truncate">{podcast.title}</p>
-            <p className="mt-2 text-[13px] font-bold text-balance">{place}</p>
+            <p className="mt-2 text-[0.8125rem] font-bold text-balance">{place}</p>
           </div>
         </div>
         <div className="flex-shrink-0 flex flex-col gap-2 [@media(max-height:479px)]:flex-row">
