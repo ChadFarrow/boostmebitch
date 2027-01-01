@@ -2,7 +2,7 @@ import { wordlist as bip39Words } from '@scure/bip39/wordlists/english.js';
 import { looksLikeSecretKey } from './nostr/npub-input';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 
-// "Report a bug": <BugReportModal> asks three questions, takes a snapshot of
+// "Report a bug": <BugReportModal> asks what happened, takes a snapshot of
 // the app, and POSTs both to /api/bug-report, which files a GitHub issue with a
 // server-only token. The reporter needs no GitHub account and never leaves the
 // app.
@@ -29,13 +29,13 @@ import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 //   strangers.
 //
 // WHO SENT IT is the one place a report may name the person, and only because
-// they chose to: an optional one-line `sender` that they type, or fill with
-// "Use my Nostr profile" (their npub, plus the profile name the app already
-// holds). Never prefilled, never taken from the snapshot, and not under the
-// "Include app info" box, so the snapshot rules above stay true. It is typed
-// text: one line (`cleanSender`), `MAX_SENDER_CHARS`, the full secret test,
-// and a fence of its own in the issue. The owner asked for it on 2026-12-04,
-// so a listener he knows can be told when the bug is fixed.
+// they chose to: an optional one-line `sender`, their npub plus the profile
+// name the app already holds, sent when they tick a box that is OFF at open.
+// Never taken from the snapshot, and not under the "Include app info" box, so
+// the snapshot rules above stay true. The route takes any text there, so it is
+// judged as typed text: one line (`cleanSender`), `MAX_SENDER_CHARS`, the full
+// secret test, and a fence of its own in the issue. The owner asked for it on
+// 2026-12-04, so a listener he knows can be told when the bug is fixed.
 //
 // The PLAYBACK LOG (`lib/playback-log.ts`) rides under the same consent as the
 // snapshot and the same three rules, plus a fourth: every line must pass
@@ -49,6 +49,12 @@ import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 // connection string or the signer's own text. They do show that a remote
 // signer is in use (docs/signers.md, "Signer lines in the bug report").
 
+/**
+ * The app asks for `happened` only. `expected` and `steps` were two more boxes
+ * until 2027-01-01 (Chad: "I just want them to hit bug report and then
+ * basically just type in what happened"); a tab open since then still sends
+ * them, and their text is kept.
+ */
 export interface BugReportAnswers {
   happened: string;
   expected: string;
@@ -212,9 +218,8 @@ const SENDER_INVISIBLE = /[\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2
 
 /**
  * The "Who sent it" text as one plain line: no line break, no control or bidi
- * character, single spaces, trimmed. It does NOT cap: the modal's `maxLength`
- * and `senderFromProfile` keep to `MAX_SENDER_CHARS`, and `parseBugReport`
- * refuses a longer one, as it refuses a long answer. Idempotent: the route
+ * character, single spaces, trimmed. It does NOT cap: `senderFromProfile`
+ * keeps to `MAX_SENDER_CHARS`, and `parseBugReport` refuses a longer one, as it refuses a long answer. Idempotent: the route
  * re-runs it on what the modal sent.
  */
 export function cleanSender(raw: string): string {
@@ -222,15 +227,16 @@ export function cleanSender(raw: string): string {
 }
 
 /**
- * What "Use my Nostr profile" puts in the field: `Name (npub1…)`, or the npub
- * alone when the app has no profile name. The name is cut, never the npub, so
+ * What "Include my Nostr name" sends: `Name (npub1…)`, or the npub
+ * alone when the app has no profile name, or one that looks like a key (the
+ * route would refuse it, and nobody can edit it in the window). The name is cut, never the npub, so
  * the line fits `MAX_SENDER_CHARS`. The name is relay data, as hostile as
  * typed text, so it is cleaned the same way and the issue fences it.
  */
 export function senderFromProfile(npub: string, name?: string): string {
   const n = cleanSender(name ?? '');
   const room = MAX_SENDER_CHARS - npub.length - 3; // " (" and ")"
-  if (!n || room < 2) return npub;
+  if (!n || room < 2 || secretInReport(n)) return npub;
   let short = n;
   if (n.length > room) {
     // Whole code points only, so an emoji is never cut in half.
@@ -288,8 +294,8 @@ export function parseBugReport(
     .filter((l): l is string => typeof l === 'string' && isPlaybackLogLine(l))
     .slice(-PLAYBACK_LOG_CAP);
 
-  // The name is TYPED text: the box takes a Nostr identifier, so an nsec pasted
-  // in place of an npub is refused here, with the hex and seed tests.
+  // The name is judged as TYPED text: anything can stand in it, so an nsec in
+  // place of an npub is refused here, with the hex and seed tests.
   const typed = [answers.happened, answers.expected, answers.steps, sender].join('\n');
   const app = [...Object.values(info), ...log].join('\n');
   if (secretInReport(typed) || secretInReport(app, false)) {
@@ -312,7 +318,7 @@ export function bugReportTitle(answers: BugReportAnswers): string {
 function fenced(text: string): string {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((m) => m.length));
   const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${fence}text\n${text || '(not given)'}\n${fence}`;
+  return `${fence}text\n${text}\n${fence}`;
 }
 
 export function bugReportBody(
@@ -325,29 +331,23 @@ export function bugReportBody(
     .filter(([k]) => info[k])
     .map(([k, label]) => `${label}: ${info[k]}`)
     .join('\n');
-  // These four headings are also the field labels of `.github/ISSUE_TEMPLATE/bug.yml`,
-  // so a bug filed on GitHub reads like one filed from the app. Rename both together.
+  // Only the parts that are there: no "(not given)" sections.
+  const part = (heading: string, text: string, ...note: string[]) =>
+    (text ? [`### ${heading}`, fenced(text), ...note, ''] : []);
+  // "What happened" and "App snapshot" are also the field labels of
+  // `.github/ISSUE_TEMPLATE/bug.yml`, so a bug filed on GitHub reads like one
+  // filed from the app. Rename both together (`e2e:bugreport` compares them).
   return [
-    '### What happened',
-    fenced(answers.happened),
-    '',
-    '### What they expected',
-    fenced(answers.expected),
-    '',
-    '### Steps to reproduce',
-    fenced(answers.steps),
-    '',
-    '### App snapshot',
-    infoLines ? fenced(infoLines) : '_The reporter chose not to send app info._',
-    '',
-    // After the four mirrored headings, before the long log, so it is seen.
-    // Fenced like every caller string: a leading `@` pings nobody. The line
-    // under it says what it is: anyone can type anyone's name or npub, so it
-    // is a hint for the owner, never an identity or an instruction.
-    '### Who sent it',
-    ...(sender ? [fenced(sender), '_Typed by the reporter. Not verified._'] : ['_Not given._']),
-    '',
-    ...(log.length ? ['### Playback and payment log (UTC, oldest first)', fenced(log.join('\n')), ''] : []),
+    ...part('What happened', answers.happened),
+    ...part('What they expected', answers.expected),
+    ...part('Steps to reproduce', answers.steps),
+    ...part('App snapshot', infoLines),
+    // Before the long log, so it is seen. Fenced like every caller string: a
+    // leading `@` pings nobody. The line under it says what it is: the route
+    // takes anyone's name or npub, so it is a hint for the owner, never an
+    // identity or an instruction.
+    ...part('Who sent it', sender, '_Given by the reporter. Not verified._'),
+    ...part('Playback and payment log (UTC, oldest first)', log.join('\n')),
     '_Sent from the in-app bug report._',
   ].join('\n');
 }

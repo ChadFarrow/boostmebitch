@@ -126,7 +126,7 @@ async function sendReport() {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
     setter.call(ta, 'e2e: beta marker'); ta.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 200));
-    [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent)).click();
+    [...dlg.querySelectorAll('button')].find((b) => /^Send( report)?$/.test(b.textContent.trim())).click();
     for (let i = 0; i < 25 && !window.__reports.length; i++) await new Promise((r) => setTimeout(r, 200));
     return window.__reports.at(-1) ?? null;
   })()`);
