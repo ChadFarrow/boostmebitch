@@ -1,5 +1,5 @@
 'use client';
-import { memo, useContext, useEffect, useMemo, useState } from 'react';
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   isPodcastComment,
@@ -20,7 +20,7 @@ import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import { announcedBoost } from '@/lib/nostr/boost-echo';
 import { threadRootId } from '@/lib/nostr/thread-tags';
 import { offersZap } from '@/lib/nostr/zap-request';
-import { ZapDialog } from './zap-dialog';
+import { NoteZap } from './note-zap';
 import { clipNoteText, clipOfNote, noteFiles } from '@/lib/nostr/clip-event';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { clipRangeLabel } from '@/lib/community/clip-rules';
@@ -319,6 +319,8 @@ function NoteCardImpl({
   // without breaking it.
   const [composerMentions, setComposerMentions] = useState<MentionNpub[]>([]);
   const [composerState, setComposerState] = useState<ActionState>('idle');
+  /** CANCEL ends a send that the signer has not answered. */
+  const composerStop = useRef<AbortController | null>(null);
   const [composerErr, setComposerErr] = useState<string | null>(null);
   // The feed this card sits in, if any. Without it a reply published here
   // showed up only after a manual refresh. See LocalNoteSink.
@@ -409,12 +411,15 @@ function NoteCardImpl({
   }
 
   function openComposer(mode: 'reply' | 'quote') {
+    // Its words are with the signer: a box that opens again with SEND on would send them twice.
+    if (composerState === 'busy') return;
     setComposerMode((curr) => (curr === mode ? null : mode));
     setComposerErr(null);
     setComposerState('idle');
   }
 
   function closeComposer() {
+    composerStop.current?.abort();
     setComposerMode(null);
     setComposerDraft('');
     setComposerMentions([]);
@@ -427,6 +432,7 @@ function NoteCardImpl({
     if (composerMode === 'reply' && !composerDraft.trim()) return;
     setComposerState('busy');
     setComposerErr(null);
+    const { signal } = (composerStop.current = new AbortController());
     try {
       const relays = resolvePublishRelays(identity);
       if (composerMode === 'reply') {
@@ -436,6 +442,7 @@ function NoteCardImpl({
           relays,
           mentions: composerMentions,
           threadAbove,
+          signal,
         });
         addLocal?.(noteFromEvent(event, relays, identity.profile ?? null), note.id);
       } else {
@@ -446,12 +453,15 @@ function NoteCardImpl({
           comment: composerDraft,
           relays,
           mentions: composerMentions,
+          signal,
         });
         addLocal?.(noteFromEvent(event, relays, identity.profile ?? null));
       }
+      if (signal.aborted) return; // the box was closed, and may hold other words by now
       setComposerState('done');
       closeComposer();
     } catch (e) {
+      if (signal.aborted) return;
       setComposerErr(getErrorMessage(e, `${composerMode} failed`));
       setComposerState('error');
     }
@@ -813,18 +823,7 @@ function NoteCardImpl({
         )}
 
         {zapOpen && identity && person && (
-          <ZapDialog
-            recipient={{
-              pubkey: person.pubkey,
-              npub: person.npub,
-              name: person.profile?.display_name || person.profile?.name,
-              lud16: person.profile?.lud16,
-              lud06: person.profile?.lud06,
-            }}
-            eventId={note.id}
-            identity={identity}
-            onClose={() => setZapOpen(false)}
-          />
+          <NoteZap person={person} eventId={note.id} identity={identity} onClose={() => setZapOpen(false)} />
         )}
       </div>
     </article>

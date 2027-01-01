@@ -1,8 +1,9 @@
 import { nip19, type Event, type Filter, type SimplePool } from 'nostr-tools';
 import { withPool, withExtraRelays, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS, QUERY_MAX_WAIT_MS } from './pool';
-import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
+import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays, writeRelaysOf } from './relays';
 import { BOOST_NOTE_RELAY } from './boost-relay';
-import { ownRelay, withOwnRelay } from './own-relay';
+import { OWN_RELAY } from '../beta';
+import { anyConnected, ownRelay, withOwnRelay } from './own-relay';
 import { storage } from '../storage';
 import { parseProfileContent, type ProfileMetadata } from './auth';
 import { collectEventsByAuthors } from './event-queries';
@@ -669,7 +670,7 @@ export async function fetchZapsReceivedBy(
 async function assembleNotes(
   pool: import('nostr-tools').SimplePool,
   relays: string[],
-  /** `ownRelay` of the caller: asked beside `relays` for the receipts that the notes quote. */
+  /** `ownRelay` of the caller: asked beside `relays` for replies, deletions and what the notes quote. */
   own: string | null,
   events: Event[],
   onRoots?: (roots: DiscoveredNote[]) => void,
@@ -755,6 +756,7 @@ async function assembleNotes(
   const childrenByParent = await fetchReplyTree(
     pool,
     relays,
+    own,
     topLevelEvents.map((e) => e.id),
     seedReplies,
   );
@@ -791,7 +793,7 @@ async function assembleNotes(
   const [replyMap, quoted, deletions] = await Promise.all([
     fetchProfiles(pool, relays, authors),
     fetchQuotedEvents(pool, relays, own, allTreeEvents),
-    fetchDeletionRequests(pool, relays, allTreeEvents),
+    fetchDeletionRequests(pool, relays, own, allTreeEvents),
   ]);
   const profiles = new Map([...rootMap, ...replyMap]);
 
@@ -823,6 +825,7 @@ const MAX_DELETION_CHUNKS = 4;
 async function fetchDeletionRequests(
   pool: import('nostr-tools').SimplePool,
   relays: string[],
+  own: string | null,
   events: Event[],
 ): Promise<Event[]> {
   const chunks: Event[][] = [];
@@ -831,12 +834,13 @@ async function fetchDeletionRequests(
   }
   const results = await Promise.all(chunks.map(async (chunk) => {
     try {
-      const { events: found } = await collectEventsByAuthors(pool, relays, {
+      const filter: Filter = {
         kinds: [NOTE_DELETION_KIND],
         authors: Array.from(new Set(chunk.map((e) => e.pubkey))),
         '#e': chunk.map((e) => e.id),
-      }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS);
-      return found;
+      };
+      return await withOwnRelay(pool, own, relays, filter,
+        collectEventsByAuthors(pool, relays, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
     } catch {
       return [];
     }
@@ -951,6 +955,7 @@ export function assembleFromBundle(
 async function fetchReplyTree(
   pool: import('nostr-tools').SimplePool,
   relays: string[],
+  own: string | null,
   rootIds: string[],
   seedReplies: Event[],
 ): Promise<Map<string, Event[]>> {
@@ -1004,11 +1009,9 @@ async function fetchReplyTree(
       // MAX_THREAD_DEPTH rounds IN SERIES. That was the single largest stage of
       // a cold homepage. The quiet timer cannot truncate a healthy relay: it
       // only starts once events have arrived, and each event re-arms it.
-      ({ events } = await collectEventsByAuthors(pool, relays, {
-        kinds: [1],
-        '#e': Array.from(frontier),
-        limit: REPLY_QUERY_LIMIT,
-      }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
+      const filter: Filter = { kinds: [1], '#e': Array.from(frontier), limit: REPLY_QUERY_LIMIT };
+      events = await withOwnRelay(pool, own, relays, filter,
+        collectEventsByAuthors(pool, relays, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
     } catch {
       break;
     }
@@ -1115,21 +1118,13 @@ async function fetchAuthorWriteRelays(
     const prev = newest.get(e.pubkey);
     if (!prev || e.created_at > prev.created_at) newest.set(e.pubkey, e);
   }
-  const urls: string[] = [];
-  for (const e of newest.values()) {
-    for (const tag of e.tags) {
-      if (tag[0] !== 'r' || !tag[1]) continue;
-      const marker = tag[2];
-      if (!marker || marker === 'write') urls.push(tag[1]);
-    }
-  }
   // sanitizeRelays (not a bare startsWith('wss://') check) drops garbage r-tag
   // values — e.g. a spammer's `wss://SOLUTION TO ALL PHONE HACKING…, …` ad —
   // that merely *start* with wss:// but fail `new URL()`. Without this they
   // reach nostr-tools' normalizeURL when this set is queried, which throws
   // `Invalid URL` synchronously and aborts the whole feed load. Dedupes +
   // strips trailing slashes too.
-  return sanitizeRelays(urls);
+  return sanitizeRelays([...newest.values()].flatMap(writeRelaysOf));
 }
 
 /**
@@ -1173,13 +1168,17 @@ const EMPTY_PROFILES: Map<string, ProfileMetadata> = new Map();
  *
  * Cached hits and cached misses are served without any network at all, so it
  * is safe to hand it the whole list every time.
+ *
+ * `index: false` for keys that our server must not see, such as a mute list: in
+ * an outage the names of the others come from the read index, which is ours.
  */
 export function fetchProfilesFor(
   pubkeys: string[],
   relays?: string[],
+  { index = true }: { index?: boolean } = {},
 ): Promise<Map<string, ProfileMetadata>> {
   const useRelays = relays ?? DEFAULT_RELAYS;
-  return withPool(useRelays, (pool) => fetchProfiles(pool, useRelays, pubkeys));
+  return withPool(useRelays, (pool) => fetchProfiles(pool, useRelays, pubkeys, undefined, index));
 }
 
 async function fetchProfiles(
@@ -1192,6 +1191,7 @@ async function fetchProfiles(
    *  whose profile is not on the default set. Never fired when there is
    *  nothing to add. */
   onPartial?: (profiles: Map<string, ProfileMetadata>) => void,
+  index = true,
 ): Promise<Map<string, ProfileMetadata>> {
   const out = new Map<string, ProfileMetadata>();
   if (!authors.length) return out;
@@ -1230,10 +1230,21 @@ async function fetchProfiles(
   }
   if (onPartial && out.size) onPartial(out);
 
+  let missing = toFetch.filter((p) => !out.has(p));
+  // 2b. Not one relay of the list is there, or none said a word in all that time: the read index
+  //     knows the people who boosted. A dynamic import, because that file takes
+  //     `assembleFromBundle` from this one.
+  const silent = !firstRes.gotAnyEvent && firstRes.timedOut;
+  if (OWN_RELAY && index && missing.length && (silent || !anyConnected(pool, relays))) {
+    const { indexProfiles } = await import('./index-client');
+    for (const [pubkey, profile] of await indexProfiles(missing)) out.set(pubkey, profile);
+    if (onPartial && out.size) onPartial(out);
+    missing = missing.filter((p) => !out.has(p));
+  }
+
   // 3. NIP-65 fallback: for any author still missing, look up their write
   //    relays via kind:10002 and re-query kind:0 against the union. Cap the
   //    extra relay set so latency stays bounded.
-  const missing = toFetch.filter((p) => !out.has(p));
   let fallbackRan = false;
   let fallbackHealthy = false;
   if (missing.length) {

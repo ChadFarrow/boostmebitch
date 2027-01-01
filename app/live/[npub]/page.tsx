@@ -4,13 +4,13 @@ import { useParams, usePathname, useRouter } from 'next/navigation';
 import { nip19 } from 'nostr-tools';
 import {
   fetchLatestStreamByPubkey,
-  resolveStreamV4VRetrying,
   streamToEpisode,
   streamToPodcast,
   fetchProfile,
   type NostrLiveStream,
 } from '@/lib/nostr';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
+import { settleStream } from '@/lib/nostr/settle-stream';
 import { useApp } from '@/lib/store';
 import { NostrAuth } from '@/components/nostr-auth';
 import { leavePlayerPage } from '@/components/player/use-player-history';
@@ -105,20 +105,11 @@ export default function LivePage() {
         playFromLink(streamToEpisode(stream, null), streamToPodcast(stream, profile));
         setPlayerExpanded(true);
         setStatus('open');
-        // Enrich boost value in the background — episode.id is stable so the
-        // video/hls don't restart.
-        //
-        // REPAINT ON EVERY ANSWER, not only on a block. The old guard was
-        // `if (value && …)`, so a read that found no payee left the episode in
-        // its first-paint state — which now means `liveValueState: 'pending'`,
-        // and BOOST would sit under "Checking for a value block…" for the rest
-        // of the broadcast. A settled read is worth painting whatever it says.
-        const v4v = await resolveStreamV4VRetrying(stream, { cancelled: () => cancelled });
-        // Not after a block of the publisher during that read: this would start it again.
-        // (A block of the host cancels the read.)
-        if (!cancelled && useApp.getState().current?.episode.guid === stream.id && !useApp.getState().isMuted(stream.pubkey)) {
-          playFromLink(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
-        }
+        // The payee comes after the start, whatever the read says: the first paint
+        // is `liveValueState: 'pending'`, and BOOST would sit under "Checking for a
+        // value block…" for the rest of the broadcast. Not tied to this page: the
+        // show plays on when the listener closes the player.
+        void settleStream(stream);
       } else {
         setStatus(believed ? 'offline' : 'unreachable');
       }
