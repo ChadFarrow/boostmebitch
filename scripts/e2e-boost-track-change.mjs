@@ -39,6 +39,10 @@
 // 90 sats, follow the air until Send and hold the paid song after it, and never
 // call a host segment a song; the legs must be the sats it named. The cover is a
 // real image read through `/api/art`; the artist is a stubbed `/api/remote-item`.
+// 5b (2026-12-31) gives the show its push channel, a socket.io stand-in on localhost:
+// one block with the show's three payees beside the song's four and no share of its own.
+// The header must say 99% and 1% and name who shares the song, claim no share when the
+// show is not in the block, and the seven legs must be what they were.
 //
 // AND A LIVE SHOW THAT ENDS (2026-12-31). Section 6 lets the next item start under the open
 // window of a live one. Before Send the window is still the show's, and pays the show's own
@@ -63,6 +67,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
+import { WebSocketServer } from 'ws';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 
@@ -232,6 +237,39 @@ const PROMO = {
   value: { type: 'lightning', method: 'keysend', recipients: [{ name: 'E2E promo payee', address: payeeFor(48).address, type: 'node', split: 100 }] },
 };
 
+// Section 5b: the show's push channel (`<podcast:liveValue>`, socket.io), on localhost. What it
+// sends is the shape of Homegrown Hits 165 (2026-12-31): no `settings.split`, and the show's own
+// three payees (50/49/1) at 1% beside the song's four at 99%.
+const MIXED_SHOW = { type: 'lightning', method: 'keysend', recipients: [['E2E host', 50, 61], ['E2E co-host', 49, 62], ['E2E helper', 1, 63]]
+  .map(([name, split, n]) => ({ name, address: payeeFor(n).address, type: 'node', split })) };
+const MIXED = [['E2E host', 0.5, 61], ['E2E co-host', 0.49, 62], ['E2E helper', 0.01, 63], ['longy', 77.22, 71], ['nmnu', 19.8, 72], ['MSP 2.0', 0.99, 73], ['Podcastindex.org', 0.99, 74]]
+  .map(([name, split, n]) => ({ name, address: payeeFor(n).address, type: 'node', split, customKey: '', customValue: '' }));
+const mixedBlock = (title, destinations) => ({
+  title, type: 'music', image: REPORT_SONG.image, blockGuid: `e2e-block-${title}`, eventGuid: 'e2e',
+  feedGuid: 'e2e-feed-mixed', itemGuid: `e2e-item-${title}`, settings: {},
+  value: { type: 'lightning', method: 'keysend', destinations },
+});
+const channel = { on: false, block: mixedBlock('E2E mixed song', MIXED), sockets: new Map() };
+const channelServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+channelServer.on('connection', (ws) => {
+  ws.send(`0${JSON.stringify({ sid: 'e2e', upgrades: [], pingInterval: 600000, pingTimeout: 600000, maxPayload: 1000000 })}`);
+  ws.on('message', (m) => {
+    const text = String(m);
+    if (!text.startsWith('40')) return;
+    const ns = text.slice(2).split(',')[0];
+    channel.sockets.set(ws, ns);
+    ws.send(`40${ns},{"sid":"e2e"}`);
+    pushBlock(channel.block);
+  });
+  ws.on('close', () => channel.sockets.delete(ws));
+});
+await new Promise((r) => channelServer.on('listening', r));
+/** Put a block on the channel: every listener gets it. */
+function pushBlock(block) {
+  channel.block = block;
+  for (const [ws, ns] of channel.sockets) ws.send(`42${ns},${JSON.stringify(['remoteValue', block])}`);
+}
+
 await send('Fetch.enable', {
   patterns: [
     { urlPattern: '*/api/item-value*', requestStage: 'Request' },
@@ -255,7 +293,9 @@ on(async (m) => {
     }
     if (request.url.includes('/api/live-value')) {
       onAir.polls += 1;
-      await fulfillJson(requestId, { split: onAir.gap ? null : onAir.split ?? song(onAir.n), signal: onAir.gap ? 'none' : 'remote-item', value: onAir.bare ? null : SHOW_BLOCK, liveStatus: 'live' });
+      await fulfillJson(requestId, channel.on
+        ? { split: null, signal: 'none', value: MIXED_SHOW, liveStatus: 'live' }
+        : { split: onAir.gap ? null : onAir.split ?? song(onAir.n), signal: onAir.gap ? 'none' : 'remote-item', value: onAir.bare ? null : SHOW_BLOCK, liveStatus: 'live' });
       return;
     }
     if (request.url.includes('/api/remote-item')) {
@@ -276,8 +316,9 @@ on(async (m) => {
         const base = data.episodes.find((e) => !e.liveStatus) ?? data.episodes[0];
         const live = { ...base, id: -990002, guid: LIVE_GUID, title: 'E2E live boost broadcast', liveStatus: 'live',
           liveStartTime: now - 600, liveEndTime: now + 3600, enclosureUrl: STREAM, enclosureType: 'audio/mpeg',
-          value: onAir.bare ? null : SHOW_BLOCK, valueTimeSplits: [] };
+          value: channel.on ? MIXED_SHOW : onAir.bare ? null : SHOW_BLOCK, valueTimeSplits: [] };
         delete live.liveValue;
+        if (channel.on) live.liveValue = { uri: `http://127.0.0.1:${channelServer.address().port}/event?event_id=e2e`, protocol: 'socket.io' };
         data.episodes = [live, ...data.episodes.filter((e) => !e.liveStatus)];
         if (onAir.music && data.podcast) data.podcast.medium = 'music';
         if (onAir.bare && data.podcast) data.podcast.value = null;
@@ -645,7 +686,11 @@ if (section('5. A live show: the sheet heads itself with the song on air, its sh
       h3: h.querySelector('h3')?.innerText.trim(),
       artist: h.querySelector('[data-boost-artist]')?.innerText.trim() ?? null,
       art: !!h.querySelector('img'),
-      shares: [...h.querySelectorAll('[data-boost-shares] li')].map((li) => li.innerText.replace(/\\s+/g, ' ').trim()),
+      // A row's own words, without the line under it that names who shares it.
+      shares: [...h.querySelectorAll('[data-boost-shares] li')].map((li) => li.innerText.replace(li.querySelector('[data-boost-payees]')?.innerText ?? '', '').replace(/\\s+/g, ' ').trim()),
+      payees: [...h.querySelectorAll('[data-boost-payees]')].map((p) => p.innerText.replace(/\\s+/g, ' ').trim()),
+      bar: h.querySelector('[data-boost-shares] [aria-hidden] > .bg-bolt')?.style.width ?? null,
+      fits: d.scrollWidth <= d.clientWidth && [...h.querySelectorAll('[data-boost-shares] *')].every((x) => x.getBoundingClientRect().right <= d.getBoundingClientRect().right),
       text: h.innerText,
       aboveAmount: !!field && h.getBoundingClientRect().bottom <= field.getBoundingClientRect().top,
       label: document.getElementById(d.getAttribute('aria-labelledby') ?? '')?.textContent ?? null,
@@ -692,6 +737,57 @@ if (section('5. A live show: the sheet heads itself with the song on air, its sh
     legs.map((l) => [l.pubkey, l.sats]), [[payeeFor(47).address, 909], [payeeFor(90).address, 90]]);
   t.ok('a paid boost still closes itself', !!(await until(`() => !document.querySelector('[role="dialog"]:not([data-fullscreen-player])')`, 8000)));
   onAir.split = null;
+
+  // The show's push channel, which sends a block with the show's payees in it and no share.
+  console.log('\n  5b. The channel sends one block for the song and the show');
+  channel.on = true;
+  await js(`(() => {
+    addEventListener('pagehide', () => { try { localStorage.removeItem('bmb:now_playing'); } catch {} });
+    localStorage.removeItem('bmb:now_playing');
+  })()`);
+  await send('Page.navigate', { url: 'about:blank' });
+  await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${LIVE_GUID}&t=0` });
+  t.ok('the live item plays', !!(await until(`() => { const a = document.querySelector('${MINI_BAR} audio'); return !!a && a.src === ${JSON.stringify(STREAM)} && !a.paused && a.readyState >= 3; }`, 30000)));
+  t.ok('the app listens to the channel', await untilNode(() => channel.sockets.size > 0, 15000));
+  const named = (title) => until(`() => document.querySelector('[data-boost-target] h3')?.innerText.trim() === ${JSON.stringify(title)}`, 10000);
+  t.ok('the modal opens from the player', await openPlayerBoost());
+  await setAmount(333);
+  t.ok('the song of the channel is named', !!(await named('E2E mixed song')), JSON.stringify(await header()));
+  const show = await js(`document.querySelector('[data-boost-target]')?.innerText.match(/On air in E2E live boost broadcast · (.+)/)?.[1] ?? null`);
+  h = await header();
+  t.equal('the song gets 99%, the show 1%, each with its own sats', h?.shares, ['E2E mixed song gets 99% 328 sats', `${show} gets 1% 5 sats`]);
+  t.equal('one line names who shares the song', h?.payees, ['longy 77%, nmnu 20% and 2 more']);
+  t.equal('the bar is the song\'s share', Math.round(parseFloat(h?.bar)), 99);
+  t.ok('nothing runs out of the card', h?.fits);
+  await shoot('live-mixed');
+
+  pushBlock(mixedBlock('E2E other song', MIXED.slice(3)));
+  await named('E2E other song');
+  h = await header();
+  t.equal('with nobody of the show in the block: who it goes to, and no share', [h?.shares, h?.payees, h?.bar], [['Shared by 4 payees 333 sats'], ['longy 78%, nmnu 20% and 2 more'], null]);
+  t.ok('nothing runs out of the card there', h?.fits);
+  await shoot('live-untold');
+
+  pushBlock(mixedBlock('E2E alone song', MIXED.slice(3, 4)));
+  await named('E2E alone song');
+  h = await header();
+  t.equal('with one payee there: its name, and no line', [h?.shares, h?.payees, h?.bar], [['Goes to longy 333 sats'], [], null]);
+
+  pushBlock({ ...mixedBlock('E2E shared song', MIXED.slice(3)), settings: { split: 91 } });
+  await named('E2E shared song');
+  h = await header();
+  t.equal('a block that names its share: 91% and 9%', h?.shares, ['E2E shared song gets 91% 303 sats', `${show} gets 9% 30 sats`]);
+  await shoot('live-told');
+
+  pushBlock(mixedBlock('E2E mixed song', MIXED));
+  await named('E2E mixed song');
+  const sentBefore = wallet.pays.length;
+  t.ok('Send is pressed', await pressDialogButton('/send 333 sat/i'));
+  t.ok('all seven legs settle', !!(await until(`() => document.querySelector('[role="dialog"]')?.innerText.toLowerCase().includes('lightning: 7/7 sent')`, 30000)));
+  const paid = Object.fromEntries(wallet.pays.slice(sentBefore).map(decodePay).map((l) => [l.pubkey, l.sats]));
+  t.equal('the legs are the block\'s seven, as they always were', MIXED.map((d) => paid[d.address]), [2, 2, 1, 256, 66, 3, 3]);
+  t.ok('a paid boost still closes itself', !!(await until(`() => !document.querySelector('[role="dialog"]:not([data-fullscreen-player])')`, 8000)));
+  channel.on = false;
 }
 
 if (section('6. A live show hands over to the next item while its boost window is open')) {
@@ -783,5 +879,5 @@ t.equal('no signing route was asked', signingAsked, []);
 t.ok('every leg went to a stub payee', wallet.pays.every((p) => /^02(\d\d)\1{31}$/.test(decodePay(p).pubkey ?? '')), JSON.stringify(wallet.pays.map((p) => decodePay(p).pubkey)));
 
 console.log(`\n${t.fails ? `${t.fails} of ${t.count} checks FAILED.` : `All ${t.count} checks passed.`}`);
-try { walletWs.close(); relay.close(); streamServer.close(); for (const r of streams) r.destroy(); } catch { /* already gone */ }
+try { walletWs.close(); relay.close(); channelServer.close(); for (const ws of channel.sockets.keys()) ws.terminate(); streamServer.close(); for (const r of streams) r.destroy(); } catch { /* already gone */ }
 await exit(t.fails ? 1 : 0);

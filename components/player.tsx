@@ -2547,8 +2547,8 @@ export function Player() {
 
   if (!current) return null;
   const { episode, podcast } = current;
-  // The same question <FullscreenPlayer> asks, and the one <BoostModal> assumes
-  // was asked: `payableValue`, not `episode.value`. They used to differ, so a
+  // The same question <FullscreenPlayer> asks, and the one to ask before
+  // <BoostModal> opens: `payableValue`, not `episode.value`. They used to differ, so a
   // show-level block gave an enabled fullscreen BOOST that opened nothing,
   // because the modal's render below was gated on this surface's answer.
   const boost = boostGate(episode, podcast);
@@ -3479,8 +3479,8 @@ export function Player() {
                 phone never shows the title, so a disabled bolt here said
                 nothing, and a tap on it did nothing (Chad, 2026-12-07). Only a
                 read still in flight stays disabled: it answers within seconds.
-                `openBoost` is never reached without a payee — the modal
-                asserts `value!`. */}
+                `openBoost` is never reached without a payee: the modal would
+                only say so, with SEND off. */}
             {!isFeedlessStation(episode) && <button
               onClick={boostShut ? () => setPlayerExpanded(true) : openBoost}
               disabled={!hasValue && !boostShut}

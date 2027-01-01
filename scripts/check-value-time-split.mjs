@@ -5,6 +5,9 @@
  *
  *   splitAtPosition   — which <podcast:valueTimeSplit> window covers this second
  *   splitTrackAndHost — how the amount divides between the track and the show
+ *   boostShares, payeeLine — the shares and the payees that the BOOST sheet's
+ *                       header names when a live block mixes the song's payees
+ *                       and the show's; the legs of such a block
  *   trackSharePct     — the track's percent that the splits row and the BOOST
  *                       sheet's header print, which must match those sats
  *   payableSplit      — who a leg can actually pay once it is that small
@@ -58,7 +61,7 @@ import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
   redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, isProvenSong, noMusicIn, playsMusic, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
-  trackSharePct, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
+  trackSharePct, boostShares, payeeLine, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -1600,6 +1603,75 @@ for (const v of SHARE_VECTORS) {
     const { trackSats } = splitTrackAndHost({ totalSats: total, remotePercentage: v.args[0], hostRecipientCount: v.args[1] ? 3 : 0 });
     check(`${v.label} — ${total} sats: the leg is the printed share`, trackSats, Math.floor((total * trackSharePct(...v.args)) / 100));
   }
+}
+
+// ── boostShares, payeeLine — a live block that mixes the song's payees and the show's ──
+// Homegrown Hits 165, 2026-12-31, off the show's channel: no `settings.split`, and
+// seven destinations, the show's own 50/49/1 at 1% and the song's four at 99%. The
+// header said that the song got 100%. Names and weights are the block's; the
+// addresses are stand-ins.
+const payee = (name, split, n, extra = {}) => ({ name, type: 'node', address: `02${String(n).padStart(2, '0').repeat(32)}`, split, ...extra });
+const MIX_SHOW = [payee('MaryKateUltra', 50, 11), payee('DuhLaurien', 49, 12), payee('BoostAfterBoost', 1, 13, { customKey: '696969', customValue: 'bab' })];
+const MIX_BLOCK = [
+  payee('MaryKateUltra', 0.5, 11), payee('DuhLaurien', 0.49, 12), payee('BoostAfterBoost', 0.01, 13, { customKey: 696969, customValue: 'bab' }),
+  payee('longy', 77.22, 21), payee('nmnu', 19.8, 22), payee('MSP 2.0', 0.99, 23), payee('Podcastindex.org', 0.99, 24),
+];
+const SONG_ONLY = MIX_BLOCK.slice(3);
+const MIX_VECTORS = [
+  { label: 'the channel\'s block of HGH 165 → the song 99, the show\'s three inside', args: { block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '99|3' },
+  { label: '…also when it says 100 in words', args: { remotePercentage: 100, block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '99|3' },
+  { label: '…a block that names its share keeps it', alsoNaive: true, args: { remotePercentage: 91, block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '91|0' },
+  { label: '…a 0% block → the show, as before', alsoNaive: true, args: { remotePercentage: 0, block: MIX_BLOCK, host: MIX_SHOW, mixes: true }, expect: '0|0' },
+  { label: 'a track\'s own block from its own feed, no share → the spec\'s 100', alsoNaive: true, args: { block: MIX_BLOCK, host: MIX_SHOW, mixes: false }, expect: '100|0' },
+  { label: 'nobody of the show in the block, no share → not told', args: { block: SONG_ONLY, host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'nobody of the show in the block, and it says 100 → 100', alsoNaive: true, args: { remotePercentage: 100, block: SONG_ONLY, host: MIX_SHOW, mixes: true }, expect: '100|0' },
+  { label: 'the show has no block of its own → not told', args: { block: MIX_BLOCK, host: [], mixes: true }, expect: 'null|0' },
+  { label: 'only one of the show\'s payees in the block (an app\'s fee) → not told', args: { block: [MIX_BLOCK[2], ...SONG_ONLY], host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'one of the show\'s payees twice: for the show, and for the song → not told', args: { block: [...MIX_BLOCK, payee('MaryKateUltra', 5, 11)], host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'the same node with another sub-account is somebody else → not told', args: { block: MIX_BLOCK.map((r) => (r.customValue ? { ...r, customValue: 'other' } : r)), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'the block is the show\'s own payees and nobody else → not told', args: { block: MIX_BLOCK.slice(0, 3), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'a sub-account is told apart by capitals too → not told', args: { block: MIX_BLOCK.map((r) => (r.customValue ? { ...r, customValue: 'BAB' } : r)), host: MIX_SHOW, mixes: true }, expect: 'null|0' },
+  { label: 'a weight that is no finite number counts as 0', args: { block: [...MIX_BLOCK, payee('endless', Infinity, 32)], host: MIX_SHOW, mixes: true }, expect: '99|3' },
+  { label: 'a payee of the show at weight 0 need not be in the block', args: { block: MIX_BLOCK, host: [...MIX_SHOW, payee('Nobody', 0, 31)], mixes: true }, expect: '99|3' },
+  { label: 'a Lightning address in other capitals is the same payee', args: { block: [{ ...payee('A', 10, 1), type: 'lnaddress', address: 'Show@Example.com' }, payee('B', 90, 2)], host: [{ ...payee('A', 100, 1), type: 'lnaddress', address: 'show@example.com' }], mixes: true }, expect: '90|1' },
+];
+const sharesText = ({ trackPct, hostInside }) => `${trackPct === null ? null : Number(trackPct.toFixed(2))}|${hostInside.length}`;
+console.log('\nboostShares — a block that mixes the song\'s payees and the show\'s');
+for (const v of MIX_VECTORS) check(v.label, sharesText(boostShares(v.args)), v.expect);
+replayVectors({
+  vectors: MIX_VECTORS,
+  invoke: (which, v) => (which === 'real'
+    ? sharesText(boostShares(v.args))
+    : `${trackSharePct(v.args.remotePercentage, v.args.host.length > 0)}|0`),
+  fail: failHold,
+});
+const LINE_VECTORS = [
+  { label: 'HGH 165, the show\'s three left out', args: [MIX_BLOCK, MIX_BLOCK.slice(0, 3)], expect: 'longy 77%, nmnu 20% and 2 more' },
+  { label: 'HGH 165, the whole block', args: [MIX_BLOCK], expect: 'longy 77%, nmnu 20% and 5 more' },
+  { label: 'feed order is not the order: the biggest first', args: [[payee('small', 10, 1), payee('big', 90, 2)]], expect: 'big 90% and small 10%' },
+  { label: 'one payee: the name, and no 100%', args: [[payee('solo', 100, 1)]], expect: 'solo' },
+  { label: 'a payee at weight 0 gets nothing, and is not counted', args: [[payee('solo', 100, 1), payee('none', 0, 2)]], expect: 'solo' },
+  { label: 'two payees: nobody reads 100%, nobody reads 0%', args: [[payee('big', 99.8, 1), payee('tiny', 0.2, 2)]], expect: 'big 99% and tiny <1%' },
+  { label: 'no name: the address, as the list shows it', args: [[payee(undefined, 60, 1), payee('  ', 40, 2)]], expect: '02010101…01010101 60% and 02020202…02020202 40%' },
+  { label: 'nobody', args: [[]], expect: '' },
+  { label: 'a name that turns the text after it around, and a name of 60 letters', args: [[payee('tur\u202en', 60, 1), payee('x'.repeat(60), 40, 2)]], expect: `turn 60% and ${'x'.repeat(39)}… 40%` },
+  { label: 'a weight that is no finite number counts as 0, as in splitSats', args: [[payee('solo', 100, 1), payee('endless', Infinity, 2)]], expect: 'solo' },
+];
+console.log('\npayeeLine — who shares it, in one line');
+for (const v of LINE_VECTORS) check(v.label, payeeLine(...v.args), v.expect);
+// Words only. These legs were written down from the code before the header looked
+// into a block: a mixed block is ONE leg, and no payee and no sat moves.
+console.log('\nthe legs beside those words, as before them');
+const LEG_VECTORS = [
+  ['the mixed block, 100 sats', 100, undefined, MIX_BLOCK, '1,1,1,75,20,1,1 / '],
+  ['the mixed block, 333 sats', 333, undefined, MIX_BLOCK, '2,2,1,256,66,3,3 / '],
+  ['the mixed block, 1,000 sats', 1000, undefined, MIX_BLOCK, '5,5,1,771,198,10,10 / '],
+  ['a block that says 91, 333 sats', 333, 91, SONG_ONLY, '236,61,3,3 / 14,15,1'],
+  ['a song window of 95, 333 sats', 333, 95, SONG_ONLY, '247,63,3,3 / 8,8,1'],
+];
+for (const [label, totalSats, remotePercentage, block, expect] of LEG_VECTORS) {
+  const { track, host } = redirectLegs({ totalSats, remotePercentage, trackRecipients: block, hostRecipients: MIX_SHOW });
+  check(label, `${track.splits} / ${host.splits}`, expect);
 }
 
 if (failures) {
