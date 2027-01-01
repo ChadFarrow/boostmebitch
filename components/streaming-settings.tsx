@@ -1175,7 +1175,7 @@ function menuRowWords(on: boolean, pays: string, shows: number): string {
   const n = `${shows} ${shows === 1 ? 'show' : 'shows'}`;
   // Off, with both amounts off: ON starts the shows with a pick of their own, and nothing else.
   const starts = !on && !pays && !shows ? storage.streaming.showsExplicitlyOn(true) : 0;
-  if (starts) return `When on: ${starts === 1 ? '1 show with a setting of its own' : `${starts} shows with settings of their own`}`;
+  if (starts) return `When on: ${starts === 1 ? '1 show with a setting of its own streams' : `${starts} shows with settings of their own stream`}`;
   if (!pays) return shows > 0 ? `Both amounts are off, but ${n} still ${shows === 1 ? 'streams' : 'stream'}` : 'Both amounts are off: pays nothing';
   if (on) return `Pays ${pays}`;
   return `When on: ${pays}${shows > 0 ? `. Already on for ${n}` : ''}`;
