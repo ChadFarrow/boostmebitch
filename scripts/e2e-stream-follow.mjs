@@ -374,11 +374,6 @@ if (runs(5)) {
   await openWindow();
   t.ok('its own number, the same as the default: the window does not call it the default, and offers the way back', await js(`!!(${FILL})`) && /The same numbers today, but this show keeps its own sats per minute\. A change of that number in Settings does not reach it\./.test(await words()), await words());
   await shot('11-same-number-as-default');
-  await size(1280);
-  await wait(400);
-  await shot('11-same-number-as-default-1280');
-  await size(390);
-  await wait(400);
   await tap(FILL);
   t.ok('...after that press it is', !await js(`!!(${FILL})`) && /Done: both numbers are your default amounts now\./.test(await words()), await words());
   await holds('...and only its ON is left', withShow({ on: '1' }, { ...THE_DEFAULT, mode: 'rate' }));
@@ -395,11 +390,12 @@ if (runs(5)) {
 // ─────────────────────────────────────────────────────────────────────────────
 if (runs(6)) {
   section('6. The window on a phone, and at a desk');
-  await fresh(SEED({ [`bmb:stream_on:${g}`]: '1', [`bmb:stream_rate:${g}`]: '900' }));
-  await openWindow();
-  for (const width of [1280, 390, 320]) {
+  // A new page for each width: WebKit's phone goes wrong on ANY page that was wide and gets narrow again (390, 1280, 390:
+  // 4016 px of sideways scroll and a zoom of 0.3, on a show page with no window), and no phone does that.
+  for (const width of [390, 320, 1280]) {
     await size(width);
-    await wait(500);
+    await fresh(SEED({ [`bmb:stream_on:${g}`]: '1', [`bmb:stream_rate:${g}`]: '900' }));
+    await openWindow();
     await shot(`9-on-by-itself-${width}`);
     t.equal(`${width} px: no sideways scroll, and each thing to press is ${width < 640 ? 44 : 24} px high`, await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, ${WINDOW}.scrollWidth - ${WINDOW}.clientWidth,
       [${FILL}, ${BACK}, ${MAIN}, ${SWITCH('rate')}, ${SWITCH('track')}].filter((e) => { const r = e.getBoundingClientRect(); return r.height < ${width < 640 ? 43.5 : 24} || r.right > innerWidth; }).length]`), [0, 0, 0]);
@@ -409,6 +405,10 @@ if (runs(6)) {
     await fresh(SEED({ 'bmb:theme': 'light', [`bmb:stream_on:${g}`]: '0' }));
     await openWindow();
     await shot('10-off-by-itself-light');
+    await size(1280);
+    await fresh(SEED({ 'bmb:stream_mode': 'rate', [`bmb:stream_on:${g}`]: '1', [`bmb:stream_rate:${g}`]: String(RATE) }));
+    await openWindow();
+    await shot('11-same-number-as-default-1280');
   }
 }
 

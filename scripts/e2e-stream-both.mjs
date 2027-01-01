@@ -980,6 +980,7 @@ const SECTIONS = {
     const KEY = SHOW.podcastGuid;
     await fresh(PER_TRACK());
     await openDialog();
+    await until(`!!${ROW('track')}?.querySelector('[data-stream-usd]')`, 8000); // the price comes after the rows
     t.equal('a show with nothing of its own shows the default in its two rows, and they are not locked', await rows(), {
       minute: { on: false, sats: '60', usd: '≈ USD 3.2/h', locked: false }, track: { on: true, sats: '300', usd: '≈ USD 0.3/track', locked: false },
     });
