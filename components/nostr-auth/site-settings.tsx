@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import type { NostrIdentity } from '@/lib/nostr';
 import type { Differs } from '@/lib/nostr/site-settings';
 import { answerMeeting, askAgain, placeElsewhere, siteOn, siteSigner, siteSignerUntested, siteState, siteStateOnServer, startSiteSettings, subscribeSite, syncNow, waitsHere, wouldWait } from '@/lib/nostr/site-settings-run';
@@ -156,7 +157,8 @@ export function SiteSettings() {
     // CHOOSE is a press: its window comes at once.
     if (pressed && !otherDialogOpen()) { setFree(true); return; }
     let clear = 0;
-    const t = window.setInterval(() => { clear = otherDialogOpen() ? 0 : clear + 1; if (clear >= 3) setFree(true); }, 400);
+    // `flushSync`: the "What's new" card looks for a dialog on its own timer, maybe in this same moment.
+    const t = window.setInterval(() => { clear = otherDialogOpen() ? 0 : clear + 1; if (clear >= 3) flushSync(() => setFree(true)); }, 400);
     return () => window.clearInterval(t);
   }, [wanted, free, pressed]);
   const later = useSyncExternalStore(subscribeAll, wouldWait, () => '');

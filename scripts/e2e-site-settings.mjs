@@ -37,6 +37,14 @@ const MEET = `document.querySelector('[data-site-meeting]')`;
 const SIGNERS = `(() => {
   const kind = localStorage.getItem('e2e:signer');
   if (localStorage.getItem('e2e:oldnews')) { localStorage.removeItem('e2e:oldnews'); localStorage.setItem('bmb:whats_new', '2026-12-12-new-tabs'); }
+  // The timer of the "What's new" card (1.5 s) ends in the same step as the last look of the question (each 0.4 s).
+  if (localStorage.getItem('e2e:sametime')) {
+    localStorage.removeItem('e2e:sametime');
+    const held = new Map(); const { setTimeout: st, clearTimeout: ct, setInterval: si } = window;
+    window.setTimeout = (f, ms, ...a) => { const id = st(ms === 1500 ? () => {} : f, ms, ...a); if (ms === 1500) held.set(id, f); return id; };
+    window.clearTimeout = (id) => { held.delete(id); ct(id); };
+    window.setInterval = (f, ms, ...a) => { let looks = 0; return si(ms !== 400 ? f : () => { f(); if (++looks === 3) { window.__sametime = held.size; for (const g of held.values()) g(); held.clear(); } }, ms, ...a); };
+  }
   const open = new Map(); let n = 0;
   const ask = (type, text) => new Promise((yes) => { const rid = String(++n); open.set(rid, yes); window.e2eSigner(JSON.stringify({ rid, type, text })); });
   window.__e2eAnswer = (rid, out) => { const yes = open.get(rid); open.delete(rid); yes?.(out); };
@@ -118,11 +126,12 @@ async function world(section) {
       },
       /** A device that was there before this site synced: no switch, no mark of a signer. `whatsNew`:
        *  the "What's new" card was not read yet. */
-      async first(p, kind, extra = {}, { whatsNew = false } = {}) {
+      async first(p, kind, extra = {}, { whatsNew = false, sameTime = false } = {}) {
         await d.setup(p, { kind, extra });
         await js(`(async () => {
           localStorage.removeItem('bmb:nostr_sync:settings:${p.npub}'); localStorage.setItem('e2e:signer', '${kind}');
           ${whatsNew ? `localStorage.setItem('e2e:oldnews', '1');` : ''}
+          ${sameTime ? `localStorage.setItem('e2e:sametime', '1');` : ''}
           ${kind === 'bunker' ? '' : `localStorage.removeItem('bmb:bunker');`}
           if ('${kind}' !== 'local') return 1;
           const wrap = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -685,6 +694,18 @@ async function world(section) {
       await mac.front();
       t.ok('the other one, which agreed on no amount but its own, follows that answer', await till(async () => (await mac.ls('bmb:stream_rate')) === '10', 15000), await mac.said());
     },
+    async firstboth() {
+      console.log('\nfirstboth: the question and the "What\'s new" card in the same moment');
+      const me = person(); plant(me, { zap: 900 });
+      const open = () => phone.js(`[...document.querySelectorAll('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')].map((d) => d.querySelector('[data-site-meeting]') ? 'question' : 'card')`);
+      await phone.first(me, 'local', { 'bmb:zap_default': '300' }, { whatsNew: true, sameTime: true });
+      await till(async () => (await open()).length > 0, 20000); await wait(600);
+      t.ok('both timers ended in one step', await phone.js('window.__sametime > 0'));
+      t.equal('one window is open: the question', await open(), ['question']);
+      await wait(1500); t.equal('...and the card waits for it', await open(), ['question']);
+      await phone.escape();
+      t.ok('closed: then the card comes, alone', await till(async () => (await open()).join() === 'card', 5000), (await open()).join());
+    },
     // `slow`: a person presses for each request.
     async firstext() {
       console.log('\nfirstext: an extension on both devices');
@@ -712,7 +733,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'waits', 'answer', 'signin', 'queue', 'firstkey', 'firstext', 'firstremote', 'firstamber'];
+const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'waits', 'answer', 'signin', 'queue', 'firstkey', 'firstboth', 'firstext', 'firstremote', 'firstamber'];
 const fails = await runWorlds(SHOTS ? ['there', 'here', 'closed', 'asks', 'press', 'no', 'off'] : ALL, world);
 print(fails ? `\n${fails} site settings check(s) FAILED.` : '\nAll site settings checks passed.');
 closeHost();
