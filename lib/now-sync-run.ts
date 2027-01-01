@@ -6,21 +6,24 @@
 //
 // Two things happen here, one after the other and never at the same time (`inLine`):
 // - `noteHeard` writes what somebody LISTENED to, and sends it when it is time.
-// - `look` reads the note, at the start and when the app comes to the front, and puts a newer
-//   item in the player, PAUSED. It never starts sound and never touches a player that plays.
+// - `look` reads the note, at the start and when the app comes to the front, and ASKS about a
+//   newer item (`offer`, which components/other-device-card.tsx shows). It changes nothing in
+//   the player, on the disk but for the note's own copy, or on Nostr.
 //
-// Taking an item over is not listening: it sends nothing, and the payment code sees what it
-// sees after a reload, an item that waits for ▶.
+// Only the person's tap moves something: `pickUp` puts the item in the player and plays it, as
+// ▶ does, and `keepMine` remembers the answer. The item is read from its feed BEFORE the card
+// shows, so the play is in the tap's own task, which an iPhone asks for.
 
 import type { Place } from '@/components/player/use-resume-position';
-import { IS_ALPHA } from './beta';
+import { PLACE_SYNC } from './beta';
 import { useApp } from './store';
-import { storage, subscribeNostrSettings } from './storage';
+import { storage, subscribeNostrSettings, type NowCopy } from './storage';
+import { createObservable } from './pubsub';
 import { canResume, deliberateSeekAt, savedEntry, takePosition } from './resume-position';
 import { loadEpisodeFromFeed, resolvePodcastByGuid } from './podcast-meta';
 import { epKey, isMomentLink, isPlayableRow, playsAsTracks, syncPairOf } from './util';
 import {
-  HEARD_MIN_SEC, TAIL_SEC, decide, heardNow, maySend, sendDue, startOf, worthOpening, type Heard,
+  HEARD_MIN_SEC, TAIL_SEC, decide, heardNow, maySend, sendDue, startOf, worthAsking, worthOpening,
 } from './now-sync';
 import { nowSyncOn, openNowPlaying, readNowPlaying, repairNowPlaying, sendNowPlaying, strike } from './nostr/now-playing';
 import { signerIsThere, signerReady, SignerQuietError } from './nostr/quiet-signer';
@@ -28,6 +31,14 @@ import type { Episode, Podcast } from './types';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 type Item = { episode: Episode; podcast: Podcast };
+
+/** What the card asks about: the item of another device, as its feed has it now. */
+export interface Offer { npub: string; note: NowCopy; item: Item; /** Where it goes on, in seconds. */ t: number }
+let offer: Offer | null = null;
+const offers = createObservable();
+const setOffer = (o: Offer | null) => { if (o !== offer) { offer = o; offers.notify(); } };
+export const currentOffer = () => offer;
+export const subscribeOffer = offers.subscribe;
 
 /** Seconds of real playback of the item `key`: the place moved while it played. */
 let played = { key: '', sec: 0 };
@@ -61,7 +72,7 @@ function idsOf(item: Item): { feed: string; item: string } {
 
 /** From `useResumePosition`, after each write of the place. */
 export function noteHeard({ item, t, duration, ended, listening, stopped }: Place): void {
-  if (!IS_ALPHA || !listening) return;
+  if (!PLACE_SYNC || !listening) return;
   const key = epKey(item.episode);
   if (played.key !== key || played.sec < HEARD_MIN_SEC || useApp.getState().heardForeign === key) return;
   const npub = storage.npub.get();
@@ -154,7 +165,7 @@ async function look(since: Since, tries = 0): Promise<void> {
     hasRead = true;
     const here = storage.heard.get();
     const known = storage.nowCopy.get(npub);
-    let there: Heard | null = known;
+    let there: NowCopy | null = known;
     if (r.event && r.event.id !== known?.id && r.event.created_at >= (known?.created_at ?? 0)) {
       seen = { npub, date: Math.max(r.event.created_at, dateSeen(npub)) };
       if (worthOpening(r.event.created_at, here, npub, nowSec())) {
@@ -162,20 +173,21 @@ async function look(since: Since, tries = 0): Promise<void> {
         if (!there) return;
       } else {
         // Older than what was heard here, or from a wrong clock: its date says enough.
-        there = { feed: '', item: '', t: 0, d: 0, at: r.event.created_at };
+        there = { feed: '', item: '', t: 0, d: 0, at: r.event.created_at, id: r.event.id, created_at: r.event.created_at };
       }
     }
     if (!nowSyncOn(npub) || useApp.getState().isPlaying) return;
     const what = decide(storage.heard.get(), npub, there, nowSec());
-    if (what !== 'send') repairNowPlaying(npub, r);
-    if (what === 'take') return take(npub, there!, since);
-    if (what === 'keep') return;
+    // Before an answer nothing goes out, also no copy for a relay that is behind.
+    if (what === 'take' && !there!.kept) return ask(npub, there!, since);
+    setOffer(null);
+    if (what !== 'send') { repairNowPlaying(npub, r); return; }
     if (all) return send(npub, true, true, r.relays);
   }
 }
 
-/** Put `h` in the player, or only its place when the item is there already. */
-async function take(npub: string, h: Heard, since: Since): Promise<void> {
+/** Ask about `h`, when there is something to choose and nobody is busy with the player. */
+async function ask(npub: string, h: NowCopy, since: Since): Promise<void> {
   const free = () => {
     const s = useApp.getState();
     return !s.isPlaying && !s.clip && touches === since.touches && deliberateSeekAt() <= since.at && nowSyncOn(npub)
@@ -185,34 +197,58 @@ async function take(npub: string, h: Heard, since: Since): Promise<void> {
       // Except beside a live show: its chat can hold a message that is not sent yet.
       && !(s.playerExpanded && s.current?.episode.liveStatus);
   };
-  if (!free()) return;
-  const now = useApp.getState();
-  const at = now.current && idsOf(now.current);
-  if (now.current && at?.item === h.item && at.feed === h.feed) {
-    const { episode, podcast } = now.current;
-    const t = startOf(h, playsAsTracks(podcast));
-    takePosition(episode, podcast, t, h.d);
-    if (Math.abs(now.positionSec - t) >= 2) now.requestSeek(t);
-  } else if (!h.end) {
+  if (offer?.note.id === h.id || !free()) return;
+  const held = heldNow();
+  let item = held && held.item === h.item && held.feed === h.feed ? useApp.getState().current : null;
+  if (!item && !h.end) {
     // The two guids only. Title, art, address and payee come from the feed, now.
     const show = await resolvePodcastByGuid(h.feed);
     const loaded = show && show.id > 0 ? await loadEpisodeFromFeed(show.id, h.item) : null;
-    const episode = loaded?.episode;
-    // Not found, or no answer: this device keeps its own item, and asks again next time.
-    if (!loaded || !episode || !isPlayableRow(episode) || episode.liveStatus || !free()) return;
-    takePosition(episode, loaded.podcast, startOf(h, playsAsTracks(loaded.podcast)), h.d);
-    now.revealTaken({ episode, podcast: loaded.podcast });
-    storage.liveLast.clear();
+    if (loaded?.episode && isPlayableRow(loaded.episode) && !loaded.episode.liveStatus) item = { episode: loaded.episode, podcast: loaded.podcast };
   }
-  // What was heard here before says nothing about a ▶ that comes now.
-  played = { key: '', sec: 0 };
-  // Its time, not ours: this device has heard nothing, so it has nothing to send.
-  storage.heard.set({ feed: h.feed, item: h.item, t: h.t, d: h.d, at: h.at, by: npub, ...(h.end ? { end: true } : {}) });
+  const song = !!item && playsAsTracks(item.podcast);
+  // Not found, or no answer: this device keeps its own item, and looks again next time.
+  setOffer(item && free() && worthAsking(h, heldNow(), song) ? { npub, note: h, item, t: startOf(h, song) } : null);
 }
 
-/** Mounted once, by `<Player>`. Nothing at all outside alpha. */
+/** The item in the player, by the ids of the note, and its place. */
+function heldNow() {
+  const { current, positionSec } = useApp.getState();
+  return current ? { ...idsOf(current), t: positionSec } : null;
+}
+
+/** The yes: the item of the card in the player, at its place, and it plays. In the tap's own
+ *  task, with no wait before the play. */
+export function pickUp(): void {
+  const o = offer;
+  setOffer(null);
+  const app = useApp.getState();
+  if (!o || app.isPlaying || !nowSyncOn(o.npub)) return;
+  const { note: h, item, t } = o;
+  const held = heldNow();
+  takePosition(item.episode, item.podcast, t, h.d);
+  if (held?.item === h.item && held.feed === h.feed) app.requestSeek(t);
+  else {
+    app.revealTaken(item);
+    storage.liveLast.clear();
+  }
+  // What was heard here before says nothing about the ▶ that comes now.
+  played = { key: '', sec: 0 };
+  // Its time, not ours: this device has heard nothing yet, so it has nothing to send.
+  storage.heard.set({ feed: h.feed, item: h.item, t: h.t, d: h.d, at: h.at, by: o.npub });
+  app.setPlaying(true);
+}
+
+/** The no: this device keeps its item and its place, and this note is not asked about again. */
+export function keepMine(): void {
+  const o = offer;
+  setOffer(null);
+  if (o && nowSyncOn(o.npub)) storage.nowCopy.set(o.npub, { ...o.note, kept: true });
+}
+
+/** Mounted once, by `<Player>`. Nothing at all off the list of `PLACE_SYNC`. */
 export function startNowSync(loadSearch: string): (() => void) | undefined {
-  if (!IS_ALPHA) return;
+  if (!PLACE_SYNC) return;
   let lookedAt = 0;
   const lookAgain = (n = touches) => {
     lookedAt = Date.now();
@@ -223,6 +259,9 @@ export function startNowSync(loadSearch: string): (() => void) | undefined {
     const key = s.current ? epKey(s.current.episode) : '';
     const before = prev.current ? epKey(prev.current.episode) : '';
     if ((before && key !== before) || (s.isPlaying && !prev.isPlaying) || s.seekReq !== prev.seekReq) touches += 1;
+    // ▶, or another item, is an answer too. Signed out, nobody is asked any more.
+    if (offer && s.identity?.npub !== offer.npub) setOffer(null);
+    else if (offer && ((s.isPlaying && !prev.isPlaying) || (key && before && key !== before))) keepMine();
     if (key && key !== before && s.heardForeign && s.heardForeign !== key) useApp.setState({ heardForeign: null });
     if (key && key === before && s.isPlaying) {
       if (played.key !== key) played = { key, sec: 0 };
@@ -242,6 +281,7 @@ export function startNowSync(loadSearch: string): (() => void) | undefined {
   const stopSettings = subscribeNostrSettings(() => {
     const now = isOn();
     if (now && !on) lookAgain();
+    if (!now) setOffer(null);
     on = now;
   });
   if (useApp.getState().identity) lookAgain(isMomentLink(loadSearch) ? -1 : 0);
@@ -250,6 +290,7 @@ export function startNowSync(loadSearch: string): (() => void) | undefined {
   return () => {
     unsubscribe();
     stopSettings();
+    setOffer(null);
     for (const [on_, name] of events) on_.removeEventListener(name, front);
   };
 }

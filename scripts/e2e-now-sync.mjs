@@ -11,10 +11,16 @@
 // `sats` has a stand-in wallet that pays nobody.
 // It counts what each device asks of the signer: a page that finds nothing new asks nothing.
 //
+// THE OTHER DEVICE'S ITEM IS ASKED ABOUT, on a card, and nothing moves before the answer: each
+// section looks at the player, the disk, the notes and the sound while the card waits. `card` is
+// its layout and what a screen reader gets, `webkit` the sound of the tap in Playwright's WebKit
+// (left out, with a line that says so, on a machine that has none).
+//
 // NOT HERE: what an iPhone does to the page after a pause on its lock screen.
 import { createRelay } from './local-relay.mjs';
-import { MINI_BAR, PICK_WEBLN, checker, exit, launchChrome, wait } from './cdp.mjs';
-import { AU, BAR, HOST, SEC, TRIGGER, closeHost, item, now, openDevice, own, payee, person, runWorlds, show, till } from './two-devices.mjs';
+import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, wait } from './cdp.mjs';
+import { APP, AU, BAR, HOST, SEC, SHOTS, TRIGGER, closeHost, item, makeSigner, now, openDevice, own, payee, person, runWorlds, show, till } from './two-devices.mjs';
+import { launchWebKit, webkitHere } from './webkit.mjs';
 import { finalizeEvent, nip44 } from 'nostr-tools';
 
 const print = (l) => console.log(l);
@@ -33,6 +39,10 @@ const D = 'boostmebitch:now-playing';
 const isNote = (e) => e.kind === 30078 && e.tags.some((x) => x[0] === 'd' && x[1] === D);
 const read = (p, e) => JSON.parse(nip44.v2.decrypt(e.content, own(p)));
 const ROW = `document.querySelector('[data-now-sync]')`;
+/** The card, while it is on the screen. */
+const CARD = `[...document.querySelectorAll('[data-other-device]')].find((c) => c.checkVisibility({ visibilityProperty: true }))`;
+/** What an answer may change, and a card that waits may not. */
+const KEPT = `JSON.stringify([${BAR}, ...['now_playing', 'heard', 'resume', 'play_list'].map((k) => localStorage.getItem('bmb:' + k)?.replace(k === 'resume' ? /"at":\\d+/g : /^$/, '')), window.__played])`; // a saved place gets a new date each time the app goes to the back
 /** Two devices beside other sections in one browser. Lines are printed at its end, together. */
 async function world(section) {
   const lines = [];
@@ -107,6 +117,19 @@ async function world(section) {
       /** Real listening, long enough to count. */
       listen: (ms = 7000) => wait(ms),
       pause: () => d.press('/^Pause$/'),
+      /** Which item the card asks about, or -1. */
+      asks: () => js(`Number((/Sync item (\\d+)/.exec(${CARD}?.textContent ?? '') ?? [])[1] ?? -1)`),
+      cardText: () => js(`${CARD}?.innerText ?? ''`),
+      /** The card comes for item `k`, at `place` when it is given, and nothing has moved. */
+      async asked(k, place) {
+        const ok = await till(async () => (await d.asks()) === k && (!place || (await d.cardText()).includes(place)), 15000);
+        return ok || (console.log(`      card: ${await d.cardText()} | ${await d.log()}`), false);
+      },
+      pickUp: () => tap(`${CARD}.querySelector('[data-pick-up]')`),
+      keep: () => tap(`${CARD}.querySelector('[data-keep-mine]')`),
+      kept: () => js(KEPT),
+      /** It plays item `k` from `sec` on. */
+      goesOn: (k, sec) => until(`new RegExp('Sync item ${k}\\\\b').test(${BAR}) && !${AU}.paused && ${AU}.currentTime > ${sec - 3} && ${AU}.currentTime < ${sec + 20}`, 12000),
       row: () => js(`${ROW}?.getAttribute('data-now-sync') ?? null`),
       rowText: () => js(`${ROW}?.textContent ?? ''`),
       async pressRow() { await js(`${ROW}.scrollIntoView({ block: 'center' })`); await tap(ROW); },
@@ -134,54 +157,104 @@ async function world(section) {
       t.equal('it holds these fields and no others', Object.keys(v).sort(), ['app', 'at', 'd', 'feed', 'item', 't', 'v']);
       t.ok('nothing in the open names it', !/sync-item|bada5400/.test(JSON.stringify({ ...e, content: '' })) && e.tags.length === 1, JSON.stringify(e.tags));
       t.equal('its date is the time of the listening', e.created_at, v.at);
-      const held = v.t;
+      const held = v.t; const before = arrived.length;
+      const clock = `${Math.floor(held / 60)}:${String(held % 60).padStart(2, '0')}`;
       await mac.open();
-      t.ok('the computer shows the same episode', await till(async () => (await mac.k()) === 1), await mac.log());
-      t.ok('...at the same place', await till(async () => near(await mac.place(), held)), `${held} / ${await mac.place()}`);
+      t.ok('the computer asks about the same episode, and says the place', await mac.asked(1, `at ${clock}`));
       await wait(1500);
-      t.equal('...paused, and nothing asked for sound', [await mac.playing(), await mac.js('window.__played')], [false, 0]);
+      t.equal('nothing moves before the answer: no item, no listening, no place, no sound',
+        [await mac.k(), await mac.js(`JSON.stringify(['now_playing', 'heard', 'resume'].map((k) => localStorage.getItem('bmb:' + k)))`), await mac.js('window.__played')], [-1, '[null,null,null]', 0]);
+      t.equal('...and no note goes out', arrived.length, before);
       t.equal('one request to the signer: open the note', mac.s.calls, ['nip44_decrypt']);
-      const before = arrived.length;
-      await mac.shot('player-after');
-      await mac.open(); await till(async () => (await mac.k()) === 1); await wait(3000);
-      t.equal('a reload: the same item from the first moment, and no request', [await mac.js('window.__bars.join()'), mac.s.calls.length], ['Sync item 1', 0]);
-      t.equal('opening and taking over wrote nothing', arrived.length, before);
-      await mac.press('/^Play$/');
-      t.ok('press play: it goes on from there', await mac.until(`!${AU}.paused && ${AU}.currentTime > ${held - 2} && ${AU}.currentTime < ${held + 20}`, 12000), await mac.log());
-      t.ok('...with the file of the feed', await mac.js(`${AU}.currentSrc.startsWith('${HOST}')`));
+      await mac.shot('card-empty-player');
+      await mac.open();
+      t.ok('a reload with no answer: it asks again', await mac.asked(1));
+      t.equal('...and the signer nothing', mac.s.calls, []);
+      await mac.pickUp();
+      t.ok('PICK UP: it plays from there', await mac.goesOn(1, held), await mac.log());
+      await mac.pause();
+      t.equal('...with the file of the feed, and the card is gone', [await mac.js(`${AU}.currentSrc.startsWith('${HOST}')`), await mac.asks()], [true, -1]);
+      await wait(2500);
+      t.equal('picking up alone wrote no note', arrived.length, before);
+      await mac.open(); await till(async () => (await mac.k()) === 1); await wait(3500);
+      t.equal('a reload on the same device: the same item from the first moment, no card, no request', [await mac.js('window.__bars.join()'), await mac.asks(), mac.s.calls.length], ['Sync item 1', -1, 0]);
+      await phone.open(); await wait(3500);
+      t.equal('the phone, opened again: no card about its own listening', [await phone.k(), await phone.asks()], [1, -1]);
+    },
+    async keep() {
+      console.log('\nkeep: the person keeps what is here');
+      const me = person(); await phone.setup(me); await mac.setup(me);
+      await phone.play(1, 700); await phone.listen(); await phone.pause(); await wait(2500);
+      plant(me, 2, 640, now() + 5); await phone.front();
+      t.ok('it asks', await phone.asked(2, 'at 10:40'));
+      const was = await phone.kept(); arrived = [];
+      await wait(1500);
+      t.equal('the card waits: the same item, place, records and silence', await phone.kept(), was);
+      await phone.keep(); await wait(1500);
+      t.equal('NO THANKS: the card goes, and all is as it was', [await phone.asks(), await phone.kept()], [-1, was]);
+      await phone.front(); await wait(3500);
+      t.equal('to the front again: this note is not asked about, and the signer is not asked', [await phone.asks(), phone.s.calls.length], [-1, 0]);
+      await phone.open(); await till(async () => (await phone.k()) === 1); await wait(3500);
+      t.equal('...nor after a reload', [await phone.k(), await phone.asks(), phone.s.calls.length], [1, -1, 0]);
+      t.equal('...and nothing went out', arrived.length, 0);
+      plant(me, 2, 700, now() + 10); await phone.front();
+      t.ok('a newer listening of the other device asks again', await phone.asked(2, 'at 11:40'));
+      await phone.press('/^Play$/'); await phone.until(`!${AU}.paused`, 9000);
+      t.ok('▶ on the bar is an answer: the card goes', await till(async () => (await phone.asks()) === -1, 3000));
+      t.equal('...and this device plays its own item', await phone.k(), 1);
+      await phone.pause(); await wait(1500); await phone.open(); await wait(4000);
+      t.equal('...and the same note is not asked about again', await phone.asks(), -1);
+      // Another item, picked here.
+      plant(me, 2, 800, now() + 20); await mac.setup(me); await mac.open(); await mac.asked(2);
+      await mac.pickUp(); await mac.goesOn(2, 800); await mac.pause(); await wait(1500);
+      plant(me, 1, 300, now() + 30); await mac.front();
+      t.ok('the computer asks', await mac.asked(1, 'at 5:00'));
+      await mac.tap(`document.querySelector('header a[href="/"]') ?? document.body`);
+      t.equal('a look around in the app is no answer', await mac.asks(), 1);
+      await mac.play(0); await wait(1000);
+      t.equal('another item, started here: no card, and it plays', [await mac.asks(), await mac.k(), await mac.playing()], [-1, 0, true]);
     },
     async back() {
       console.log('\nback: you go on at the computer, and bring the phone to the front');
       const me = person(); await phone.setup(me); await mac.setup(me);
       await phone.play(1, 900); await phone.listen(); await phone.pause(); await till(() => arrived.some((e) => e.pubkey === me.pk));
-      await mac.open(); await till(async () => (await mac.k()) === 1);
-      await mac.press('/^Play$/'); await mac.until(`!${AU}.paused && ${AU}.currentTime > 890`, 12000);
+      await mac.open(); await mac.asked(1); await mac.pickUp(); await mac.goesOn(1, 907);
       await mac.seek(300); await mac.listen(); arrived = []; await mac.pause(); await till(() => arrived.length > 0);
+      const own = await phone.kept();
       await phone.front();
-      t.ok('the later listening wins, also at an EARLIER place', await till(async () => near(await phone.place(), 307, 6)), `${await phone.place()} ${await phone.log()}`);
-      t.equal('the phone stays silent', await phone.playing(), false);
-      await phone.press('/^Play$/');
-      t.ok('and plays from there', await phone.until(`!${AU}.paused && ${AU}.currentTime > 298 && ${AU}.currentTime < 325`, 12000), String(await phone.js(`${AU}.currentTime`)));
+      t.ok('the later listening is asked about, also at an EARLIER place of the same item', await phone.asked(1, 'at 5:'));
+      t.equal('the phone stays silent, at its own place', await phone.kept(), own);
+      await phone.pickUp();
+      t.ok('PICK UP: it plays from the earlier place', await phone.goesOn(1, 307), String(await phone.js(`${AU}.currentTime`)));
       await phone.pause(); await wait(2500);
       // Another item, from the computer.
       await mac.play(2, 500); await mac.listen(); arrived = []; await mac.pause(); await till(() => arrived.length > 0);
       await phone.front();
-      t.ok('another item: the phone takes it, at its place', await till(async () => (await phone.k()) === 2 && near(await phone.place(), 507, 6)), await phone.log());
+      t.ok('another item: the phone asks', await phone.asked(2, 'at 8:2'));
+      await phone.shot('card-phone');
+      await phone.pickUp();
+      t.ok('PICK UP: it plays there', await phone.goesOn(2, 507), await phone.log());
+      await phone.pause();
       t.ok('...and keeps its own place in the old one', near(await phone.js(`Object.entries(JSON.parse(localStorage.getItem('bmb:resume'))).find(([k]) => k.endsWith('sync-item-1'))?.[1].t ?? -1`), 310, 20));
-      await phone.shot('player-after');
       // The full-screen player is the player, not a window over it.
-      await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
+      await wait(1500); await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
       t.ok('the full-screen player opens', await phone.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`, 5000));
       await mac.play(1, 800); await mac.listen(); arrived = []; await mac.pause(); await till(() => arrived.length > 0);
       await phone.front();
-      t.ok('with the full-screen player open: the phone takes the item too', await till(async () => (await phone.k()) === 1 && near(await phone.place(), 807, 6)), await phone.log());
+      t.ok('with the full-screen player open: the card is in it', await phone.asked(1, 'at 13:2') && await phone.js(`!!${CARD}.closest('[data-fullscreen-player]')`));
+      await wait(400);
+      await phone.pickUp();
+      t.ok('...and PICK UP works there', await phone.goesOn(1, 807), await phone.log());
+      await phone.pause(); await wait(2500);
       // A move of the playhead after the app came to the front is the person's own.
-      plant(me, 1, 400, now() + 5); phone.s.delay = 2500; await phone.front(); await wait(900);
+      plant(me, 1, 400, now() + 15); phone.s.delay = 2500; await phone.front(); await wait(900);
       await phone.seek(1200); await wait(4500); phone.s.delay = 0;
-      t.ok('a move of the playhead during the read stays', near(await phone.place(), 1200, 3), String(await phone.place()));
-      await phone.front(); await till(async () => near(await phone.place(), 400, 3));
+      t.equal('a move of the playhead during the read: no card, and the place stays', [near(await phone.place(), 1200, 3), await phone.asks()], [true, -1]);
+      await phone.front();
+      t.ok('...and the next return asks', await phone.asked(1, 'at 6:40'));
+      await phone.pickUp(); await phone.goesOn(1, 400); await phone.pause(); await wait(2500);
       await phone.front(); await wait(3000);
-      t.equal('to the front again with nothing new: no request', phone.s.calls, []);
+      t.equal('to the front again with nothing new: no request, no card', [phone.s.calls, await phone.asks()], [[], -1]);
     },
     async playing() {
       console.log('\nplaying: the phone plays while the computer writes');
@@ -189,11 +262,11 @@ async function world(section) {
       await phone.play(1, 700); await phone.listen(3000);
       plant(me, 2, 50, now() + 60);
       await phone.front(); await wait(4000);
-      t.equal('nothing moves on the phone', [await phone.k(), await phone.playing(), near(await phone.place(), 715, 15)], [1, true, true]);
+      t.equal('nothing moves on the phone, and nothing asks', [await phone.k(), await phone.playing(), near(await phone.place(), 715, 15), await phone.asks()], [1, true, true, -1]);
       await phone.play(0); // and a press right after the start wins over a slow relay
       await phone.setup(me); plant(me, 2, 50, now()); phone.s.delay = 2500;
       await phone.play(0, 400); await wait(4000);
-      t.equal('what the person starts meanwhile stays', [await phone.k(), await phone.playing()], [0, true]);
+      t.equal('what the person starts meanwhile stays, with no card', [await phone.k(), await phone.playing(), await phone.asks()], [0, true, -1]);
     },
     async no() {
       console.log('\nno: the signer says no, then does not answer, then is out of reach');
@@ -246,8 +319,10 @@ async function world(section) {
       relayDown = true; await phone.press('/^Play$/'); await phone.until(`!${AU}.paused`, 9000); await phone.listen(); await phone.pause(); await wait(1500);
       relayDown = false; plant(me, 2, 640, now()); arrived = [];
       await phone.front();
-      t.ok('the newer listening wins', await till(async () => (await phone.k()) === 2 && near(await phone.place(), 640), 20000), await phone.log());
+      t.ok('the newer listening is asked about', await phone.asked(2, 'at 10:40'));
       t.equal('...and the older place is not sent over it', arrived.length, 0);
+      await phone.keep(); await phone.press('/^Play$/'); await phone.until(`!${AU}.paused`, 9000); await phone.listen(); await phone.pause();
+      t.ok('kept, and listened to here: now this device is the newest, and says so', await till(() => arrived.length > 0 && read(me, arrived.at(-1)).item === 'sync-item-1', 20000), await phone.log());
     },
     async off() {
       console.log('\noff: the switch is off on one device');
@@ -292,12 +367,20 @@ async function world(section) {
       console.log('\naccounts: sign out, and another person on the same device');
       const me = person(); await mac.setup(me);
       plant(me, 2, 640, now());
-      await mac.open(); await till(async () => (await mac.k()) === 2);
-      await mac.tap(TRIGGER);
-      await mac.until(`!!document.querySelector('[data-menu-row="signout"]')`, 8000);
-      await mac.tap(`document.querySelector('[data-menu-row="signout"]')`);
-      t.ok('signed out: the item leaves the player', await till(async () => (await mac.k()) === -1), await mac.log());
-      t.equal('...and the disk', await mac.js(`JSON.stringify(['now_playing', 'heard', 'now_copy:${me.npub}'].map((k) => localStorage.getItem('bmb:' + k)))`), '[null,null,null]');
+      const signOut = async () => {
+        await mac.tap(TRIGGER);
+        await mac.until(`!!document.querySelector('[data-menu-row="signout"]')`, 8000);
+        await mac.tap(`document.querySelector('[data-menu-row="signout"]')`);
+      };
+      const disk = () => mac.js(`JSON.stringify(['now_playing', 'heard', 'now_copy:${me.npub}'].map((k) => localStorage.getItem('bmb:' + k)))`);
+      await mac.open(); await mac.asked(2); await signOut();
+      t.ok('signed out while the card waits: it goes', await till(async () => (await mac.asks()) === -1), await mac.cardText());
+      await wait(1000);
+      t.equal('...and leaves nothing on the disk', await disk(), '[null,null,null]');
+      await mac.setup(me); await mac.open(); await mac.asked(2); await mac.pickUp(); await mac.goesOn(2, 640); await mac.pause(); await wait(1500);
+      await signOut();
+      t.ok('signed out after PICK UP: the item leaves the player', await till(async () => (await mac.k()) === -1), await mac.log());
+      t.equal('...and the disk', await disk(), '[null,null,null]');
       const you = person(); arrived = [];
       await mac.setup(you, { extra: { 'bmb:heard': JSON.stringify({ feed: SHOW.podcastGuid, item: 'sync-item-2', t: 640, d: SEC, at: now(), by: me.npub }) } });
       await mac.open(); await wait(4000);
@@ -307,26 +390,30 @@ async function world(section) {
       console.log('\nsong: a song');
       const me = person(); await mac.setup(me); plant(me, 11, 95, now());
       await mac.open();
-      t.ok('the song is in the player', await till(async () => (await mac.k()) === 11), await mac.log());
-      t.equal('...from 0:00, paused, with no list', [await mac.place(), await mac.playing(), await mac.js(`localStorage.getItem('bmb:play_list')`)], [0, false, null]);
+      t.ok('the song is asked about, from its start', await mac.asked(11, 'from the start'));
+      await mac.pickUp();
+      t.ok('...and plays from 0:00', await mac.goesOn(11, 0), await mac.log());
+      await mac.pause();
+      t.equal('...with no list', await mac.js(`localStorage.getItem('bmb:play_list')`), null);
       await mac.setup(me); await mac.play(11); await wait(1500); await mac.pause(); await wait(2500);
       const list = await mac.js(`localStorage.getItem('bmb:play_list')`);
-      plant(me, 11, 40, now() + 5); await mac.front(); await wait(3000);
-      t.ok('a device with its own list for that song keeps it', !!list && list === (await mac.js(`localStorage.getItem('bmb:play_list')`)), String(list).slice(0, 80));
+      plant(me, 11, 40, now() + 5); await mac.front(); await wait(3500);
+      t.equal('the same song here: nothing to choose, no card', await mac.asks(), -1);
+      t.ok('...and this device keeps its own list for it', !!list && list === (await mac.js(`localStorage.getItem('bmb:play_list')`)), String(list).slice(0, 80));
     },
     async misfits() {
       console.log('\nmisfits: notes that this device does not follow');
       const gone = [['an item the feed does not have', { item: 'gone' }], ['a feed Podcast Index does not know', { feed: LOST.podcastGuid }]];
-      const others = [['a finished episode', { end: true }], ['a note this app cannot read', { v: 9 }]];
+      const others = [['a finished episode', { end: true }], ['a note this app cannot read', { v: 9 }], ['the same episode, 9 s further on', { item: 'sync-item-1', t: 716 }]];
       // Two people, one on each device, beside each other.
       await Promise.all([[phone, person(), gone], [mac, person(), others]].map(async ([d, me, list]) => {
         for (const [name, x] of list) {
           await d.setup(me); await d.play(1, 700); await d.listen(); await d.pause(); await wait(2500);
           plant(me, 2, 640, now() + 5, x); await d.front(); await wait(3500);
-          t.equal(`${name}: this device keeps its own item`, [await d.k(), near(await d.place(), 707, 8)], [1, true]);
+          t.equal(`${name}: this device keeps its own item`, [await d.k(), near(await d.place(), 707, 8), await d.asks()], [1, true, -1]);
         }
         plant(me, 2, 640, now() + 86400); await d.front(); await wait(3000);
-        t.equal('a note from a day ahead is not opened', [d.s.calls.length, await d.k()], [0, 1]);
+        t.equal('a note from a day ahead is not opened', [d.s.calls.length, await d.k(), await d.asks()], [0, 1, -1]);
       }));
     },
     async live() {
@@ -340,10 +427,13 @@ async function world(section) {
       await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
       t.ok('the full-screen player is open', await till(open, 5000));
       plant(me, 2, 640, now() + 5); await phone.front(); await wait(4000);
-      t.equal('its chat can hold a message: the show stays', [await phone.k(), phone.s.calls.length > 0], [20, true]);
+      t.equal('its chat can hold a message: the show stays', [await phone.k(), phone.s.calls.length > 0, await phone.asks()], [20, true, -1]);
       await phone.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`); await till(async () => !(await open()), 5000);
       await phone.front();
-      t.ok('closed: the next return takes the item over', await till(async () => (await phone.k()) === 2 && near(await phone.place(), 640), 9000), await phone.log());
+      t.ok('closed: the next return asks', await phone.asked(2, 'at 10:40'));
+      t.equal('...and the show is still there', await phone.k(), 20);
+      await phone.pickUp();
+      t.ok('PICK UP: the episode plays', await phone.goesOn(2, 640), await phone.log());
     },
     async sats() {
       console.log('\nsats: streaming sats that wait on this device, and a take-over');
@@ -354,22 +444,96 @@ async function world(section) {
       await phone.play(1); await phone.listen(6500); await phone.pause(); await wait(2500);
       const waits = await owed(1);
       t.ok('sats for item 1 wait on this device', waits > 20 && phone.legs.length === 0, `${waits} ${JSON.stringify(phone.legs)}`);
-      plant(me, 1, 600, now() + 5); await phone.front();
-      t.ok('the same item, another place', await till(async () => near(await phone.place(), 600)), await phone.log());
+      plant(me, 2, 640, now() + 5); await phone.front();
+      t.ok('another item is asked about', await phone.asked(2, 'at 10:40'));
       await wait(2500);
-      t.equal('...sends nothing and drops nothing', [phone.legs.length, await owed(1)], [0, waits]);
-      plant(me, 2, 640, now() + 15); await phone.front();
-      t.ok('another item', await till(async () => (await phone.k()) === 2), await phone.log());
-      await wait(2500);
-      t.equal('...sends nothing, owes nothing and drops nothing', [phone.legs.length, await owed(1), await owed(2)], [0, waits, 0]);
-      await phone.play(1); await wait(2500);
-      t.equal('the next press on item 1 sends what waited, once, to its own payee', phone.legs, [{ to: payee(1), sats: waits }]);
+      t.equal('the card sends nothing, owes nothing and drops nothing', [phone.legs.length, await owed(1), await owed(2)], [0, waits, 0]);
+      await phone.pickUp(); await phone.goesOn(2, 640); await phone.pause(); await wait(2500);
+      t.equal('PICK UP of item 2 sends nothing of item 1, and drops nothing', [phone.legs.filter((l) => l.to === payee(1)).length, await owed(1)], [0, waits]);
+      phone.legs.length = 0;
+      plant(me, 1, 600, now() + 25); await phone.front();
+      t.ok('item 1 is asked about', await phone.asked(1, 'at 10:00'));
+      await phone.pickUp(); await phone.goesOn(1, 600); await wait(2000);
+      t.equal('PICK UP is a press on ▶: what waited for item 1 goes out, once, to its own payee', phone.legs, [{ to: payee(1), sats: waits }]);
+    },
+    async card() {
+      console.log('\ncard: where it stands, and what a screen reader gets');
+      const me = person(); await phone.setup(me); await mac.setup(me);
+      const look = (d) => d.js(`(() => {
+        const c = ${CARD}; const r = c.getBoundingClientRect(); const bar = document.querySelector('${MINI_BAR}').getBoundingClientRect();
+        const b = [...c.querySelectorAll('button')].map((x) => x.getBoundingClientRect());
+        const seen = (x) => { const e = document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2); return !!e?.closest('[data-other-device] button'); };
+        return { aboveBar: r.bottom <= bar.top + 0.5 && r.top >= 0, inside: r.left >= 0 && r.right <= innerWidth, tall: b.every((x) => x.height >= 43.9 && x.width >= 43.9),
+          barFree: [...document.querySelectorAll('${MINI_BAR} button')].map((x) => x.getBoundingClientRect()).filter((x) => x.width).every((x) => !!document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2)?.closest('${MINI_BAR}')),
+          noSideways: document.documentElement.scrollWidth <= document.documentElement.clientWidth && c.scrollWidth <= c.clientWidth, buttonsSeen: b.every(seen) }; })()`);
+      const good = { aboveBar: true, inside: true, tall: true, barFree: true, noSideways: true, buttonsSeen: true };
+      for (const d of [phone, mac]) {
+        await d.play(1, 700); await d.listen(); await d.pause(); await wait(2500);
+        await d.js(`document.querySelector('header a, header button').focus(); window.__focus = document.activeElement; window.__said = []; new MutationObserver(() => { const s = [...document.querySelectorAll('[data-other-device-said]')].map((x) => x.textContent).join(''); if (s && window.__said.at(-1) !== s) window.__said.push(s); }).observe(document.body, { subtree: true, childList: true, characterData: true }); 1`);
+      }
+      plant(me, 2, 730, now() + 30);
+      for (const d of [phone, mac]) {
+        await d.front(); t.ok(`${d.name}: it asks`, await d.asked(2, 'at 12:10')); await wait(300);
+        t.equal(`${d.name}: above the bar, over none of its buttons, and its own are 44 px`, await look(d), good);
+        t.equal(`${d.name}: the focus stays where it was`, await d.js('document.activeElement === window.__focus'), true);
+        await d.shot('card');
+        await d.js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(500);
+        t.equal(`${d.name}: the same at 200% text`, await look(d), good);
+        await d.shot('card-200');
+        await d.js(`document.documentElement.style.fontSize = ''; 1`); await wait(300);
+        // The full-screen player has its own place for it: the move there is not said again.
+        await d.js(`document.querySelector('${MINI_BAR}').click(); 1`);
+        t.ok(`${d.name}: in the full-screen player too`, await till(() => d.js(`!!${CARD}?.closest('[data-fullscreen-player]')`), 5000)); await wait(500); await d.shot('card-full-player');
+        t.ok(`${d.name}: ...over none of its play buttons`, await d.js(`(() => { const c = ${CARD}.getBoundingClientRect(); return [...document.querySelectorAll('[data-fullscreen-player] button')].filter((b) => /^(Play|Pause|Skip|Close fullscreen)/.test(b.getAttribute('aria-label') ?? '') && b.checkVisibility({ visibilityProperty: true })).every((b) => { const r = b.getBoundingClientRect(); return r.bottom <= c.top || r.top >= c.bottom || r.right <= c.left || r.left >= c.right; }); })()`));
+        await d.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
+        await till(() => d.js(`!!${CARD} && !${CARD}.closest('[data-fullscreen-player]')`), 5000);
+        const said = await d.js('window.__said');
+        t.ok(`${d.name}: a screen reader hears it once, with the episode and the place`, said.length === 1 && /another device\. Pick up where you left off\? Sync item 2, E2E Sync Show, at 12:10/.test(said[0]), JSON.stringify(said));
+        // From the keyboard: the card goes, and the focus is not lost with it.
+        await d.js(`${CARD}.querySelector('[data-keep-mine]').focus(); 1`);
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'rawKeyDown' ? { text: '\r' } : {}) });
+        await d.send('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', text: '\r' });
+        t.ok(`${d.name}: Enter on NO THANKS, and the focus goes to the player`, await till(() => d.js(`!(${CARD}) && !!document.activeElement.closest('${MINI_BAR}')`), 3000), await d.js('document.activeElement.outerHTML.slice(0, 90)'));
+      }
+    },
+    async webkit() {
+      if (!webkitHere()) { console.log('\nwebkit: LEFT OUT, this machine has no Playwright WebKit'); return; }
+      console.log('\nwebkit: the sound of the tap, in Playwright\'s WebKit at 390 px');
+      const me = person(); const s = await makeSigner(RELAY, me); plant(me, 2, 640, now());
+      const { browser: kit, page } = await launchWebKit();
+      try {
+        const js = (x) => page.evaluate(x).catch(() => null);
+        const go = (x, ms = 15000) => till(() => js(`!!(${x})`), ms);
+        // Each `play()`: in a press that still counts, and in the task of that press?
+        await page.addInitScript(`${SEEN_WHATS_NEW}
+          window.__plays = []; let press = false;
+          document.addEventListener('click', () => { press = true; const c = new MessageChannel(); c.port1.onmessage = () => { press = false; }; c.port2.postMessage(0); }, true);
+          { const { play } = HTMLMediaElement.prototype; HTMLMediaElement.prototype.play = function () { const p = play.call(this); const row = { press, active: navigator.userActivation?.isActive ?? null, src: !!this.currentSrc || !!this.src, said: 'waits' }; window.__plays.push(row); p.then(() => { row.said = 'plays'; }, (e) => { row.said = e.name; }); return p; }; }`);
+        await page.route('**/api/**', (r) => {
+          const u = new URL(r.request().url()); const a = answer(u.pathname, [...u.searchParams.values()], { feedAsked: [] });
+          return r.fulfill({ status: a === null ? 404 : a === undefined && /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : 200, contentType: 'application/json', body: JSON.stringify(a ?? {}) });
+        });
+        await page.goto(`${APP}/llms.txt`);
+        await js(`(() => { for (const [k, v] of Object.entries(${JSON.stringify({ 'bmb:relays': JSON.stringify([RELAY]), 'bmb:npub': me.npub, 'bmb:signer': 'bunker', 'bmb:bunker': s.session, [`bmb:nostr_sync:settings:${me.npub}`]: '0', [`bmb:nostr_sync:mutes:${me.npub}`]: '0', [`bmb:now_sync:${me.npub}`]: 'bunker' })})) localStorage.setItem(k, v); return 1; })()`);
+        await page.goto(`${APP}/`);
+        t.ok('it asks', await go(`/Sync item 2/.test(${CARD}?.textContent ?? '')`, 25000));
+        await wait(1000);
+        t.equal('nothing asked for sound yet', await js('window.__plays.length'), 0);
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/card-webkit-390.png` });
+        const box = await js(`(() => { const r = ${CARD}.querySelector('[data-pick-up]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+        await page.touchscreen.tap(...box);
+        t.ok('a tap on PICK UP: it plays, and the clock moves from the place', await go(`${AU} && !${AU}.paused && ${AU}.currentTime > 640.5 && ${AU}.currentTime < 660`), JSON.stringify([await js('window.__plays'), await js(`${AU}?.currentTime ?? null`)]));
+        const first = (await js('window.__plays'))?.[0];
+        t.equal('the first play() is in the task of the tap, with its file', [first?.press, first?.active, first?.src], [true, true, true]);
+        t.ok('nothing of it was refused', (await js('window.__plays')).every((p) => p.said !== 'NotAllowedError'), JSON.stringify(await js('window.__plays')));
+      } finally { await kit.close(); }
     },
     async notalpha() {
       console.log('\nnotalpha: a build without the flag');
       const me = person(); await phone.setup(me); plant(me, 2, 640, now()); reads = 0; arrived = [];
       await phone.play(1, 700); await phone.listen(); await phone.pause(); await phone.front(); await wait(3000);
       t.equal('no read, no request, no note, and no record on disk', [reads, phone.s.calls.length, arrived.length, await phone.k(), await phone.heard()], [0, 0, 0, 1, null]);
+      t.equal('no card, and no place for one', [await phone.asks(), await phone.js(`document.querySelectorAll('[data-other-device-said]').length`)], [-1, 0]);
       await phone.settings();
       t.equal('no switch', await phone.row(), null);
     },
@@ -386,7 +550,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts'];
+const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts', 'keep', 'card', 'webkit'];
 const fails = await runWorlds(ALL, world);
 print(fails ? `\n${fails} now-playing check(s) FAILED.` : '\nAll now-playing checks passed.');
 closeHost();

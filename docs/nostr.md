@@ -2874,13 +2874,20 @@ its text says so.
 Chad, 2026-12-25: *"I was listening to Homegrown Hits on my phone in the car, and I hit pause, and now
 I'm at my Mac Mini, and it would be cool to go to boostmebitch.com and pick back up on that. Not sync
 across all episodes or whatever, just sync what you're currently listening to."* Part of #471. One item
-and its place, no list, no history, no PLAYED marks. No button and no "Continue" window: the player bar
-holds the item, PAUSED, as after a reload. The switch is "Keep my place on my other devices" on "Nostr
-settings", per account and per device, **off until it is turned on**. Everything is behind `IS_ALPHA`
-(`lib/beta.ts`): on beta and the main site nothing shows, reads, writes or signs.
+and its place, no list, no history, no PLAYED marks. The switch is "Keep my place on my other devices" on
+"Nostr settings", per account and per device, **off until it is turned on**. **`PLACE_SYNC_SITES` in `lib/beta.ts` is the one
+switch: alpha only.** On beta and the main site nothing shows, reads, writes or signs.
+
+**The app ASKS before it takes the other device's item.** Chad, 2027-01-01: *"since we're saving that like
+current playback position, when I switch devices, could we have a pop-up show up saying you were listening
+to this on a different device, and do you want to pick back up with that episode?"* Until then the item
+came into the player by itself, paused. **Never after a plain reload or reopen on the same device**: there
+the bar holds the item, PAUSED, with no question (Chad, 2026-12-22, of a Continue button: *"I hate that.
+Can't the user just hit play?"*). "The card" below has the rules.
 
 `lib/now-sync.ts` holds the rules (pure, `check:nowsync`), `lib/nostr/now-playing.ts` the note and the
-signer, `lib/now-sync-run.ts` the part beside the player. `e2e:nowsync` runs two devices of one account.
+signer, `lib/now-sync-run.ts` the part beside the player, `components/other-device-card.tsx` the card.
+`e2e:nowsync` runs two devices of one account.
 
 **The note.** Kind 30078, d `boostmebitch:now-playing` at the user's pubkey (not per brand, as the
 settings backup), content NIP-44 to the person's own key:
@@ -2894,11 +2901,11 @@ app knows, so they can move to a shared kind once PC20-Nostr has a spec for it.
 
 **Which device is newer: the time of the last LISTENING.**
 - `bmb:heard` is what this device played last (5 s of real playback, a clip does not count). Opening the
-  app, a restore and a take-over write no listening and send nothing. After a take-over the record is the
-  other device's, with ITS time.
+  app, a restore, the card and a PICK UP write no listening and send nothing. After a PICK UP the record is
+  the other device's, with ITS time, until 5 s have played here.
 - **Never "further on wins".** A person who went back on purpose listened later, so the earlier place
-  wins, and `takePosition` writes it past the rewind guard of `lib/resume-position.ts`: that guard is
-  about a playhead that nobody moved.
+  is the one asked about, and `takePosition` writes it past the rewind guard of `lib/resume-position.ts`:
+  that guard is about a playhead that nobody moved.
 - **The event's `created_at` IS the time of the listening**, so a relay refuses an older place by itself
   (NIP-01), also from a device that was offline for a day.
 - A time more than 10 minutes ahead is a wrong clock: it is ignored, and nothing is sent over it, because
@@ -2913,13 +2920,31 @@ that hides, and an item 30 s after the last note write at once. A note that fail
 is in front again, if nothing newer is there.
 
 **When it reads.** At the start, after the device's own item is on screen, and when the app comes to
-the front. It takes the item over only while nothing plays, no window is open, and the person has not
+the front. It asks only while nothing plays, no window is open, and the person has not
 moved the playhead or picked something since the read began. **The full-screen player is not a window
-here**: it is the player, and while it blocked the take-over, a ▶ there made the old place the newest
-one. A window over it (a boost) still blocks, until the next return to the front, and so does the
-full-screen player of a live show, whose chat can hold a message that is not sent. The same item on both devices moves only its place. The old
-item keeps its own place in `bmb:resume`. A note that this device sent or opened (`bmb:now_copy`), or that is
+here**: it is the player, and it has the card under its own top bar. A window over it (a boost) still
+blocks, until the next return to the front, and so does the full-screen player of a live show, whose chat
+can hold a message that is not sent. A note that this device sent or opened (`bmb:now_copy`), or that is
 older than its own listening, is not opened: a return with nothing new costs the signer nothing.
+
+**The card.** It stands on the player bar: the question, the cover, the episode, the show, the place and
+how long ago, PICK UP and NO THANKS. It is no window: it takes no focus, and a screen reader hears it once.
+- **Before an answer nothing changes**: not the player, not `bmb:resume` or `bmb:heard`, and no event goes
+  out, also not the copy of the note to a relay that is behind (`repairNowPlaying`). Only the opened note
+  is kept (`bmb:now_copy`), so the signer is not asked again.
+- **PICK UP plays at once** (`pickUp`). The item is read from its feed BEFORE the card shows, because an
+  iPhone gives sound only to a `play()` in the task of the tap. An item that cannot be read gets no card.
+  The same item on both devices moves only its place; another one leaves the old item its place in
+  `bmb:resume`. For streaming sats the tap is a press on ▶.
+- **NO THANKS marks that one note** (`kept` in `bmb:now_copy`): it is not asked about again, also not
+  after a reload. The next note has no mark, so a later listening over there asks again.
+- **▶ on the bar, or another item, is a no too.** A sign-out, another account and the switch turned off
+  take the card away with no mark.
+- **No card when there is nothing to choose** (`worthAsking`): the item ended there with nothing after
+  it, or this device holds the same item less than 15 s away. The same song is never a choice: it starts
+  at 0:00 on each device.
+- **Known limit:** the note does not say which device wrote it. A sign-out takes this device's own
+  record away, so after a new sign-in on the same device the card can ask about what was heard here.
 
 **Which signer.** The switch is the person's yes for this one event, so `testSigner` runs when it is
 pressed: the three requests two times, the first with time for a person to approve, the second faster
@@ -2941,11 +2966,10 @@ waits for it (`signerReady`), and gives up with no strike when it does not come.
 **What is not synced:** a live show, and a feed that Podcast Index does not know by its guid, whose address can be
 private. Such an item still counts as this device's listening, so an older note does not push it out. A
 song comes back alone and at 0:00 (docs/ui.md, "A resume keeps the list"), and this device's own list
-for it stays. A list that does not hold the taken item goes, as when a person picks another item: a
-shuffle that waited here is lost when the other device listened to something else later.
+for it stays. A list that does not hold the item goes at PICK UP, as when a person picks another item.
 
-**Streaming sats stay on the device where the listening was.** A take-over changes a paused item, as a
-reload does, and the payment code is not touched (`check:nowsync` refuses an import of it here).
+**Streaming sats stay on the device where the listening was.** The card changes nothing, PICK UP is a
+press on ▶, and the payment code is not touched (`check:nowsync` refuses an import of it here).
 
 **Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
 the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
