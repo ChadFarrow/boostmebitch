@@ -8,7 +8,7 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 /** See `favoritesSyncCount`. `removed` is absent for 'create-pending' and 'add-pending'. */
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
 import { quietly, storage, type PlayVersion, type StoredPlayAs } from './storage';
-import { IS_ALPHA } from './beta';
+import { PLACE_SYNC } from './beta';
 import { noteQueueChange, queueIsSynced } from './queue-log';
 import { resolvePublishRelays } from './nostr/relays';
 import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
@@ -1878,7 +1878,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => (s.isPlaying ? {} : { shuffle: null, previewKey: null, clip: null, ...revealed(s, item) })),
   heardForeign: null,
   forgetSyncedItem: (npub) => {
-    if (!IS_ALPHA) return;
+    if (!PLACE_SYNC) return;
     const synced = storage.nowSync.get(npub) !== null;
     storage.heard.clear();
     storage.nowCopy.clear(npub);
