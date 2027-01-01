@@ -61,7 +61,7 @@ export const TESTS = {
   settings: { profile: 'alphafull', minutes: 10 }, // the page with every switch that a build can have
   nostrposts: { profile: 'alphafull', also: [{ profile: 'switches', env: { TWO: '1', ONLY: 'first,top,table,keeps' } }] }, // with streamed sats, and without
   queuesync: { profile: 'alpha', minutes: 10 },
-  nowsync: { profile: 'alpha' },
+  nowsync: { profile: 'alphafull' }, // the card beside a new bookmark needs the clips
   bookmarksync: { profile: 'alphafull' },
   sitesettings: {
     profile: 'alphafull', minutes: 12,
@@ -120,6 +120,7 @@ export const TESTS = {
   ...Object.fromEntries(['streamfollow', 'streamfollowwebkit'].map((n) => [n, {
     ...(n.endsWith('webkit') ? { needs: ['webkit'] } : {}), parts: { by: 'ONLY', found: /^if \(runs\((\d+)\)/gm, lists: ['1,6', '2,4', '3', '5'] },
   }])),
+  covertapwebkit: { needs: ['webkit'] },
   askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],

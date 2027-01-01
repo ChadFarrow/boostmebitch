@@ -2,7 +2,7 @@
 
 // The now-playing note: one private event that says what this account listened to last, and
 // where in it, so the player of another device of the same person can hold it too. ALPHA ONLY
-// (`IS_ALPHA`), and off until the person turns "Keep my place on my other devices" on.
+// (`PLACE_SYNC`), and off until the person turns "Keep my place on my other devices" on.
 // docs/nostr.md, "Now playing on another device".
 //
 //   - kind 30078 (NIP-78), d `boostmebitch:now-playing`, at the USER's pubkey. Not per brand,
@@ -27,7 +27,7 @@ import { supersedes } from './read-trust';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { decryptWithTimeout, requireNip44 } from './signer';
 import { storage, type NowCopy } from '../storage';
-import { IS_ALPHA } from '../beta';
+import { PLACE_SYNC } from '../beta';
 import { BRAND } from '../brand';
 import { noteDate, noteText, readNote, type Heard } from '../now-sync';
 import type { NostrIdentity } from './auth';
@@ -42,7 +42,7 @@ export type NowSyncState = 'on' | 'off' | 'stopped' | 'cannot';
 /** The switch of `npub` on this device, for the signer in use now. */
 export function nowSyncState(npub: string): NowSyncState {
   const kind = signerKind();
-  if (!IS_ALPHA || kind === 'amber') return 'cannot';
+  if (!PLACE_SYNC || kind === 'amber') return 'cannot';
   const v = storage.nowSync.get(npub);
   if (v === 'stopped') return 'stopped';
   return v?.split(':')[0] === kind ? 'on' : 'off';
@@ -83,7 +83,7 @@ export const repairNowPlaying = (npub: string, look: NowLook) =>
 
 /** What `event` says, asked of the signer once per event (`storage.nowCopy`). Null when the
  *  signer is not there yet; throws `SignerQuietError`. An emptied note names nothing. */
-export async function openNowPlaying({ npub, pubkey }: NostrIdentity, event: Event): Promise<Heard | null> {
+export async function openNowPlaying({ npub, pubkey }: NostrIdentity, event: Event): Promise<NowCopy | null> {
   let text = '';
   if (event.content) {
     if (!(await signerReady()) || !nowSyncOn(npub)) return null;

@@ -58,6 +58,15 @@ const SITE = SITE_STAGE ?? 'www';
 export const SETTINGS_SITE: string | null = SYNCED_SITES.includes(SITE) ? SITE : null;
 
 /**
+ * "Keep my place on my other devices": the note, its switch on Settings › Nostr and the card that
+ * asks (docs/nostr.md, "Now playing on another device"). THIS LIST IS THE ONE SWITCH. ALPHA ONLY
+ * for now: `'beta'` or `'www'` here turns it on there, and Boost Me Buddy, which has no stage, is
+ * `'www'` too. Off the list nothing of it shows, reads, writes or signs.
+ */
+const PLACE_SYNC_SITES: readonly string[] = ['alpha'];
+export const PLACE_SYNC: boolean = PLACE_SYNC_SITES.includes(SITE);
+
+/**
  * The app's own Nostr relay, or null on a site that does not use it: then nothing is sent there,
  * nothing is read from there, and the privacy page and /llms.txt do not name it (docs/nostr.md,
  * "The app's own relay"). THIS LIST IS THE ONE SWITCH. ALPHA ONLY for now: `'beta'` or `'www'`
