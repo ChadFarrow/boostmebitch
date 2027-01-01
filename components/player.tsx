@@ -15,8 +15,9 @@ import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
 import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
+import { acceptEnd, EARLY_SEC, earlyEndStep, endsEarly, heardBefore, lengthOf, useLengths, type EarlyEnd } from './player/false-end';
 import { isTrailer, useResumePosition } from './player/use-resume-position';
-import { armStartSeek, END_SEC, type StartSeek } from './player/start-seek';
+import { armStartSeek, END_SEC, isSilenced, loadsAgainForSeek, silence, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useColdStart } from './player/use-cold-start';
@@ -38,7 +39,7 @@ import { dataSaverOn } from '@/lib/slow-video';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, backgroundPausesVideo, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeSound, episodeVideo, hiddenVideoStops, mainFileIsVideo, soundBeside, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, backgroundPausesVideo, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, isWebKit, episodeSound, episodeVideo, hiddenVideoStops, mainFileIsVideo, soundBeside, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -144,12 +145,6 @@ function primePlaybackAudioSession(): void {
 const HAVE_FUTURE_DATA = 3;
 /** `HTMLMediaElement.HAVE_CURRENT_DATA`: from here the element holds the frame to show. */
 const HAVE_CURRENT_DATA = 2;
-
-/** Safari's engine, which is every browser on an iPhone. */
-function isWebKit(): boolean {
-  const ua = navigator.userAgent;
-  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\//.test(ua);
-}
 
 function playOrPark(el: HTMLMediaElement, park: () => void): void {
   primePlaybackAudioSession();
@@ -465,6 +460,15 @@ export function Player() {
    * (one Cache API entry) shows the error as before.
    */
   const localFailedKey = useRef<string | null>(null);
+  /** The download whose ONE next load comes from the network (`onLostJump`, `earlyEnd`): every
+   *  later load takes the file again, which plays with no signal. */
+  const streamOnce = useRef<string | null>(null);
+  const skipsFile = (key: string) => {
+    const once = streamOnce.current === key && navigator.onLine;
+    streamOnce.current = null;
+    if (localFailedKey.current !== key) localFailedKey.current = null;
+    return once || localFailedKey.current === key;
+  };
   /**
    * The reverse hand-off, desktop Chromium only (`hlsJsFirst`): a live stream
    * hls.js could not load AT ALL goes back to Chrome's own player. hls.js
@@ -777,16 +781,49 @@ export function Player() {
   const startSeekA = useRef<StartSeek | null>(null);
   const startSeekV = useRef<StartSeek | null>(null);
   /**
-   * A PAUSED ELEMENT WHOSE PLACE WAITS FOR ▶ (`armStartSeek`) IS NOT AT THAT PLACE YET, so its clock
+   * AN ELEMENT WHOSE JUMP IS NOT DONE (`armStartSeek`: it waits for ▶, or for `seeked`) IS NOT AT THAT PLACE YET, so its clock
    * may not say where the item is: not to the bar (`onMediaTime`), and not to the saved place
    * (`useResumePosition`). Its new source says 0 once, and the bar said 0:00. And after RESUME, a
    * pause while the saved place loaded and a move of the bar, that old place arrived and took the
    * bar back, and a page that closed then saved it (e2e:signalwait 14).
    */
-  const placeWaits = useCallback(() => {
-    const el = isVideoRef.current ? video.current : audio.current;
-    return !!el?.paused && ((isVideoRef.current ? startSeekV : startSeekA).current?.target() ?? null) !== null;
-  }, []);
+  const placeWaits = useCallback(() => !!(isVideoRef.current ? startSeekV : startSeekA).current?.waits(), []);
+  /**
+   * The element never finished its jump (`armStartSeek`). Twice, the source loads again, still
+   * silent: a fresh file that is sent there while it plays is the jump that our iPhone logs show
+   * working. A third time within the minute the player stops at the place and says so, which is
+   * better than another part of the item under a bar that reads the place.
+   */
+  const lostAt = useRef({ key: '', ms: 0, n: 0 });
+  /** The source loads again for a jump: what the old one still plays until then is not the place. */
+  const silentLoad = useRef(false);
+  /** The last `ended` that was none (`earlyEnd`). */
+  const earlyEndAt = useRef<EarlyEnd | null>(null);
+  /** The item whose line below is on screen: the next ▶ takes it away. */
+  const saysLost = useRef<string | null>(null);
+  const sayLost = (line: string) => {
+    const { current: now } = useApp.getState();
+    saysLost.current = now ? epKey(now.episode) : null;
+    setAudioErr(line);
+    setPlaying(false);
+  };
+  const onLostJump = (t: number) => {
+    const { current: now } = useApp.getState();
+    if (!now) return;
+    const key = epKey(now.episode);
+    const was = lostAt.current;
+    const n = was.key === key && Date.now() - was.ms < 60_000 ? was.n + 1 : 1;
+    if (n <= 2) {
+      lostAt.current = { key, ms: Date.now(), n };
+      silentLoad.current = true;
+      // A download comes from the network this once: its bytes may be what cannot be read.
+      if (localSrcRef.current && navigator.onLine) streamOnce.current = key;
+      setReloadNonce((n) => n + 1);
+      return;
+    }
+    lostAt.current = { key: '', ms: 0, n: 0 };
+    sayLost(`Couldn't get to ${fmt(t)}. Press play to try again.`);
+  };
   /**
    * Every control seek goes through here — the seek bar and chapter ⏮/⏭ (`seekMedia`),
    * ±15/30 (`skipBy`), the lock screen's `seekto` and `requestSeek` — never a bare
@@ -796,8 +833,8 @@ export function Player() {
    * beta, 2026-12-15). Such a seek becomes the source's start seek, which lands at
    * `play` (`StartSeek.retarget`).
    */
-  const moveHead = (el: HTMLMediaElement, t: number) => {
-    if (!(el === video.current ? startSeekV : startSeekA).current?.retarget(t)) el.currentTime = t;
+  const moveHead = (el: HTMLMediaElement, t: number, starts?: boolean) => {
+    if (!(el === video.current ? startSeekV : startSeekA).current?.retarget(t, starts)) el.currentTime = t;
   };
   const liveSeekArmed = useRef(false);
   const deepenNativeLiveStart = (el: HTMLMediaElement) => {
@@ -956,6 +993,14 @@ export function Player() {
   // Mirror for the play/pause effect, which must not re-run on this.
   const stalledRef = useRef(false);
   stalledRef.current = stalled;
+  // A jump that is not done after half a second is said as any other wait. It is not taken back in
+  // the moment between two tries.
+  const jumping = useApp((s) => s.jumping && s.isPlaying);
+  const [lateJump, setLateJump] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setLateJump(jumping), jumping ? 500 : 300);
+    return () => clearTimeout(t);
+  }, [jumping]);
 
   /**
    * Whether there is enough buffered audio to afford loading heavy artwork.
@@ -1222,7 +1267,7 @@ export function Player() {
       // resume, so it never seeked and the picture started at 0:00 (#485).
       // Why the seek waits for the element to play, and is checked more than
       // once: `armStartSeek`. The audio branch below arms the same helper.
-      const doneSeeking = taken ?? armStartSeek(el, startAt, 'v', onShorterVideo);
+      const doneSeeking = taken ?? armStartSeek(el, startAt, 'v', onShorterVideo, onLostJump);
       startSeekV.current = doneSeeking;
 
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
@@ -1261,8 +1306,8 @@ export function Player() {
         // as the audio branch below, where each is explained: no wait when nothing is
         // downloaded, and a parts file that the element refused streams once. A download
         // that is the item's SOUND (`holdsSound`) has no picture: a press on Video streams it.
-        const localFailed = !!ep && localFailedKey.current === epKey(ep);
-        if (!localFailed) localFailedKey.current = null;
+        const localFailed = !!ep && skipsFile(epKey(ep));
+        silentLoad.current = false;
         const localKey = !ep || localFailed || !mainFileIsVideo(ep) || downloadManager.holdsSound(ep) ? null : downloadManager.localKeyFor(ep);
         if (taken) {
           // It plays already, at the place, and it is heard (`usePictureReturn`).
@@ -1638,12 +1683,16 @@ export function Player() {
       el.removeAttribute('preload'); // `useSoundReady` asked for the head only
       if (!kept) el.src = src;
       else if (Number.isFinite(el.duration)) setDuration(el.duration);
-      const armed = armStartSeek(el, startAt, 'a', onShorter);
+      const armed = armStartSeek(el, startAt, 'a', onShorter, onLostJump);
       startSeekA.current = armed;
       doneSeeking = armed;
+      // Silent since the press, below: the file is here, and only a jump may keep it so.
+      if (!armed.waits()) silence(el, false);
       if (isPlayingRef.current) {
         primePlaybackAudioSession();
         el.play().catch(pauseIfStillCurrent(el, epKey(episode)));
+        // After `play()`, never before: a browser lets a muted element start with no press.
+        if (armed.waits()) silence(el, true);
         if (kept) armed.now();
       }
     };
@@ -1674,8 +1723,9 @@ export function Player() {
     // A live stream is never downloaded, so it never waits on hydration. A
     // parts download the element just refused streams this once
     // (`localFailedKey`); any other episode clears the mark.
-    const localFailed = localFailedKey.current === epKey(episode);
-    if (!localFailed) localFailedKey.current = null;
+    const localFailed = skipsFile(epKey(episode));
+    const quiet = silentLoad.current;
+    silentLoad.current = false;
     // A copy that is the VIDEO, in a browser that cannot play its sound: the audio file.
     const muteCopy = videoIsMute && soundUrl !== episode.enclosureUrl && !downloadManager.holdsSound(episode);
     const localKey = isHlsUrl(episode.enclosureUrl) || localFailed || muteCopy ? null : downloadManager.localKeyFor(episode);
@@ -1688,6 +1738,9 @@ export function Player() {
       pendingLocalSrc.current = true;
       // Undecided until the read lands: the record may have lost its bytes.
       setPlaySource(null);
+      // ▶ plays the element in the press, and it still holds the item that stood paused here, or
+      // the file whose jump was lost: not a moment of that (e2e:soundplace, otherdownload).
+      if (el.paused || quiet) silence(el, true);
       logPlayback('src.wait', { el: 'a', why: localKey === undefined ? 'hydrating' : 'local', item: playbackItemId(episode) });
       void (localKey === undefined
         ? downloadManager.resolveSource(episode)
@@ -1727,6 +1780,7 @@ export function Player() {
       cancelled = true;
       pendingLocalSrc.current = false;
       doneSeeking();
+      silence(el, false);
       if (!handOver.current) revokeLocalSrc();
     };
   // `enclosureUrl` is a dep as well as `id`: an episode object can be enriched
@@ -1798,7 +1852,7 @@ export function Player() {
   useEffect(() => {
     for (const el of [audio.current, video.current]) {
       if (!el) continue;
-      el.muted = muted || (el === video.current && warmingRef.current);
+      el.muted = muted || (el === video.current && warmingRef.current) || isSilenced(el);
       try { el.volume = volume; } catch { /* read-only here */ }
     }
   }, [muted, volume, hasCurrent]);
@@ -1858,6 +1912,9 @@ export function Player() {
     media: () => (isVideoRef.current ? video.current : audio.current),
     url: videoUrl ?? soundUrl,
     isHlsRef, isLiveRef, pendingLocalSrc,
+    onPhone: () => !!current && !isVideo && !localSrcRef.current && localFailedKey.current !== epKey(current.episode)
+      && !(videoIsMute && soundUrl !== current.episode.enclosureUrl && !downloadManager.holdsSound(current.episode))
+      && !!downloadManager.localKeyFor(current.episode),
     reload: () => setReloadNonce((n) => n + 1),
     onDead: fileIsDead,
     onGiveUp: signalGaveUp,
@@ -1955,6 +2012,10 @@ export function Player() {
       if (isLiveRef.current) pausedLive.current = true;
       return;
     }
+    const item = useApp.getState().current;
+    const said = !!item && saysLost.current === epKey(item.episode);
+    saysLost.current = null;
+    if (said) setAudioErr(null);
     // Resuming a LIVE item can't be a plain play(). Nothing held the broadcast
     // while we were paused: the live window rolled on, so the element's stale
     // currentTime now points outside it, and whatever sits in the buffer is
@@ -2004,7 +2065,16 @@ export function Player() {
     const firstLoad = !isHlsRef.current && !isLiveRef.current && keepsFirstLoad({
       played: el.played.length > 0, failed: !!el.error, sinceLoadMs: Date.now() - (sourced.current?.at ?? 0),
     });
-    if (signalPress() || (stalledRef.current && !firstLoad)) {
+    // An iPhone never finishes the first jump of a source that it loaded while paused
+    // (`armStartSeek`): the press loads it again, and the jump is made while it plays. So does
+    // ▶ after "Couldn't get to": no jump is made twice on one source.
+    const seek = (isVideoRef.current ? startSeekV : startSeekA).current;
+    const again = loadsAgainForSeek(el, seek) || (said && !!seek?.waits());
+    if (again) { seek?.hold(); logPlayback('seek.fresh', { el: isVideoRef.current ? 'v' : 'a', rs: el.readyState }); }
+    // ▶ on an ended element begins at 0. After a false end (`earlyEnd`) it goes on at the place.
+    const cut = endsEarly(el, useApp.getState().current?.episode.duration);
+    silentLoad.current = again || cut;
+    if (signalPress() || again || cut || (stalledRef.current && !firstLoad)) {
       setStalled(false);
       reconnect();
       return;
@@ -2012,6 +2082,7 @@ export function Player() {
     primePlaybackAudioSession();
     const playingNow = useApp.getState().current;
     el.play().catch(pauseIfStillCurrent(el, playingNow ? epKey(playingNow.episode) : null, pendingLocalSrc));
+    if (seek?.waits()) silence(el, true);
   }, [isPlaying, signalPress]);
 
   // Honor a seek request for the current episode (from a transcript line /
@@ -2024,7 +2095,7 @@ export function Player() {
     markDeliberateSeek(); // `requestSeek` only ever comes from a control.
     lastGoodPos.current = seekReq.t; // and the baseline moves with it — see `seekMedia`.
     restoreTries.current = 0;
-    moveHead(el, seekReq.t); // a paused element that cannot take it seeks at ▶ (`moveHead`)
+    moveHead(el, seekReq.t, seekReq.starts); // a paused element that cannot take it seeks at ▶ (`moveHead`)
     lastTick.current = Math.floor(seekReq.t);
     setPosition(seekReq.t);
   }, [seekReq]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2501,6 +2572,7 @@ export function Player() {
   useClipStop({ audio, video, isVideoRef, pendingLocalSrc });
   // Another app takes the audio, a call, headphones out: the store says paused too.
   useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
+  useLengths();
   useResumePosition({ audio, video, isVideoRef, sourced, placeWaits, onPlace: noteHeard });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the
@@ -2637,7 +2709,8 @@ export function Player() {
   // "the now playing bar moves up and down when songs change". From `sm:` it now
   // takes the show title's place on the second line, which is the same trade
   // the phone ladder makes (e2e:minibar).
-  const miniStalled = (stalled || signal.shown) && !audioErr;
+  const loads = lateJump && isPlaying;
+  const miniStalled = (stalled || loads || signal.shown) && !audioErr;
   // Short, so it fits both lines it can land on without truncating — a
   // truncated instruction is not an instruction.
   // A rebuffer hold (B) plays on by itself, so it asks the listener to wait
@@ -2733,6 +2806,8 @@ export function Player() {
     // effect swapped it: the store is on the next item, and stepping again
     // would skip it.
     if (!early && advancedEarly.current) { logPlayback('advance', { via: 'early.done' }); return; }
+    const end = earlyEnd();
+    if (end === 'kept') return;
     forgetRestoreBaseline();
     // Before anything moves: the song that ended earns its amount per track, and what the item
     // owes goes out. The early move says it below, once it moved.
@@ -2765,7 +2840,7 @@ export function Player() {
       setPlaying(false);
       return;
     }
-    if (current && !playsAsTracks(current.podcast) && storage.deleteAfterPlay.get()) {
+    if (end === 'done' && current && !playsAsTracks(current.podcast) && storage.deleteAfterPlay.get()) {
       const key = downloadManager.deletableAfterPlay(current.episode);
       if (key) void downloadManager.remove(key);
     }
@@ -2797,6 +2872,30 @@ export function Player() {
     // BOOST. Only here — an advance above keeps it open on the next item.
     setPlaying(false);
     setPlayerExpanded(false);
+  }
+
+  /**
+   * An `ended` far before the end of the file (./player/false-end) ends nothing: no step, no
+   * payment, no delete, and the place stays. The source loads again there, a download from the
+   * network this once: its bytes may be what the phone could not read. `kept` = it was one;
+   * `doubt` = two sources stop here, so the list moves on, but no download is deleted for it.
+   */
+  function earlyEnd(): 'done' | 'kept' | 'doubt' {
+    const el = isVideoRef.current ? video.current : audio.current;
+    if (!el || !current || isLiveRef.current || !endsEarly(el, current.episode.duration)) return 'done';
+    const at = el.currentTime;
+    const now = { key: epKey(current.episode), at, heard: heardBefore(el) };
+    const step = earlyEndStep(earlyEndAt.current, now);
+    logPlayback('end.early', { el: isVideoRef.current ? 'v' : 'a', at: Math.floor(at), len: Math.floor(lengthOf(el)), feed: Math.floor(current.episode.duration ?? 0), heard: Math.floor(now.heard), do: step });
+    earlyEndAt.current = step === 'again' ? now : null;
+    if (step === 'real') { acceptEnd(el); return 'doubt'; }
+    lastTick.current = Math.floor(at);
+    setPosition(at);
+    if (step === 'again') {
+      if (localSrcRef.current && el.src === localSrcRef.current && navigator.onLine) streamOnce.current = epKey(current.episode);
+      setReloadNonce((n) => n + 1);
+    } else sayLost(`Playback stopped at ${fmt(at)}, before the end. Press play to try again.`);
+    return 'kept';
   }
 
   /** `advanceBeforeEnd` for the audio element now. The cheap half first, so the
@@ -3056,6 +3155,8 @@ export function Player() {
     if (advancedEarly.current) return;
     const t = el.currentTime;
     if (placeWaits()) return;
+    // It played on past a false end: that one is over, and a later one there is a first one.
+    if (earlyEndAt.current && t > earlyEndAt.current.at + EARLY_SEC) earlyEndAt.current = null;
     // An element that loads again after a lost signal is not at its place yet.
     if (signal.onTime(el)) return;
     // PUT IT BACK. A large jump BACKWARDS that no control asked for is
@@ -3186,6 +3287,7 @@ export function Player() {
               if (came && !mainFileIsVideo(episode) && !episode.duration) { toSound('shorter'); return; }
               if (came && isTrailer(episode, video.current)) { toSound('shorter'); return; }
               if (came || mainFileIsVideo(episode) || hiddenPlays.current === itemKey) { moveOnFromEnd(false); return; }
+              if (earlyEnd() === 'kept') return;
               forgetRestoreBaseline();
               if (current) settlePlayedOut(current, video.current?.currentTime ?? 0, !isTrailer(episode, video.current));
               setPlaying(false); setPlayerExpanded(false);
@@ -3509,6 +3611,7 @@ export function Player() {
         pictureLoads={!!warmUrl || stillForSound}
         audioErr={audioErr}
         waiting={signal.shown}
+        loading={loads}
         soundNote={soundNote?.full}
         // Not "ONLINE" beside "waiting for signal": the mark keeps its place, empty.
         playSource={signal.shown ? null : playSourceKind ?? null}

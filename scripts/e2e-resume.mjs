@@ -311,12 +311,15 @@ await js(`(() => { window.__low = Infinity; window.__writes = 0;
   return true; })()`);
 await js(`${playButton}.click()`);
 await until(playing);
+// The first write is the one after 10 s of play (WRITE_EVERY_SEC). There was an earlier one until
+// 2027-01-01: the new file's 0 went to the bar and back. Now no clock counts before its jump is done.
 await wait(5000);
+await until('window.__writes > 0', 15000);
 const low = await js(`(() => { window.__unwrap(); return window.__low; })()`);
 const writes = await js(`window.__writes`);
 check('the switch wrote bmb:resume at least once', writes > 0, `writes: ${writes}`);
 const a4r = await audioState();
-check('the element resumed at ~10:05', a4r && a4r.t >= 604 && a4r.t < 625, JSON.stringify(a4r));
+check('the element resumed at ~10:05', a4r && a4r.t >= 604 && a4r.t < 635, JSON.stringify(a4r));
 check('no write during the switch lowered the saved place', low >= 600, `lowest written: ${low} (-1 = entry deleted)`);
 
 console.log('\n5. A chapter tap outranks the saved place');
