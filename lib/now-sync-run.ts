@@ -11,8 +11,8 @@
 //   the player, on the disk but for the note's own copy, or on Nostr.
 //
 // Only the person's tap moves something: `pickUp` puts the item in the player and plays it, as
-// ▶ does, and `keepMine` remembers the answer. The item is read from its feed BEFORE the card
-// shows, so the play is in the tap's own task, which an iPhone asks for.
+// ▶ does, and `keepMine` remembers the answer. The item is read from its feed BEFORE the pop-up
+// opens, so the play is in the tap's own task, which an iPhone asks for.
 
 import { flushSync } from 'react-dom';
 import type { Place } from '@/components/player/use-resume-position';

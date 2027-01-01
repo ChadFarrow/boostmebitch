@@ -24,14 +24,16 @@ const QUIET_MS = 700;
  *  the focus from the start, so the focus alone says nothing. */
 const TYPING_MS = 5000;
 const ARM_MS = 600;
-const BUSY = ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchmove', 'touchend', 'keydown', 'wheel', 'scroll'] as const;
+const BUSY = ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchmove', 'touchend', 'keydown', 'wheel'] as const;
 const none = () => null;
 
 /** No window is open in which the person does something. The full-screen player is none: the pop-up
  *  opens over it (Chad, 2027-01-01: "it should just be like right in the middle of the screen"). */
 const clear = () => document.visibilityState === 'visible'
   && !isAdminPath(location.pathname) && !/^\/settings(\/|$)/.test(location.pathname)
-  && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player]), [role="menu"], dialog[open]');
+  && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player]), [role="menu"], dialog[open]')
+  // A message that is not sent, in the chat of a live show: PICK BACK UP would take the chat away.
+  && ![...document.querySelectorAll('textarea')].some((x) => x.value.trim());
 /** How long the person must have left the page alone. */
 const rest = () => (document.activeElement && raisesKeyboard(document.activeElement) ? TYPING_MS : QUIET_MS);
 
@@ -88,7 +90,7 @@ export function OtherDeviceCard() {
             artwork={podcast.artwork}
             title={podcast.title}
             w={640}
-            className="aspect-square w-[min(100%,38dvh)] flex-shrink-0 mx-auto [@media(max-height:479px)]:mx-0 border-2 border-on-bolt object-cover"
+            className="aspect-square w-[min(100%,38dvh,calc(70dvh-13rem))] [@media(max-height:479px)]:w-[38dvh] flex-shrink-0 mx-auto [@media(max-height:479px)]:mx-0 border-2 border-on-bolt object-cover"
           />
           <div className="min-w-0 mt-4 [@media(max-height:479px)]:mt-0">
             <p className="font-display text-xl leading-tight line-clamp-2 break-words">{episode.title}</p>

@@ -442,8 +442,12 @@ async function world(section) {
       const open = () => phone.js(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`);
       await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
       t.ok('the full-screen player is open', await till(open, 5000));
-      plant(me, 2, 640, now() + 5); await phone.front();
-      t.ok('it asks, over that player', await phone.asked(2, 'at 10:40'));
+      // A box as the chat's: this show has no chat room that a test may join.
+      await phone.js(`{ const x = document.createElement('textarea'); x.id = 'e2e-draft'; x.value = 'a message that is not sent'; document.querySelector('[data-fullscreen-player]').append(x); } 1`);
+      plant(me, 2, 640, now() + 5); await phone.front(); await wait(4500);
+      t.equal('a message that is not sent: it waits', await phone.asks(), -1);
+      await phone.js(`document.querySelector('#e2e-draft').value = ''; 1`);
+      t.ok('...and then it asks, over that player', await phone.asked(2, 'at 10:40'));
       t.equal('...and the show is still there', await phone.k(), 20);
       await phone.pickUp();
       t.ok('PICK UP: the episode plays', await phone.goesOn(2, 640), await phone.log());
@@ -515,7 +519,7 @@ async function world(section) {
         const theme = (light) => d.js(`document.documentElement.toggleAttribute('data-theme', ${light}); ${light} && document.documentElement.setAttribute('data-theme', 'light'); 1`);
         if (SHOTS) { await theme(true); await wait(300); await d.shot('card-light'); await theme(false); await wait(300); }
         await d.js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(400);
-        t.equal(`${d.name}: the same at 200% text`, await look(d), good); await d.shot('card-200');
+        t.equal(`${d.name}: the same at 200% text, and the place is in sight`, [await look(d), await d.js(`(() => { const box = ${CARD}.firstElementChild.getBoundingClientRect(); const p = [...${CARD}.querySelectorAll('p')].at(-1).getBoundingClientRect(); return p.bottom <= box.bottom + 1; })()`)], [good, true]); await d.shot('card-200');
         await d.js(`document.documentElement.style.fontSize = ''; 1`);
         if (d === phone) for (const [w, h] of [[375, 667], [320, 568], [667, 375]]) {
           await size(d, w, h, true); await wait(400);

@@ -791,6 +791,8 @@ export function Player() {
    * better than another part of the item under a bar that reads the place.
    */
   const lostAt = useRef({ key: '', ms: 0 });
+  /** The line below is on screen: the next ▶ takes it away, which loads no source again. */
+  const saysLost = useRef(false);
   const onLostJump = (t: number) => {
     const { current: now } = useApp.getState();
     if (!now) return;
@@ -801,6 +803,7 @@ export function Player() {
       return;
     }
     lostAt.current = { key: '', ms: 0 };
+    saysLost.current = true;
     setAudioErr(`Couldn't get to ${fmt(t)}. Press play to try again.`);
     setPlaying(false);
   };
@@ -1978,6 +1981,7 @@ export function Player() {
       if (isLiveRef.current) pausedLive.current = true;
       return;
     }
+    if (saysLost.current) { saysLost.current = false; setAudioErr(null); }
     // Resuming a LIVE item can't be a plain play(). Nothing held the broadcast
     // while we were paused: the live window rolled on, so the element's stale
     // currentTime now points outside it, and whatever sits in the buffer is

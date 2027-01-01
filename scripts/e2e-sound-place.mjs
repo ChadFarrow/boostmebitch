@@ -190,6 +190,7 @@ async function world(section) {
       t.ok('it says so', await until(`/27:25/.test(document.querySelector('${MINI_BAR}').textContent) && /press play/i.test(document.body.innerText)`, 3000), await js(BAR));
       await lose(''); await press('/^Play$/');
       await sounds('▶ again', 1645, { lost: 0 });
+      t.equal('...and the line is gone', await js(`/Couldn't get to/.test(document.body.innerText)`), false);
     },
     async norange() {
       log('\nnorange: a host that gives the whole file only');
