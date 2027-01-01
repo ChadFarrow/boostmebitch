@@ -231,9 +231,9 @@ export function pickUp(): void {
   const { note: h, item, t } = o;
   const held = heldNow();
   takePosition(item.episode, item.podcast, t, h.d);
-  // Rendered before the play: an iPhone loses a seek of an element that never played, and
-  // `moveHead` keeps the place for ▶ only while the element is paused (player/start-seek.ts).
-  if (held?.item === h.item && held.feed === h.feed) flushSync(() => app.requestSeek(t));
+  // Rendered before the play: an iPhone can lose a seek of an element that stands still, so the
+  // jump waits for the ▶ below, and the element is silent until it is done (player/start-seek.ts).
+  if (held?.item === h.item && held.feed === h.feed) flushSync(() => app.requestSeek(t, true));
   else {
     app.revealTaken(item);
     storage.liveLast.clear();
