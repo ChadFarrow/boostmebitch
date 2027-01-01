@@ -239,8 +239,9 @@ interface AppState {
   // audio element). The nonce lets the same target fire twice. Surfaces that
   // aren't the player — e.g. a transcript line or chapter in the detail view —
   // request a seek through this instead of touching the media element.
-  seekReq: { t: number; n: number } | null;
-  requestSeek: (t: number) => void;
+  seekReq: { t: number; n: number; starts?: boolean } | null;
+  /** `starts`: ▶ follows in this same press, and the jump waits for it (player/start-seek.ts). */
+  requestSeek: (t: number, starts?: boolean) => void;
   // Swap the CURRENT item's value block without disturbing playback — the live
   // value switch (lib/v4v/live-value.ts). Every `episode.value` reader follows
   // for free. A no-op unless `guid` is the item playing now, so a resolve that
@@ -1643,7 +1644,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => (s.soundOnlyFiles.has(url) ? {} : { soundOnlyFiles: new Set(s.soundOnlyFiles).add(url) })),
 
   seekReq: null,
-  requestSeek: (t) => set((s) => ({ seekReq: { t, n: (s.seekReq?.n ?? 0) + 1 } })),
+  requestSeek: (t, starts) => set((s) => ({ seekReq: { t, n: (s.seekReq?.n ?? 0) + 1, starts } })),
   // Replaces `value` and NOTHING else. Touching episode.id or enclosureUrl
   // would re-run <Player>'s source effect (deps [episode.id, videoMode]) and
   // kill playback and the hls.js attachment mid-broadcast.

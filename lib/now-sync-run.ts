@@ -7,12 +7,12 @@
 // Two things happen here, one after the other and never at the same time (`inLine`):
 // - `noteHeard` writes what somebody LISTENED to, and sends it when it is time.
 // - `look` reads the note, at the start and when the app comes to the front, and ASKS about a
-//   newer item (`offer`, which components/other-device-card.tsx shows). It changes nothing in
+//   newer item (`offer`, which components/other-device-card.tsx opens in a pop-up). It changes nothing in
 //   the player, on the disk but for the note's own copy, or on Nostr.
 //
 // Only the person's tap moves something: `pickUp` puts the item in the player and plays it, as
-// ▶ does, and `keepMine` remembers the answer. The item is read from its feed BEFORE the card
-// shows, so the play is in the tap's own task, which an iPhone asks for.
+// ▶ does, and `keepMine` remembers the answer. The item is read from its feed BEFORE the pop-up
+// opens, so the play is in the tap's own task, which an iPhone asks for.
 
 import { flushSync } from 'react-dom';
 import type { Place } from '@/components/player/use-resume-position';
@@ -33,9 +33,11 @@ import type { Episode, Podcast } from './types';
 const nowSec = () => Math.floor(Date.now() / 1000);
 type Item = { episode: Episode; podcast: Podcast };
 
-/** What the card asks about: the item of another device, as its feed has it now. */
-export interface Offer { npub: string; note: NowCopy; item: Item; /** Where it goes on, in seconds. */ t: number }
+/** What the pop-up asks about: the item of another device, as its feed has it now. */
+export interface Offer { npub: string; note: NowCopy; item: Item; /** Where it goes on, in seconds. */ t: number; since: Since }
 let offer: Offer | null = null;
+/** The offer that the person has seen: only that one can get a no. */
+let opened: Offer | null = null;
 const offers = createObservable();
 const setOffer = (o: Offer | null) => { if (o !== offer) { offer = o; offers.notify(); } };
 export const currentOffer = () => offer;
@@ -187,17 +189,23 @@ async function look(since: Since, tries = 0): Promise<void> {
   }
 }
 
+/** Nobody plays anything, and nobody did something with the player since the read began. */
+function untouched(npub: string, since: Since): boolean {
+  const s = useApp.getState();
+  return !s.isPlaying && !s.clip && touches === since.touches && deliberateSeekAt() <= since.at && nowSyncOn(npub);
+}
+
+/** The pop-up is about to open, perhaps long after the offer was made: it waits for a quiet
+ *  moment and a closed window. False when the person has gone on with something else. */
+export function openOffer(): boolean {
+  if (offer && !untouched(offer.npub, offer.since)) setOffer(null);
+  opened = offer;
+  return !!offer;
+}
+
 /** Ask about `h`, when there is something to choose and nobody is busy with the player. */
 async function ask(npub: string, h: NowCopy, since: Since): Promise<void> {
-  const free = () => {
-    const s = useApp.getState();
-    return !s.isPlaying && !s.clip && touches === since.touches && deliberateSeekAt() <= since.at && nowSyncOn(npub)
-      // Not under an open window: a boost, say, that names the item on the screen. The
-      // full-screen player is no such window, it IS the player.
-      && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')
-      // Except beside a live show: its chat can hold a message that is not sent yet.
-      && !(s.playerExpanded && s.current?.episode.liveStatus);
-  };
+  const free = () => untouched(npub, since);
   if (offer?.note.id === h.id || !free()) return;
   const held = heldNow();
   let item = held && held.item === h.item && held.feed === h.feed ? useApp.getState().current : null;
@@ -209,10 +217,10 @@ async function ask(npub: string, h: NowCopy, since: Since): Promise<void> {
   }
   const song = !!item && playsAsTracks(item.podcast);
   // Not found, or no answer: this device keeps its own item, and looks again next time.
-  // A stream that keeps no place begins at its start, and the card says so.
+  // A stream that keeps no place begins at its start, and the pop-up names no place.
   const here = heldNow();
   const t = item && (canResume(item.episode, item.podcast) || (here?.item === h.item && here.feed === h.feed)) ? startOf(h, song) : 0;
-  setOffer(item && free() && worthAsking(h, here, song) ? { npub, note: h, item, t } : null);
+  setOffer(item && free() && worthAsking(h, here, song) ? { npub, note: h, item, t, since } : null);
 }
 
 /** The item in the player, by the ids of the note, and its place. */
@@ -221,7 +229,7 @@ function heldNow() {
   return current ? { ...idsOf(current), t: positionSec } : null;
 }
 
-/** The yes: the item of the card in the player, at its place, and it plays. In the tap's own
+/** The yes: the item of the offer in the player, at its place, and it plays. In the tap's own
  *  task, with no wait before the play. */
 export function pickUp(): void {
   const o = offer;
@@ -231,9 +239,9 @@ export function pickUp(): void {
   const { note: h, item, t } = o;
   const held = heldNow();
   takePosition(item.episode, item.podcast, t, h.d);
-  // Rendered before the play: an iPhone loses a seek of an element that never played, and
-  // `moveHead` keeps the place for ▶ only while the element is paused (player/start-seek.ts).
-  if (held?.item === h.item && held.feed === h.feed) flushSync(() => app.requestSeek(t));
+  // Rendered before the play: an iPhone can lose a seek of an element that stands still, so the
+  // jump waits for the ▶ below, and the element is silent until it is done (player/start-seek.ts).
+  if (held?.item === h.item && held.feed === h.feed) flushSync(() => app.requestSeek(t, true));
   else {
     app.revealTaken(item);
     storage.liveLast.clear();
@@ -265,9 +273,10 @@ export function startNowSync(loadSearch: string): (() => void) | undefined {
     const key = s.current ? epKey(s.current.episode) : '';
     const before = prev.current ? epKey(prev.current.episode) : '';
     if ((before && key !== before) || (s.isPlaying && !prev.isPlaying) || s.seekReq !== prev.seekReq) touches += 1;
-    // ▶, or another item, is an answer too. Signed out, nobody is asked any more.
+    // ▶ (the lock screen's, under the pop-up), or another item, is an answer too. Before it opened
+    // it is no answer, only a person who is busy. Signed out, nobody is asked any more.
     if (offer && s.identity?.npub !== offer.npub) setOffer(null);
-    else if (offer && ((s.isPlaying && !prev.isPlaying) || (key && before && key !== before))) keepMine();
+    else if (offer && ((s.isPlaying && !prev.isPlaying) || (key && before && key !== before))) { if (opened === offer) keepMine(); else setOffer(null); }
     if (key && key !== before && s.heardForeign && s.heardForeign !== key) useApp.setState({ heardForeign: null });
     if (key && key === before && s.isPlaying) {
       if (played.key !== key) played = { key, sec: 0 };

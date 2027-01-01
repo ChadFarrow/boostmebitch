@@ -127,6 +127,11 @@ export interface ModalShellProps {
    * `z-[60]` and covers it.
    */
   clearsPlayer?: boolean;
+  /**
+   * The dialog opened BY ITSELF, with no press: the card takes the focus and no control does, so
+   * an Enter or a Space that was meant for the page answers nothing. One Tab reaches the first.
+   */
+  focusCard?: boolean;
 }
 
 // `false` on the server and while hydrating, `true` from the first render of a
@@ -177,6 +182,7 @@ export function ModalShell({
   dismissable = true,
   clearsPlayer = true,
   closeButton = false,
+  focusCard = false,
 }: ModalShellProps) {
   const mounted = useIsClient();
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -228,9 +234,9 @@ export function ModalShell({
     if (!(held && held !== card && card.contains(held))) {
       const first = card.querySelector<HTMLElement>(FOCUSABLE);
       const skipX = first?.hasAttribute('data-modal-close') && lastInput !== 'keyboard';
-      (first && !skipX ? first : card).focus({ preventScroll: true });
+      (first && !skipX && !focusCard ? first : card).focus({ preventScroll: true });
     }
-  }, [mounted]);
+  }, [mounted, focusCard]);
 
   // Hand focus back when the dialog closes. The "was focus inside us" test is
   // made in a LAYOUT cleanup: React runs it BEFORE it takes the card out, and a
