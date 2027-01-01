@@ -750,9 +750,13 @@ export async function resolveStreamV4V(
 }
 
 /** The questions of `readPayees` for a list of shows. The ones on the air go first: the relays that
- *  shows name have `MAX_NAMED_RELAYS` places, and BOOST on a planned show can wait. */
+ *  shows name have `MAX_NAMED_RELAYS` places, and BOOST on a planned show can wait. Among those, the
+ *  first person of each show before the second of any: one show with many people does not take all. */
 export const readShowPayees = (shows: readonly Pick<NostrLiveStream, 'status' | 'payees'>[]) =>
-  readPayees([...shows].sort((a, b) => Number(b.status === 'live') - Number(a.status === 'live')).flatMap((s) => s.payees));
+  readPayees(shows
+    .flatMap((s) => s.payees.map((payee, turn) => ({ payee, turn, later: Number(s.status !== 'live') })))
+    .sort((a, b) => a.later - b.later || a.turn - b.turn)
+    .map((x) => x.payee));
 
 /**
  * `resolveStreamV4V`, retried while the read cannot tell.

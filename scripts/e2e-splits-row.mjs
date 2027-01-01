@@ -135,10 +135,12 @@ const modalHeader = () => js(`(() => {
     stamp: (h ?? top)?.querySelector('.stamp')?.innerText.trim() ?? null,
     h3: d.querySelector('h3')?.innerText.trim() ?? null,
     artist: h?.querySelector('[data-boost-artist]')?.innerText.trim() ?? null,
-    shares: h ? [...h.querySelectorAll('[data-boost-shares] li')].map((li) => li.innerText.replace(/\\s+/g, ' ').trim()) : [],
+    // A row's own words, without the line under it that names who shares it.
+    shares: h ? [...h.querySelectorAll('[data-boost-shares] li')].map((li) => li.innerText.replace(li.querySelector('[data-boost-payees]')?.innerText ?? '', '').replace(/\\s+/g, ' ').trim()) : [],
+    payees: h ? [...h.querySelectorAll('[data-boost-payees]')].map((p) => p.innerText.trim()) : [],
     // One line each, nothing pushed past the card: a long name ends in "…".
     sharesFit: h ? [...h.querySelectorAll('[data-boost-shares] li')].every((li) =>
-      li.scrollWidth <= li.clientWidth && li.getBoundingClientRect().height < 2 * parseFloat(getComputedStyle(li).lineHeight)) : null,
+      li.scrollWidth <= li.clientWidth && li.getBoundingClientRect().height - (li.querySelector('[data-boost-payees]')?.getBoundingClientRect().height ?? 0) < 2 * parseFloat(getComputedStyle(li).lineHeight)) : null,
     text: top?.innerText ?? '',
     aboveAmount: !!top && !!field && top.getBoundingClientRect().bottom <= field.getBoundingClientRect().top,
     sendDisabled: [...d.querySelectorAll('button')].find((b) => /^send /i.test(b.innerText.trim()))?.disabled ?? null,
@@ -286,6 +288,11 @@ async function pass(name, metrics, insets) {
       t.equal(`${name} @${s.t}: the header's shares are the row's, with the sats of 100, the song named`, head?.shares,
         [`${s.song}${by ? ` by ${by}` : ''} gets 99% 99 sats`, `${SHOW_TITLE} gets 1% 1 sat`]);
       t.ok(`${name} @${s.t}: each share is one line inside the card`, head?.sharesFit, JSON.stringify(head?.shares));
+      // Who shares the song, in the order of the card under the form.
+      const sharers = (cards?.[0]?.names ?? []).map((n) => n.split('|')[0]);
+      t.ok(`${name} @${s.t}: the line under the song names who shares it, the biggest first`, sharers.length < 2
+        ? head?.payees.length === 0
+        : head?.payees.length === 1 && head.payees[0].startsWith(`${sharers[0]} `) && head.payees[0].includes(sharers[1]), JSON.stringify([head?.payees, sharers]));
     } else {
       t.equal(`${name} @${s.t}: no song in the header`, head?.target, null);
       t.equal(`${name} @${s.t}: the header is the plain BOOST`, head?.stamp, '⚡ BOOST');
