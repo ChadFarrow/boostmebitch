@@ -10,11 +10,13 @@ import type { NostrIdentity, ProfileMetadata } from '@/lib/nostr';
 import { readAuthor, type MakerRead } from './lists/maker-read';
 import { ZapDialog } from './zap-dialog';
 
-export function NoteZap({ person, eventId, identity, onClose }: {
+export function NoteZap({ person, eventId, identity, covered, onClose }: {
   /** Whom the card names (`notePerson`). */
   person: { pubkey: string; npub: string; profile: ProfileMetadata | null };
   eventId: string;
   identity: NostrIdentity;
+  /** Another pay window is on top of this one. */
+  covered?: boolean;
   onClose: () => void;
 }) {
   // Keyed by pubkey, so a read for one person never pays another.
@@ -33,6 +35,7 @@ export function NoteZap({ person, eventId, identity, onClose }: {
       recipient={{ pubkey, npub, name: profile?.display_name || profile?.name, lud16, lud06 }}
       eventId={eventId}
       identity={identity}
+      covered={covered}
       onClose={onClose}
       payeePending={cur.state === 'reading'}
       noAddressText={cur.state === 'unread'

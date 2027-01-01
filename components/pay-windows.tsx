@@ -21,15 +21,16 @@ const NoteZap = dynamic(() => import('./note-zap').then((m) => m.NoteZap), { ssr
 export function PayWindows() {
   const windows = useApp((s) => s.payWindows);
   const close = useApp((s) => s.closePayWindow);
-  return windows.map((w) => {
+  return windows.map((w, i) => {
     const onClose = () => close(w.id);
+    const covered = i < windows.length - 1;
     return (
       // One boundary for each window: one that failed does not hold the next one shut.
       <ErrorBoundary key={w.id} label="Pay window" fallback={<Failed onClose={onClose} />}>
         {w.kind === 'boost' ? (
-          <BoostModal episode={w.episode} podcast={w.podcast} positionSec={w.positionSec} onClose={onClose} />
+          <BoostModal episode={w.episode} podcast={w.podcast} positionSec={w.positionSec} covered={covered} onClose={onClose} />
         ) : (
-          <NoteZap person={w.person} eventId={w.eventId} identity={w.identity} onClose={onClose} />
+          <NoteZap person={w.person} eventId={w.eventId} identity={w.identity} covered={covered} onClose={onClose} />
         )}
       </ErrorBoundary>
     );
@@ -40,8 +41,8 @@ function Failed({ onClose }: { onClose: () => void }) {
   return (
     <ModalShell onClose={onClose} label="This window stopped" className="w-full max-w-sm p-5" closeButton>
       <p className="pr-8 text-sm">
-        This window stopped because of an error. Reload the page to open it again. If you had pressed
-        Send, look in your wallet first: the payment may have gone out.
+        This window stopped because of an error. If you had pressed Send, look in your wallet before
+        you do anything else: the payment may have gone out. Then reload the page to open it again.
       </p>
     </ModalShell>
   );

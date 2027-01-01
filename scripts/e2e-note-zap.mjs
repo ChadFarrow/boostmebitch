@@ -342,9 +342,11 @@ async function shots(name) {
 const openZap = async () => {
   await send('Page.navigate', { url: `${APP}/npub/${lud16Author.npub}` });
   t.ok('the boost note shows, with ⚡ zap', await waitFor(ZAP_ACTION, 45000));
-  t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
+  // Two presses in a row, as a finger does when nothing shows at once.
+  t.ok('⚡ zap opens the dialog', (await js(`(() => { const b = ${ZAP_ACTION}; b.click(); b.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
   const sendBtn = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Send 100 sats')`;
   t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 8000), await js(`${zapDialog}?.innerText`));
+  t.equal('...in one dialog, for two presses', await js(`document.querySelectorAll('[role="dialog"]').length`), 1);
   return sendBtn;
 };
 

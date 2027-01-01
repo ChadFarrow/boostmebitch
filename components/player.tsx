@@ -347,8 +347,6 @@ export function Player() {
   // and came back, blank, for the NEW track once its block arrived (#551). See
   // `boostFollows` below for when the modal still reads `current`.
   const [boostFor, setBoostFor] = useState<{ episode: Episode; podcast: Podcast; positionSec: number } | null>(null);
-  // Send was pressed in it: the window stays, whatever plays (`<BoostModal>` shows the boost as sent).
-  const [boostSent, setBoostSent] = useState(false);
   const [audioErr, setAudioErr] = useState<string | null>(null);
   // Whether the active <video> can enter Picture-in-Picture (the <audio> can't).
   // Recomputed per item and when its picture is known; gates the PiP button.
@@ -2572,7 +2570,6 @@ export function Player() {
     // the song's, and the song ends with the item.
     const on = isLive ? liveTargetSnapshot() : null;
     const own = on?.split && on.guid === episode.guid ? { ...episode, value: on.hostValue ?? undefined } : episode;
-    setBoostSent(false);
     setBoostFor({ episode: own, podcast, positionSec: isLive ? 0 : positionSec });
   };
   // The open modal reads `current` while `current` is still the item it was
@@ -2590,10 +2587,6 @@ export function Player() {
   const boostFollows = !!boostFor && epKey(boostFor.episode) === epKey(episode)
     && (hasValue || boostFor.episode.liveStatus === 'live');
   const boostTarget = boostFollows ? { episode, podcast, positionSec: isLive ? 0 : positionSec } : boostFor;
-  // `<BoostModal>` asserts that somebody is named, so before Send the window needs
-  // that. From the press on it shows what it sent, and stays until it is closed.
-  const boostShown = !!boostTarget
-    && (boostSent || boostGate(boostTarget.episode, boostTarget.podcast).hasValue);
 
   function seekMedia(v: number) {
     // The listener moved the playhead on purpose: licenses a large rewind that
@@ -3561,13 +3554,12 @@ export function Player() {
         />
       )}
 
-      {boostShown && (
+      {boostTarget && (
         <BoostModal
-          episode={boostTarget!.episode}
-          podcast={boostTarget!.podcast}
-          positionSec={boostTarget!.positionSec}
+          episode={boostTarget.episode}
+          podcast={boostTarget.podcast}
+          positionSec={boostTarget.positionSec}
           onClose={() => setBoostFor(null)}
-          onSent={setBoostSent}
         />
       )}
     </>

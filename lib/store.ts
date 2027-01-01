@@ -34,6 +34,10 @@ export type PayWindow =
   | { kind: 'boost'; podcast: Podcast; episode?: Episode; positionSec?: number }
   | { kind: 'zap'; person: { pubkey: string; npub: string; profile: ProfileMetadata | null }; eventId: string; identity: NostrIdentity };
 let payWindowId = 0;
+/** What a pay window is for: two presses of one button give the same one. */
+const payWindowKey = (w: PayWindow) => w.kind === 'zap'
+  ? `zap|${w.eventId}`
+  : `boost|${w.podcast.id}|${w.podcast.podcastGuid ?? ''}|${w.episode ? epKey(w.episode) : ''}`;
 
 /** A listener clip in play — see `AppState.clip`. */
 export interface ClipPlay {
@@ -845,7 +849,8 @@ interface AppState {
   askBlock: (who: { pubkey: string; name: string } | null) => void;
   /** The pay windows that a card or a row of a list opened, drawn by `<PayWindows>` in the layout:
    *  a list changes by itself, and a window inside it went with its row, or with the whole list.
-   *  A list of them: two rows can each read their feed and then open. */
+   *  A list of them: two rows can each read their feed and then open. One for each thing to pay:
+   *  the windows are `dynamic()`, so a second press can come before the first one is drawn. */
   payWindows: (PayWindow & { id: number })[];
   openPayWindow: (w: PayWindow) => void;
   closePayWindow: (id: number) => void;
@@ -2212,7 +2217,8 @@ export const useApp = create<AppState>((set, get) => ({
   blockAsk: null,
   askBlock: (who) => set({ blockAsk: who }),
   payWindows: [],
-  openPayWindow: (w) => set((s) => ({ payWindows: [...s.payWindows, { ...w, id: ++payWindowId }] })),
+  openPayWindow: (w) => set((s) => (s.payWindows.some((o) => payWindowKey(o) === payWindowKey(w))
+    ? s : { payWindows: [...s.payWindows, { ...w, id: ++payWindowId }] })),
   closePayWindow: (id) => set((s) => ({ payWindows: s.payWindows.filter((w) => w.id !== id) })),
   blockedOpen: false,
   setBlockedOpen: (open) => set({ blockedOpen: open }),

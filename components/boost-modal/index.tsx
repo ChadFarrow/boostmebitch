@@ -100,6 +100,8 @@ const NOTE_SIGNER_WAIT_MS = 10_000;
 
 /** A stable empty list, so a show with no block does not re-run the leg memo every render. */
 const NO_RECIPIENTS: ValueRecipient[] = [];
+/** What an open window shows while nobody is named: no rows, and SEND off. */
+const NOBODY: ValueBlock = { type: 'lightning', method: 'keysend', recipients: NO_RECIPIENTS };
 
 /**
  * One pressed boost, as it was SENT — what `retryFailed` pays again and what
@@ -188,10 +190,9 @@ interface Props {
   podcast: Podcast;
   episode?: Episode;       // omit for show-level boosts
   positionSec?: number;    // only meaningful when episode is present
+  /** Another pay window is on top: SEND stays off, and its tap guard starts when that one closes. */
+  covered?: boolean;
   onClose: () => void;
-  /** True from the press of Send; false again when the send stopped before its first leg.
-   *  A parent whose own state can take this window away keeps it while this is true. */
-  onSent?: (sent: boolean) => void;
 }
 
 /**
@@ -243,8 +244,7 @@ export function BoostModal(props: Props) {
   const episode = sentView ? sentView.episode : props.episode;
   const podcast = sentView ? sentView.podcast : props.podcast;
   const positionSec = sentView ? sentView.positionSec : (props.positionSec ?? 0);
-  const { onClose, onSent } = props;
-  useEffect(() => { onSent?.(!!sentView); }, [onSent, sentView]);
+  const { onClose, covered = false } = props;
 
   // The exact set the published note will `p`-tag, from the one function that
   // decides it. MEMOIZED, and that is load-bearing rather than tidiness: this
@@ -521,7 +521,8 @@ export function BoostModal(props: Props) {
   // The SHOW's block — `payableValue`, not `episode?.value ?? podcast.value`.
   // A playlist row's parent is not the container, so the container's block must
   // never stand in for it; see lib/util.ts. Every surface that opens this modal
-  // gates on the same call, so it is non-null off the live path.
+  // gates on the same call, so it opens with somebody named. It can lose them while
+  // it is open: a live show with no block of its own, between two songs.
   //
   // On air it is the block the watcher KEPT (`LiveTarget.hostValue`), never
   // `episode.value`: from <Player> that field already holds the track's block,
@@ -531,7 +532,7 @@ export function BoostModal(props: Props) {
   // gives the track the whole boost, since nobody is left to take the rest.
   const hostValue = liveSplit
     ? liveTarget!.hostValue ?? payableValue({ ...episode!, value: undefined }, podcast) ?? null
-    : payableValue(episode, podcast)!;
+    : payableValue(episode, podcast) ?? null;
   const hostRecipients = hostValue?.recipients ?? NO_RECIPIENTS;
 
   // A <podcast:valueTimeSplit> covering the position this modal opened at
@@ -552,9 +553,8 @@ export function BoostModal(props: Props) {
   const trackSplit = redirect ?? liveSplit;
 
   // The block the primary preview and the primary leg use: the artist's when
-  // redirected or on air, the show's otherwise. Non-null: `trackSplit` has
-  // recipients whenever it is set, and `hostValue` is non-null when it is not.
-  const primaryValue = trackSplit?.value ?? hostValue!;
+  // redirected or on air, the show's otherwise.
+  const primaryValue = trackSplit?.value ?? hostValue ?? NOBODY;
 
   // Both legs, resolved once: the sats, the payees each one reaches, and who it
   // does not. `redirectLegs` (lib/util.ts) is `splitTrackAndHost` composed with
@@ -623,6 +623,8 @@ export function BoostModal(props: Props) {
   // target is not, so a tap landing here would pay the show while the modal was
   // a moment away from promising the artist.
   const resolvingSplit = !liveSplit && active.state === 'loading';
+  // Nobody is named. Not while the payee is being read: that has its own words.
+  const nobody = !primaryValue.recipients.length && !resolvingSplit;
   // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
   // saved default and a wallet, SEND is live the moment the sheet opens, and on
   // a phone it can sit exactly where the BOOST that opened it was (a track
@@ -632,7 +634,7 @@ export function BoostModal(props: Props) {
   // when the payee is KNOWN, and again when it changes: a late correction can
   // do that under a finger that is on its way to SEND (`useActiveSplit`).
   const payee = useMemo(() => windowsKey(trackSplit ? [trackSplit] : []), [trackSplit]);
-  const sendArm = usePayArm(PAY_ARM_MS, !resolvingSplit, payee);
+  const sendArm = usePayArm(PAY_ARM_MS, !resolvingSplit && !nobody && !covered, payee);
   // The heading scrolls away with the sheet, so another payee is said beside SEND too. Not for
   // a live show, whose songs change by themselves.
   const payeeName = trackSplit ? splitTargetLabel(trackSplit) : podcast.title;
@@ -1699,6 +1701,9 @@ export function BoostModal(props: Props) {
           {/* Always there, so a screen reader hears it when it fills. */}
           <p role="status" data-songs-changed className={songsChanged ? 'basis-full text-xs text-bone' : 'sr-only'}>
             {songsChanged && `The podcaster changed the songs. This boost now pays ${payeeName}.`}
+          </p>
+          <p role="status" data-nobody className={nobody ? 'basis-full text-xs text-bone' : 'sr-only'}>
+            {nobody && `${podcast.title} names nobody to pay now.`}
           </p>
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it

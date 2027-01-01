@@ -34,6 +34,8 @@
 //      a show stays on the card when that pass ends.
 //  13. The last show leaves the list while the wallet still has a boost: its window stays, with
 //      the answer, and no window opens by itself when the show comes back.
+//  14. Two presses of one BOOST open one window. Two cards pressed before a window is drawn
+//      open two: SEND of the one below starts its tap guard when the one on top closes.
 // A platform's event cannot be made here (its key is its own): `check:livepayees`.
 //
 // Usage:
@@ -512,6 +514,44 @@ if (section(13, 'The list gets empty while a boost window is open')) {
   await returns();
   t.ok('the show comes back: no window opens by itself', !(await js(`!!${DIALOG}`)), await said());
   t.equal('...and nothing was paid a second time', paid.length - mark, 0);
+}
+
+if (section(14, 'Two presses before a window is drawn')) {
+  const a = person('host14a');
+  const b = person('host14b');
+  for (const [id, e] of relay.events) if (e.kind === 30311) relay.events.delete(id);
+  stream(a, 's14a', { title: 'Fourteen first show', tags: [split(a, 1)] });
+  stream(b, 's14b', { title: 'Fourteen second show', tags: [split(b, 1)] });
+  await wait(150);
+  await open('/live');
+  await js(`localStorage.setItem('bmb:boost_default', '100')`);
+  // The closest box around the button that names a show of this section: its own card.
+  const [first, second] = ['Fourteen first show', 'Fourteen second show'].map((title) => `[...document.querySelectorAll('button[aria-label="Boost this stream"]')].find((b) => { let n = b; while (n && !n.innerText.includes('Fourteen')) n = n.parentElement; return !!n && n.innerText.includes(${JSON.stringify(title)}) && (n.innerText.match(/Fourteen/g).length === 1); })`);
+  t.ok('both cards have a BOOST', await until(`!!(${first}) && !!(${second})`, 30000), await text());
+  const windows = () => js(`document.querySelectorAll('[role="dialog"]').length`);
+  const CLOSE = `.querySelector('button[aria-label="Close"]')`;
+  const armed = (n) => `(() => { const b = [...(document.querySelectorAll('[role="dialog"]')[${n}]?.querySelectorAll('button') ?? [])].find((x) => /^send 100 sats$/i.test(x.textContent.trim())); return !!b && !b.disabled; })()`;
+  await js(`(() => { const b = ${first}; b.click(); b.click(); return 1; })()`);
+  t.ok('two presses of one BOOST: the window opens', await until(armed(0), 15000), await text());
+  t.equal('...one window', await windows(), 1);
+  await js(`document.querySelector('[role="dialog"]')${CLOSE}.click()`);
+  await wait(800);
+  t.equal('...and nothing is under it', await windows(), 0);
+
+  await js(`(() => { const a = ${first}, b = ${second}; a.click(); b.click(); return 1; })()`);
+  t.ok('two cards: SEND of the window on top is ready', await until(armed(1), 15000), await text());
+  await wait(1500);
+  t.equal('...SEND of the one under it is not', await js(armed(0)), false);
+  const ms = await js(`(async () => {
+    const t0 = performance.now();
+    document.querySelectorAll('[role="dialog"]')[1]${CLOSE}.click();
+    while (document.querySelectorAll('[role="dialog"]').length > 1 || !${armed(0)}) { if (performance.now() - t0 > 8000) return -1; await new Promise((r) => setTimeout(r, 20)); }
+    return Math.round(performance.now() - t0);
+  })()`);
+  t.ok('the one on top closes: SEND under it is ready 0.7 s later, not at once', ms >= 650, `${ms} ms`);
+  const left = String(await js(`document.querySelector('[role="dialog"]')?.innerText ?? 'no window'`)).replace(/\s+/g, ' ');
+  t.ok('...and that window is the one of the first card', left.includes('Fourteen first show') && !left.includes('Fourteen second show'), left.slice(0, 300));
+  await js(`localStorage.removeItem('bmb:boost_default')`);
 }
 
 seeder.close();

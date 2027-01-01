@@ -67,6 +67,7 @@ export function ZapDialog({
   noAddressText = "This author has no Lightning address on their Nostr profile, so they can't receive zaps.",
   commentPlaceholder = 'great post',
   payeePending = false,
+  covered = false,
 }: {
   recipient: ZapRecipient;
   identity: NonNullable<ReturnType<typeof useApp.getState>['identity']>;
@@ -88,6 +89,8 @@ export function ZapDialog({
    * caller passes the address the settled read found.
    */
   payeePending?: boolean;
+  /** Another pay window is on top: Send stays off, and its tap guard starts when that one closes. */
+  covered?: boolean;
   commentPlaceholder?: string;
 }) {
   // The zap dialog's OWN saved default (SET AS DEFAULT, below the field),
@@ -154,7 +157,7 @@ export function ZapDialog({
   // its Send is where the opener's finger may still be. Counted from Send's
   // first frame (`canZap`), not the dialog's: it opens before the payee's
   // address is read, and Send appears when the address does.
-  const sendArm = usePayArm(PAY_ARM_MS, canZap);
+  const sendArm = usePayArm(PAY_ARM_MS, canZap && !covered);
 
   async function onZap(press?: { timeStamp?: number }) {
     // A tap inside the guard's window pays nothing, even one the browser
