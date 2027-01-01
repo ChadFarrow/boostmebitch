@@ -790,11 +790,11 @@ const PARTS = {
     const RETRY = buttonWith('/retry note/i', DIALOG);
     t.ok('the boost note refused: RETRY NOTE shows', await waitFor(RETRY, 30000));
     await quiet(6000);
-    note('SEND, the note refused (a first boost, so the wallet choice is saved too)');
+    note('SEND, the note refused (a first boost: the wallet choice waits for SYNC NOW)');
     t.equal('...the note is asked once', signs().filter((k) => k === 1).length, 1);
     t.equal('...no note is on a relay, by any key', arrived.filter((e) => e.kind === 1).length, 0);
     t.ok('...the site key is not asked to post it', !siteSigned.some((p) => p.endsWith('/site-sign')));
-    t.equal('...what went out by itself: the app settings, encrypted', arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content.includes('rail')]), [[30078, 'boostmebitch:settings', false]]);
+    t.equal('...and nothing else is asked or sent: the settings wait for a press', [signs().filter((k) => k !== 1), arrived.length], [[], 0]);
     refuse = () => false; calls.length = 0;
     await click(RETRY);
     t.ok('RETRY NOTE posts it, with your key', await waitFor(`true`) && await (async () => { for (let i = 0; i < 60; i++) { if (onRelay(1, user.pk).length === 1) return true; await wait(250); } return false; })());
@@ -1250,7 +1250,7 @@ const PARTS = {
     t.equal('...and the reading switch of the other page stays as it is', await js(`localStorage.getItem('${key}')`), '0');
     t.equal('...boosts on My feed again, playlists on None, and nothing is picked', [await js(POSTS_SAY), await js(`${POSTING}.querySelector('[data-posts]').dataset.posts`)], [{ top: '', boosts: 'My feed', playlists: 'None' }, 'not-picked']);
     t.equal('...and the press reads, asks and sends nothing', [reads.filter((k) => /^(10000|30078)/.test(k)), asked(), arrived.length], [[], [], 0]);
-    t.ok('...and says so', await js(`/Nothing was sent/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
+    t.ok('...and says what sends them', await js(`/also change on your other devices\\. Press SYNC NOW to send them/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
     t.equal('...the favorites choice stays', await js(`localStorage.getItem('bmb:fav_privacy:${user.npub}')`), 'public');
 
     // Amber: no switch, and the truth.
