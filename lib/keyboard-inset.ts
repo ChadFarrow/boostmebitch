@@ -126,6 +126,20 @@ const VAR = '--kb-inset';
  */
 const MIN_KEYBOARD_PX = 120;
 
+/**
+ * The part of the screen above an open keyboard, or null with none up (or a
+ * pinch-zoomed page). For an overlay that must stay whole while somebody types
+ * (`<ModalShell aboveKeyboard>`): iOS does not shrink `100dvh` for the keyboard,
+ * so a centred card keeps its foot, and its SEND, behind it. The dock asks the
+ * opposite question, which is `startKeyboardInsetSync` below.
+ */
+export function aboveKeyboardBox(): { top: number; height: number } | null {
+  const vv = typeof window === 'undefined' ? null : window.visualViewport;
+  if (!vv || vv.scale > 1 || !raisesKeyboard(document.activeElement)) return null;
+  if (document.documentElement.clientHeight - vv.height < MIN_KEYBOARD_PX) return null;
+  return { top: Math.max(0, Math.round(vv.offsetTop)), height: Math.round(vv.height) };
+}
+
 /** Input types that raise no keyboard — a tap on one must not move the dock. */
 const NON_TEXT_INPUT = new Set([
   'button',
