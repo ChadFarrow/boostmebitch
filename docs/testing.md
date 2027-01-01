@@ -229,7 +229,8 @@ app reads. A replaceable event keeps no history, so **a bug found that way is fo
 in production, on someone else's device too.**
 
 A session touching favorites, mutes, follows or the profile uses these rather than
-a real account.
+a real account. A build with no stage flag is `www`, so `npm run dev` or a preview that is signed in to one writes the
+live settings note of the main site and of Boost Me Buddy by itself, some seconds after a change.
 
 | Command | What it is |
 | --- | --- |

@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { NostrIdentity } from '@/lib/nostr';
 import type { Differs } from '@/lib/nostr/site-settings';
 import { answerMeeting, askAgain, placeElsewhere, siteOn, siteSigner, siteSignerUntested, siteState, siteStateOnServer, startSiteSettings, subscribeSite, syncNow, waitsHere, wouldWait } from '@/lib/nostr/site-settings-run';
-import { SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
+import { IS_ALPHA, SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
 import { timeAgo } from '@/lib/format';
 import { storage, subscribeNostrSettings } from '@/lib/storage';
 import { useApp } from '@/lib/store';
@@ -122,7 +122,7 @@ export function AmountSyncs({ ownAmount }: { ownAmount: boolean }) {
       <p className="text-[11px] text-muted">
         {question ? 'Another device has other settings. This device keeps what you see here until you choose in Settings, Nostr.'
           : ownAmount ? 'What you set for one show stays on this device. The name on streamed payments syncs.'
-            : 'The amounts, which of the two are on, and the name are the same on your other devices. Both amounts off stays on this device. A new amount from there starts when you load the app again; “Anonymous” and “None” start at once.'}
+            : `The amounts, which of the two are on, and the name are the same on your other devices. Both amounts off stays on this device. A new amount from there starts when you load the app again; ${IS_ALPHA ? '“Anonymous” and “None” start' : '“Anonymous” starts'} at once.`}
       </p>
       <WaitsHere npub={storage.npub.get() ?? ''} ownAmount={ownAmount} />
     </div>

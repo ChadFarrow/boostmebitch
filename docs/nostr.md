@@ -2713,8 +2713,8 @@ settings page"). Two switches stop what the app sends AND reads by itself, each 
   Else the change waits. **The row says "not on Nostr yet" from the change until a relay has it**,
   so its text must be true while a send is on its way too. A
   load with nothing to send keeps the fast read, because a new device's favorites wait for it.
-- **A boost with "Don't post" starts no send** (`boostWrites`, `stays`): the wallet that it paid from is
-  marked and kept, and goes out in the note of the next change that is no such boost, or when the switch
+- **A boost with "Don't post" starts no send** (`boostWrites`, `stays`; on a site with a note of its own, so
+  everywhere since 2027-01-01, `held` of that note does this): the wallet that it paid from is marked and kept, and goes out in the note of the next change that is no such boost, or when the switch
   comes on. The row says "not on Nostr yet" for it too. Without the mark a page load would put the old
   wallet back; with a mark that sends, "Don't post" would post an event.
 - **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes

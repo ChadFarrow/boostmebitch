@@ -47,7 +47,7 @@ export const SETTINGS_D_TAG = 'boostmebitch:settings';
 /**
  * The settings of ONE SITE, in a note of its own (docs/nostr.md, "The settings of a site"),
  * null where that is not on. There the rail lives in that note. In the shared one it is then
- * another site's: never applied here, never changed here, and carried as it stands. The
+ * an older version's: never applied here, never changed here, and carried as it stands. The
  * FAVORITES choice stays in the shared note on every site, because the list is one list.
  */
 export const SITE_SETTINGS_D_TAG = SETTINGS_SITE && `${SETTINGS_D_TAG}:${SETTINGS_SITE}`;

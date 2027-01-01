@@ -677,6 +677,11 @@ async function world(section) {
       await phone.press(phone.button("Keep this device's settings"));
       t.ok('"Keep": its own amounts go to the note', await till(() => val(me, 'streamRate') === 10 && val(me, 'zap') === 300, 15000), await phone.said());
       t.equal('...and here nothing changed', await money(), before);
+      await goSettings(phone.js, 'wallet');
+      const amounts = `document.querySelector('[data-stream-syncs]')?.innerText ?? ''`;
+      await till(() => phone.js(amounts), 10000);
+      t.ok('beside the amounts: what another device does, and no choice that this site does not have', /The amounts, which of the two are on/.test(await phone.js(amounts)) && /“None”/.test(await phone.js(amounts)) === (SITE === 'alpha'), await phone.js(amounts));
+      await phone.js(`document.querySelector('[data-stream-syncs]')?.scrollIntoView({ block: 'center' }); 1`); await wait(300); await phone.shot('first-amounts'); await phone.close();
       await mac.front();
       t.ok('the other one, which agreed on no amount but its own, follows that answer', await till(async () => (await mac.ls('bmb:stream_rate')) === '10', 15000), await mac.said());
     },

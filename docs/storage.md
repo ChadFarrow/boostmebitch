@@ -152,7 +152,7 @@ looks or works, which means the same on every device.
 | `bmb:spam_fold`, `bmb:new_badge_off` | |
 | `bmb:fav_view` | One row of controls, one value |
 | `bmb:now_sync:<npub>` | The choice only. It comes on only where the signer answers by itself |
-| `bmb:rail_pref` | On such a site in its own note; the shared note keeps the one of the other sites. It waits like the amounts of streaming |
+| `bmb:rail_pref` | In the site's own note; the shared note keeps the one from before 2027-01-01. It waits like the amounts of streaming |
 
 **2. Syncs in the note that all sites share** (`boostmebitch:settings`): `bmb:fav_privacy:<npub>`, on every
 site, because the favorites list is one list. A site that did not know that it is private could publish it.

@@ -35,9 +35,9 @@ export const WHATS_NEW: readonly WhatsNewEntry[] = [
     lines: [
       'Signed in with Nostr? Your theme, speeds, amounts and boost choices can be the same on all of your devices.',
       'If two devices differ, the app asks which settings to use. Only you can read them.',
-      'Some signers need a press first: SYNC NOW in Settings, Nostr. You can turn it off there too.',
+      'Some signers need a press first: SYNC NOW in Settings, Nostr. You can turn My settings off there too.',
       // Only the newest entry is shown, and the one below is of the same day and about sats.
-      'Streaming sats, also new: per minute or per track, not both. Per track now also pays for the talk between songs.',
+      'Streaming sats is per minute or per track now. If you had both on, it is per minute. Per track also pays that amount for each part of the talk. Change it in Settings, Wallet and payments.',
     ],
   },
   {

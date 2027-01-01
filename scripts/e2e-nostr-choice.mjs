@@ -352,6 +352,8 @@ section(2, 'The choice at the press counts: the picker changes while it pays, an
     }
     await L.closeAll();
   }
+  const where = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.kind === 30078).map((e) => e.tags.find((x) => x[0] === 'd')?.[1]);
+  t.equal('no other private note than the settings of this site went out', [...new Set(where)], [`boostmebitch:settings:${ALPHA ? 'alpha' : 'www'}`]);
 });
 
 section(3, 'BOOST ALL: each song and each share of the show', async (t, L) => {
