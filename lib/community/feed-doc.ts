@@ -46,7 +46,7 @@ const PODCAST_GUID_NAMESPACE = 'ead4c236-bf58-58c6-a2c6-a6b28d128cb6';
 
 /** UUIDv5 of the feed URL minus scheme and trailing slashes. */
 export function communityFeedGuid(feedUrl: string): string {
-  const name = feedUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/+$/, '');
+  const name = feedUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/(^|[^/])\/+$/, '$1');
   const ns = Buffer.from(PODCAST_GUID_NAMESPACE.replace(/-/g, ''), 'hex');
   const h = createHash('sha1').update(ns).update(name, 'utf8').digest();
   h[6] = (h[6]! & 0x0f) | 0x50;
