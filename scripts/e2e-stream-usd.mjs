@@ -93,7 +93,7 @@ const field = () => part('input');
 /** What the control says, all at once: the number and the cost of `unit`'s row, and which rows are on. */
 const view = () => js(`(() => {
   const d = ${TOP} ?? ${WALLET_PAGE}; if (!d) return null;
-  const line = [...d.querySelectorAll('p')].find((p) => /stream|sends|follows|off/i.test(p.textContent) && !/^stream this show$|^streaming sats$/i.test(p.textContent.trim()));
+  const line = d.querySelector('[data-stream-pays]') ?? [...d.querySelectorAll('p')].find((p) => /stream|sends|follows|off/i.test(p.textContent) && !/^stream this show$|^streaming sats$/i.test(p.textContent.trim()));
   return { field: ${field()}?.value ?? null, usd: ${part('[data-stream-usd]')}?.textContent.trim() ?? null,
     on: ['rate', 'track'].filter((u) => d.querySelector('[data-stream-amount="' + u + '"] [role="switch"]')?.getAttribute('aria-checked') === 'true').join(),
     line: line ? line.textContent.replace(/\\s+/g, ' ').trim() : null };
@@ -145,7 +145,7 @@ async function closeDialog() {
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 
 // ---------------------------------------------------------------------------
-section('1. Per show, following the default: the inherited rate and its cost, muted');
+section('1. A show with nothing of its own: the default\'s number and its cost');
 // ---------------------------------------------------------------------------
 t.ok('STREAM opens the per-show control', await openShowDialog());
 let v = await until(async () => { const x = await view(); return x?.usd ? x : null; }, 15000) ?? await view();
@@ -158,7 +158,7 @@ t.ok('...in Castamatic\'s short form', /^≈ USD [\d.,]+\/h$/.test(v.usd ?? ''),
 section('2. Per show, ON: the line and the cost follow every keystroke (the screenshot)');
 // ---------------------------------------------------------------------------
 await tap(`${TOP}.querySelector('button[role="switch"][aria-checked="false"]')`);
-await until(async () => /overriding/.test((await view())?.line ?? ''), 5000);
+await until(async () => /^Streams /.test((await view())?.line ?? ''), 5000);
 await typeInto('2');
 v = await view();
 t.equal('typed "2": the line says 2 before any blur', v.line?.match(/Streams ([\d,]+) sats\/min/)?.[1], '2');
@@ -245,70 +245,39 @@ t.equal('...and 31 is stored', await showRate(), '31');
 await openShowDialog();
 
 // ---------------------------------------------------------------------------
-section('5. Following the default: the numbers and the switches are the default\'s, read-only');
+section('5. "Use default amounts": the default\'s numbers and their cost, in fields that stay open');
 // ---------------------------------------------------------------------------
-// Editable there, a typed number either hid as a bare per-show rate behind
-// "Follows your default", or (as an override) pinned the show ON past a later
-// global OFF from one keystroke. The switch gives a show its own setting.
-const showKeys = async () => Object.keys(JSON.parse(await stored())).filter((k) => /^bmb:stream_[a-z]+:/.test(k));
-const locked = () => js(`(() => { const all = [...${TOP}.querySelectorAll('[data-stream-amount] input, [data-stream-amount] button')]; return all.length === 4 && all.every((e) => e.disabled); })()`);
-async function followingCase(defaultOn) {
-  const word = defaultOn ? 'ON' : 'OFF';
-  await tap(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT')`);
-  await wait(300);
-  v = await view();
-  console.log(`  ${JSON.stringify(v)}`);
-  t.ok(`default ${word}, USE DEFAULT: neither amount and neither switch can be edited`, await locked());
-  t.ok(`...the line says "Follows your default"`, /^Follows your default/.test(v.line ?? ''), v.line);
-  t.ok(`...${defaultOn ? 'and names the default\'s 10 sats/min' : 'streaming off'}`,
-    defaultOn ? /10 sats\/min/.test(v.line ?? '') : /streaming off/.test(v.line ?? ''), v.line);
-  t.equal('...the field shows the default\'s 10, with its cost', [v.field, v.usd], ['10', label('rate', 10)]);
-  t.equal('...and no per-show key is stored', await showKeys(), []);
-  await js(`(() => { const f = ${field()}; f.focus(); })()`);
-  await send('Input.insertText', { text: '7' });
-  await wait(200);
-  t.equal('...typing there changes nothing', [(await view()).field, await showKeys()], ['10', []]);
-}
-// A typed number still in the field when USE DEFAULT is pressed, with no blur
-// (an iOS tap may not blur), then a close with no blur either. Per track, with
-// the DEFAULT also per track at the same amount, so after USE DEFAULT the switches
-// and the number in force are unchanged and nothing else resets the text.
+const ownNumbers = async () => Object.keys(JSON.parse(await stored())).filter((k) => /^bmb:stream_(rate|amount):/.test(k));
+const dead = () => js(`${TOP}.querySelectorAll('[data-stream-amount] :disabled').length`);
+// A typed number still in the field at that press, with no blur (an iOS tap may not blur), then a
+// close with no blur either.
 await only('track');
-await typeInto('100');
-await key('Enter', 'Enter', 13);
-await wait(200);
-await closeDialog();
-await js(`localStorage.setItem('bmb:stream_mode', 'track')`);
-await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
-await openShowDialog();
-t.equal('the show per track at 100, the default per track at 100', [(await view()).on, (await view()).field], ['track', '100']);
 await typeInto('500');
-await js(`[...${TOP}.querySelectorAll('button')].find((b) => b.textContent.trim().toUpperCase() === 'USE DEFAULT').click()`);
+await js(`[...${TOP}.querySelectorAll('button')].find((b) => /^use default amounts$/i.test(b.textContent.trim())).click()`);
 await wait(300);
-t.equal('USE DEFAULT pressed with 500 still in the field: the field shows the default\'s 100', (await view()).field, '100');
-await js(`${TOP}.querySelector('button[aria-label="Close"]').click()`);
-t.ok('...the × closes it with no blur', await until(noDialog, 5000));
-t.equal('...and NOTHING is stored for the show: no per-show amount under "Follows your default"', await showKeys(), []);
-await js(`localStorage.removeItem('bmb:stream_mode')`);
+v = await view();
+t.equal('pressed with 500 still in the field: per track has the default\'s 100, with its cost, and it is still on', [v.on, v.field, v.usd], ['track', '100', label('track', 100)]);
 unit = 'rate';
-await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
-await openShowDialog();
-await followingCase(false);
-await shot('stream-show-following-phone');
+v = await view();
+t.equal('...and per minute the default\'s 10, with its cost', [v.field, v.usd, await dead()], ['10', label('rate', 10), 0]);
+await shot('stream-show-defaults-phone');
 await desktop();
 await wait(500);
-await shot('stream-show-following-desktop');
+await shot('stream-show-defaults-desktop');
 await phone();
 await wait(300);
-await closeDialog();
-// The default ON, written the way the wallet's switch writes it, then a reload
-// so the page reads it.
-await js(`localStorage.setItem('bmb:stream_on', '1')`);
+await js(`${TOP}.querySelector('button[aria-label="Close"]').click()`);
+t.ok('...the × closes it with no blur', await until(noDialog, 5000));
+t.equal('...and the show has no number of its own', await ownNumbers(), []);
+// Nothing of its own, with the default on: a typed number counts at once.
+await js(`(() => { for (const k of Object.keys(localStorage)) if (/^bmb:stream_[a-z]+:/.test(k)) localStorage.removeItem(k); localStorage.setItem('bmb:stream_on', '1'); return 1; })()`);
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await openShowDialog();
-await followingCase(true);
+await typeInto('7');
+v = await view();
+t.equal('a show with nothing of its own: typed 7, and the line and the cost are for 7', [v.field, v.line, v.usd], ['7', 'Streams 7 sats/min on this show.', label('rate', 7)]);
 await closeDialog();
-await js(`localStorage.removeItem('bmb:stream_on')`);
+await js(`(() => { for (const k of Object.keys(localStorage)) if (/^bmb:stream_[a-z]+:/.test(k)) localStorage.removeItem(k); localStorage.removeItem('bmb:stream_on'); return 1; })()`);
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await until(() => js(`!!(${SHOW_MORE})`), 30000);
 
@@ -362,7 +331,7 @@ await wait(2000);
 v = await view();
 console.log(`  ${JSON.stringify(v)}`);
 t.equal('no dollar figure', v.usd, null);
-t.ok('...the rest of the control still works (the show follows the default 25 set in section 6)', v.field === '25' && /^Follows your default/.test(v.line ?? ''), JSON.stringify(v));
+t.ok('...the rest of the control still works (the default 25 of section 6)', v.field === '25' && /^Off, as in Settings/.test(v.line ?? ''), JSON.stringify(v));
 await send('Fetch.disable');
 await closeDialog();
 
@@ -375,8 +344,6 @@ section('8. The player: the active rate carries the same short figure');
 // failed price ask of section 7 is not what this tab remembers.
 await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await openShowDialog();
-// Following, the switch is how the show gets its own setting: ON seeds the
-// default's 25, which the field then shows, editable.
 await tap(`${TOP}.querySelector('button[role="switch"][aria-checked="false"]')`);
 await wait(300);
 await typeInto('25');
