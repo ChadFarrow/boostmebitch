@@ -10,12 +10,13 @@
 //   - "further on wins" looks right and is wrong: a person who went back on purpose would be
 //     moved on again (docs/ui.md tells of the listener who lost an hour to a silent jump);
 //   - a clock that is a day ahead would win every time;
-//   - a pace that slips asks a remote signer hundreds of times an hour.
+//   - a pace that slips asks a remote signer hundreds of times an hour;
+//   - a card that asks when there is nothing to choose, or that moves something before the tap.
 // The wiring (reads, the signer, the player) is `npm run e2e:nowsync`.
 import { readFileSync } from 'node:fs';
 import {
   CLOCK_AHEAD_SEC, MAX_STRIKES, NEW_ITEM_SEC, PACE_SEC, REST_SEC, START_SEC, TAIL_SEC,
-  decide, heardNow, maySend, noteDate, noteText, readNote, saysMore, sendDue, startOf, worthOpening,
+  decide, heardNow, maySend, noteDate, noteText, readNote, saysMore, sendDue, startOf, worthAsking, worthOpening,
 } from '../lib/now-sync.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
@@ -85,6 +86,19 @@ eq('no length known', startOf(heard('a', 900, NOW, { d: 0 }), false), 900);
 eq('a song starts at 0:00, as after a reload', startOf(heard('a', 90, NOW), true), 0);
 eq('the end is news', saysMore(heard('a', 3595, NOW, { end: true }), heard('a', 3590, NOW - 5)), true);
 
+console.log('\n7b. Is there something to choose, so that the card asks');
+const holds = (item, t) => ({ feed: 'feed-1', item, t });
+eq('another item', worthAsking(heard('b', 900, NOW), holds('a', 900), false), true);
+eq('an empty player', worthAsking(heard('b', 900, NOW), null, false), true);
+eq('the same guid in another feed is another item', worthAsking(heard('a', 900, NOW), { ...holds('a', 900), feed: 'feed-2' }, false), true);
+eq('the same item, 15 s apart', worthAsking(heard('a', 900, NOW), holds('a', 900 - START_SEC), false), true);
+eq('...also when the other place is EARLIER', worthAsking(heard('a', 300, NOW), holds('a', 900), false), true);
+eq('the same item at nearly the same place', worthAsking(heard('a', 900, NOW), holds('a', 901 - START_SEC), false), false);
+eq('both in the first seconds', worthAsking(heard('a', 14, NOW), holds('a', 0), false), false);
+eq('the same song: it starts at 0:00 on each device', worthAsking(heard('a', 90, NOW), holds('a', 40), true), false);
+eq('another song', worthAsking(heard('b', 90, NOW), holds('a', 40), true), true);
+eq('it ended there, with nothing after it', [holds('a', 900), holds('b', 900), null].map((h) => worthAsking(heard('b', 3600, NOW, { end: true }), h, false)), [false, false, false]);
+
 console.log('\n8. When a note goes out');
 const due = (x) => sendDue({ stopped: false, mine: here('a', 900, NOW), last: heard('a', 600, NOW - 300), now: NOW, lastTry: NOW - PACE_SEC, resting: false, ...x });
 eq('at the pace', due({}), true);
@@ -130,10 +144,16 @@ eq('the start and the tail are those of lib/resume-position.ts',
   [Number(/RESUME_MIN_SEC = (\d+)/.exec(resume)?.[1]), Number(/TAIL_SEC = (\d+)/.exec(resume)?.[1])], [START_SEC, TAIL_SEC]);
 const run = src('lib/now-sync-run.ts');
 const fn = (name) => run.slice(run.indexOf(`function ${name}(`)).split('\n}\n')[0];
-eq('outside alpha the player is not watched', /if \(!IS_ALPHA\) return;/.test(fn('startNowSync')), true);
-eq('...and nothing is written', /if \(!IS_ALPHA \|\| !listening\) return;/.test(fn('noteHeard')), true);
-eq('outside alpha no switch reads as on', /if \(!IS_ALPHA \|\| kind === 'amber'\) return 'cannot';/.test(src('lib/nostr/now-playing.ts')), true);
-eq('taking an item over starts no sound', /setPlaying|togglePlay|\.play\(|isPlaying: true/.test(run), false);
+eq('on alpha only, by one list', /PLACE_SYNC_SITES: readonly string\[\] = \['alpha'\];\nexport const PLACE_SYNC: boolean = PLACE_SYNC_SITES\.includes\(SITE\);/.test(src('lib/beta.ts')), true);
+eq('off that list the player is not watched', /if \(!PLACE_SYNC\) return;/.test(fn('startNowSync')), true);
+eq('...and nothing is written', /if \(!PLACE_SYNC \|\| !listening\) return;/.test(fn('noteHeard')), true);
+eq('off it no switch reads as on', /if \(!PLACE_SYNC \|\| kind === 'amber'\) return 'cannot';/.test(src('lib/nostr/now-playing.ts')), true);
+const MOVES = /setPlaying|togglePlay|\.play\(|isPlaying: true|takePosition\(|revealTaken|requestSeek|heard\.set\(/;
+eq('before the tap nothing moves: the look only asks', ['look', 'ask', 'keepMine'].map((n) => MOVES.test(fn(n))), [false, false, false]);
+eq('only the tap starts sound', [/setPlaying\(true\)/.test(fn('pickUp')), (run.match(/setPlaying|togglePlay|\.play\(|isPlaying: true/g) ?? []).length], [true, 1]);
+eq('...after the place of a held item is rendered: an iPhone loses a seek once the play was asked for', /flushSync\(\(\) => app\.requestSeek\(t\)\);[\s\S]*setPlaying\(true\)/.test(fn('pickUp')), true);
+eq('...in its own task, or an iPhone refuses it', run.includes('async function pickUp') || /await|\.then\(|setTimeout/.test(fn('pickUp')), false);
+eq('...and there is no card', [/if \(!PLACE_SYNC\) return null;/.test(src('components/other-device-card.tsx')), /\{PLACE_SYNC && <ErrorBoundary label="OtherDeviceCard">/.test(src('app/layout.tsx'))], [true, true]);
 eq('...and never touches the payment code', /v4v/.test(run + src('lib/nostr/now-playing.ts') + src('lib/nostr/quiet-signer.ts')), false);
 const problems = importFreeProblems('lib/now-sync.ts');
 if (problems.length) { failures += 1; console.error(explainImportFree('lib/now-sync.ts', problems)); } else console.log('  ok    lib/now-sync.ts imports nothing');
