@@ -83,14 +83,15 @@ export function OtherDeviceCard() {
       className="!border-2 !border-bolt w-full max-w-sm p-4 flex flex-col !overflow-hidden shadow-2xl motion-safe:animate-pop"
     >
       <div data-other-device={shown.note.id} data-armed={armed} className="min-h-0 flex flex-col gap-4">
-        {/* With large text this part scrolls, the buttons stay in sight, and each row below wraps. */}
+        {/* With large text each row wraps, and on a small phone held upright the art goes (its height
+            is 22 lines or less), so "Left off at" stays in sight. What is still too long scrolls. */}
         <div className="min-h-0 overflow-y-auto overscroll-contain flex flex-wrap items-center gap-3">
           <PodcastCover
             image={episode.image || podcast.image}
             artwork={podcast.artwork}
             title={podcast.title}
             w={320}
-            className="w-[88px] h-[88px] flex-shrink-0 object-cover"
+            className="w-[88px] portrait:w-[clamp(0px,calc((100dvh-22rem)*9),88px)] aspect-square flex-shrink-0 object-cover"
           />
           <div className="min-w-0 flex-[1_1_9rem]">
             <p className="font-display text-lg leading-tight line-clamp-2 break-words">{episode.title}</p>
@@ -99,7 +100,7 @@ export function OtherDeviceCard() {
           </div>
         </div>
         <div className="flex-shrink-0 flex flex-wrap gap-2">
-          <button type="button" className="btn-bolt min-h-[44px] flex-auto" onClick={answer(pickUp)} data-pick-up>Pick back up</button>
+          <button type="button" className="btn-bolt min-h-[44px] flex-auto text-balance" onClick={answer(pickUp)} data-pick-up>Pick back up</button>
           <button type="button" className="btn-ghost min-h-[44px] flex-auto" onClick={answer(keepMine)} data-keep-mine>Cancel</button>
         </div>
       </div>

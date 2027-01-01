@@ -2930,6 +2930,7 @@ PICK BACK UP, the one yellow fill, and CANCEL. It is a `<ModalShell>`. Chad chos
 two steps. A card on the player bar was too quiet: *"it needs to be a little more obvious because … it blends
 in with the site"*. A full yellow pop-up with large art was too loud: *"i like that but its a bit large and in
 your face"*. The middle of the screen, the dimmed page and the line make it stand out, not its size.
+With 200% text on a small phone the art goes, so the place stays in sight.
 - **It opens by itself, so it must take no tap that was meant for the page.** It waits for 0.7 s with no
   touch, key or wheel (5 s while a text field has the focus), and until no window and no menu is open and no text stands unsent in a box (a chat message). The
   full-screen player is no reason to wait, it opens over it (Chad: *"it should just be like right in the middle
