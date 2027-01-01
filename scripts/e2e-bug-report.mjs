@@ -286,7 +286,7 @@ const typed = async (text) => js(`(async () => {
   setter.call(ta, ${JSON.stringify(text)}); ta.dispatchEvent(new Event('input', { bubbles: true }));
   await new Promise((r) => setTimeout(r, 300));
   const alert = dlg.querySelector('[role="alert"]')?.textContent ?? null;
-  const btn = [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent));
+  const btn = [...dlg.querySelectorAll('button')].find((b) => /^Send$/.test(b.textContent.trim()));
   return { alert, disabled: !!btn?.disabled };
 })()`);
 for (const [label, text, word] of [
@@ -349,7 +349,7 @@ const STUB = `(() => {
 })()`;
 const pressSend = (dialog) => js(`(async () => {
   const dlg = ${dialog};
-  [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent)).click();
+  [...dlg.querySelectorAll('button')].find((b) => /^Send$/.test(b.textContent.trim())).click();
   for (let i = 0; i < 40 && !window.__bmbSent.length; i++) await new Promise((r) => setTimeout(r, 100));
   await new Promise((r) => setTimeout(r, 400));
   const thanks = [...document.querySelectorAll('[role="dialog"] h2')].some((h) => /Thank you/.test(h.textContent));
@@ -375,7 +375,7 @@ const SHOTS = process.env.SHOTS;
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const shoot = async (p, name) => {
   if (!SHOTS) return;
-  const { data } = await p.send('Page.captureScreenshot', { format: 'png' });
+  const { data } = (await p.send('Page.captureScreenshot', { format: 'png' })).result;
   writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data, 'base64'));
 };
 // The keyboard is faked at its source only, before the app's own code runs.
@@ -412,17 +412,22 @@ const lookJs = `(() => {
     return r.width < 24 || r.height < 24;
   }).map((e) => e.textContent.trim().slice(0, 30));
   const vv = window.visualViewport;
-  const see = (e) => { const r = e.getBoundingClientRect(); return r.top >= vv.offsetTop && r.top >= d.top && r.bottom <= vv.offsetTop + vv.height + 0.5; };
-  const send = [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent));
+  const foot = dlg.querySelector('[data-report-foot]').getBoundingClientRect();
+  // Seen whole: on the screen above the keyboard, in the card, and not behind the sticky foot.
+  const see = (e, end = foot.top) => { const r = e.getBoundingClientRect(); return r.top >= Math.max(vv.offsetTop, d.top) && r.bottom <= Math.min(end, vv.offsetTop + vv.height) + 0.5; };
+  const x = dlg.querySelector('[data-modal-close-glyph]').getBoundingClientRect();
+  const words = document.createRange(); words.selectNodeContents(dlg.querySelector('h2'));
+  const send = [...dlg.querySelectorAll('button')].find((b) => /^Send$/.test(b.textContent.trim()));
   return {
     small,
     sideways: Math.max(dlg.scrollWidth - dlg.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    title: see(dlg.querySelector('h2')), box: see(dlg.querySelector('textarea')), send: see(send),
+    title: see(dlg.querySelector('h2')), box: see(dlg.querySelector('textarea')), send: see(send, d.bottom),
+    clearOfX: [...words.getClientRects()].every((r) => r.right <= x.left || r.top >= x.bottom || r.bottom <= x.top),
     caret: document.activeElement === dlg.querySelector('textarea'),
   };
 })()`;
 const PHONE = { width: 390, height: 844, mobile: true };
-const fine = { small: [], sideways: 0, title: true, box: true, send: true };
+const fine = { small: [], sideways: 0, title: true, box: true, send: true, clearOfX: true };
 for (const [name, where, caret] of [
   ['phone', PHONE, false],
   ['phone-light', { ...PHONE, theme: 'light' }, false],
@@ -433,7 +438,6 @@ for (const [name, where, caret] of [
   await openFresh(where);
   await shoot(page, name);
   const look = await js(lookJs);
-  // At 200% text the window is taller than a phone: SEND stays, the box scrolls.
   t.equal(`${name}: title, box and SEND on the screen, 24x24 targets, nothing sideways, caret ${caret ? 'in the box' : 'waits for a tap'}`,
     look, { ...fine, caret });
 }
@@ -441,16 +445,19 @@ for (const [name, where, height, top] of [
   ['keyboard', PHONE, 430, 0],
   ['keyboard-scrolled', PHONE, 430, 120],
   ['keyboard-small-phone', { width: 375, height: 667, mobile: true }, 340, 0],
+  ['keyboard-text200', { ...PHONE, text: 2 }, 430, 0],
 ]) {
   await openFresh(where);
   await js(`(${DIALOG}).querySelector('textarea').focus(); window.__keyboard(${height}, ${top})`);
   await wait(400);
   await shoot(page, name);
-  t.equal(`${name}: with the keyboard up, the title, the whole box and SEND are above it`, await js(lookJs), { ...fine, caret: true });
+  // At 200% text the window is taller than that: the box is scrolled to, and the title goes.
+  t.equal(`${name}: with the keyboard up, ${where.text ? '' : 'the title, '}the whole box and SEND are above it`,
+    await js(lookJs), { ...fine, title: !where.text, caret: true });
   await js(`(${DIALOG}).querySelector('textarea').blur(); window.__keyboard(null)`);
   await wait(400);
   t.equal(`...and the window has the whole screen again when it goes`,
-    await js(`(${DIALOG}).parentElement.getBoundingClientRect().height === innerHeight`), true);
+    await js(`getComputedStyle((${DIALOG}).parentElement).paddingBottom`), where.text ? '32px' : '16px');
 }
 await openFresh(PHONE);
 await js(`(${DIALOG}).querySelector('input[type="checkbox"]').click()`);
@@ -573,7 +580,7 @@ for (const [who, phone, label] of [[A, true, 'A (profile name), phone'], [B, fal
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
     setter.call(ta, 'e2e: signed-in report'); ta.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 300));
-    [...dlg.querySelectorAll('button')].find((x) => /Send report/.test(x.textContent)).click();
+    [...dlg.querySelectorAll('button')].find((x) => /^Send$/.test(x.textContent.trim())).click();
     for (let i = 0; i < 40 && !window.__bmbSent.length; i++) await new Promise((res) => setTimeout(res, 100));
     await new Promise((r) => setTimeout(r, 400));
     [...document.querySelectorAll('[role="dialog"] button')].find((x) => x.textContent.trim() === 'Done')?.click();

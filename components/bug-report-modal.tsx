@@ -159,7 +159,8 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
       className="w-full max-w-md scroll-pb-24"
     >
       <div className="p-5 pb-1">
-        <h2 className="font-display text-xl mb-2">Report a bug</h2>
+        {/* `pr-6`: at 200% text the title wraps beside the ×, not under it. */}
+        <h2 className="font-display text-xl mb-2 pr-6">Report a bug</h2>
         <p id="bug-report-public" className="text-sm text-bone/80 leading-relaxed">
           Reports are <strong>public</strong>, so leave out keys and anything private.
         </p>
@@ -168,7 +169,7 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
           <span className="block text-xs font-mono uppercase tracking-wide text-muted mb-1">What happened?</span>
           <textarea
             className="input resize-y"
-            rows={4}
+            rows={3}
             maxLength={MAX_ANSWER_CHARS}
             value={happened}
             placeholder="I pressed BOOST and…"
@@ -251,17 +252,19 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
       </div>
 
       {/* A direct child of the card, and sticky: on a phone with the keyboard
-          up, the box and SEND are both on the screen (`aboveKeyboard`). */}
-      <div className="sticky bottom-0 bg-ink px-5 pt-3 pb-5">
+          up, the box and SEND are both on the screen (`aboveKeyboard`). Its
+          space is px and its buttons compact, so at 200% text it stays one row
+          and does not cover the box. */}
+      <div data-report-foot className="sticky bottom-0 bg-ink px-[20px] pt-[12px] pb-[20px]">
         {status.kind === 'failed' && (
           <p role="alert" className="mb-3 text-sm text-nostr">{status.message}</p>
         )}
-        <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={sending} className="btn-ghost">
+        <div className="flex flex-wrap justify-end gap-[8px]">
+          <button type="button" onClick={onClose} disabled={sending} className="btn-ghost btn-compact min-h-[44px]">
             Cancel
           </button>
-          <button type="button" onClick={onSend} disabled={blocked} className="btn disabled:opacity-40">
-            {sending ? 'Sending…' : 'Send report'}
+          <button type="button" onClick={onSend} disabled={blocked} className="btn btn-compact min-h-[44px] disabled:opacity-40">
+            {sending ? 'Sending…' : 'Send'}
           </button>
         </div>
       </div>

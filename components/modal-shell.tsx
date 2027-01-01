@@ -134,8 +134,8 @@ export interface ModalShellProps {
    */
   focusCard?: boolean;
   /**
-   * While a phone's keyboard is up, the overlay is only the part of the screen above it, so the
-   * card ends there and scrolls inside itself. For a window whose point is typing: give its
+   * While a phone's keyboard is up, the card has only the part of the screen above it, and
+   * scrolls inside itself. For a window whose point is typing: give its
    * buttons a sticky foot, and they stay in reach.
    */
   aboveKeyboard?: boolean;
@@ -208,6 +208,11 @@ function useAboveKeyboard(active: boolean): { top: number; height: number } | nu
       document.removeEventListener('focusout', schedule);
     };
   }, [active]);
+  // The card is shorter now: what is typed in may have gone under its edge.
+  const height = box?.height;
+  useEffect(() => {
+    if (height) document.activeElement?.scrollIntoView({ block: 'nearest' });
+  }, [height]);
   return box;
 }
 
@@ -388,8 +393,12 @@ export function ModalShell({
     // so a press on it still has the overlay as its target and closes.
     <div
       className={`fixed inset-x-0 top-0 h-[100dvh] ${OVERLAY_Z} bg-ink/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] ${clearsPlayer ? "after:content-[''] after:block after:shrink-[999] after:h-[calc(7rem-max(1rem,env(safe-area-inset-bottom)))]" : ''}`}
-      // The keyboard covers the home bar, so no inset is paid above it.
-      style={keyboardBox ? { ...keyboardBox, paddingBottom: '0.5rem' } : undefined}
+      // Padding, not a shorter overlay: the page behind stays dimmed while the keyboard moves. The
+      // keyboard covers the home bar, so no bottom inset is paid above it.
+      style={keyboardBox ? {
+        paddingTop: `calc(${keyboardBox.top}px + max(1rem, env(safe-area-inset-top)))`,
+        paddingBottom: `calc(100dvh - ${keyboardBox.top + keyboardBox.height}px + 0.5rem)`,
+      } : undefined}
       // A backdrop click closes, but only when the press STARTED on the
       // backdrop. Without the target check, dragging to select text inside the
       // card and releasing outside it would close the modal mid-sentence.
