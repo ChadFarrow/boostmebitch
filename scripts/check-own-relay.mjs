@@ -70,6 +70,7 @@ const MAY = {
   'lib/nostr/profile.ts': 'the names in an outage come from the read index',
   'app/privacy/page.tsx': 'says it',
   'app/llms.txt/route.ts': 'says it',
+  'lib/site-features.ts': 'says whether a site has it, not its address',
 };
 const files = {};
 for (const dir of ['app', 'components', 'lib', 'services/nostr-index/src']) {

@@ -166,7 +166,7 @@ same word as in the boostagram: both read `actionFor`.
 
 Parked since 2026-12-06 (Chad: *"just remove it from the UI and stuff, but definitely keep the
 code"*; 2026-12-11: *"stop the 3369/33369 events for now"*). **The one switch is
-`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`** (`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set
+`STREAM_RECEIPTS_OFFERED` in `lib/stream-receipts-flag.ts`** (`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set
 on no deploy). A build without it shows no switch and publishes no total. It KEEPS a stored opt-in
 (`bmb:stream_receipts`, `bmb:stream_summaries`) and does not read it (Chad, 2026-12-12: *"keep the
 stored choices"*), **so an old yes does not turn the quiet record on**. In a build with the

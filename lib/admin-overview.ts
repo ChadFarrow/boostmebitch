@@ -16,6 +16,7 @@ import { adminPiStates, piNotifyOn } from '@/lib/community/pi-notify';
 import { podpingTarget } from '@/lib/community/podping-notify';
 import { adminListClips } from '@/lib/community/clip-store';
 import { ircGatewayOk } from '@/lib/irc/shows';
+import { STREAM_RECEIPTS_OFFERED } from '@/lib/stream-receipts-flag';
 import type { AdminSectionId } from '@/lib/admin-sections';
 
 export interface AdminSwitch {
@@ -50,7 +51,7 @@ function switches(): AdminSwitch[] {
     { name: 'NEXT_PUBLIC_CLIPS', what: 'Listener clips', on: CLIPS_ON },
     { name: 'NEXT_PUBLIC_CLIP_EVENTS', what: 'Send clips to Nostr', on: CLIP_EVENTS_ON },
     { name: 'NEXT_PUBLIC_IRC_GATEWAY_URL', what: 'IRC chat on live shows', on: ircGatewayOk(process.env.NEXT_PUBLIC_IRC_GATEWAY_URL) },
-    { name: 'NEXT_PUBLIC_STREAM_RECEIPTS', what: 'Streaming receipts on Nostr', on: process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1' },
+    { name: 'NEXT_PUBLIC_STREAM_RECEIPTS', what: 'Streaming receipts on Nostr', on: STREAM_RECEIPTS_OFFERED },
   ];
 }
 
