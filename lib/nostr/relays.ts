@@ -23,7 +23,7 @@ import { OWN_RELAY } from '../beta';
 // one is a socket, while the cost of carrying a dead one is five seconds a stage.
 //
 // NOT `relay.onlyboosts.social` or `chadf.nostr1.com`: they get boost notes only, and the
-// first one the queue too (boost-relay.ts, pinned by `check:boostrelay`), and the boost reads ask the first one
+// first one the queue and the quiet records (3369) too (boost-relay.ts, pinned by `check:boostrelay`), and the boost reads ask the first one
 // by themselves (`askBoostRelay`, discover.ts).
 // NOT `OWN_RELAY` (lib/beta.ts): it stands beside this list too (own-relay.ts, `check:ownrelay`).
 export const DEFAULT_RELAYS = [
