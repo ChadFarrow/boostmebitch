@@ -2,7 +2,7 @@
 
 // Asking a signer with NOBODY AT THE SCREEN, for the four things that may do so: the now-playing
 // note (now-playing.ts), the synced queue (queue-list.ts) and the clip bookmarks
-// (bookmark-list.ts), all ALPHA ONLY, and the settings of a site (site-settings-note.ts). The first
+// (bookmark-list.ts), these two ALPHA ONLY, and the settings of a site (site-settings-note.ts). The first
 // three have a switch of their own, off until the person turns it on; the fourth has "App settings". A yes for one is no yes for another.
 // docs/claude-reference/signer-rules.md: nothing else ASKS with this file. The record of a streamed payment
 // (quiet-record-run.ts) has other rules, `maySignNow`, and takes only `signerKind` and `signerIsThere`.

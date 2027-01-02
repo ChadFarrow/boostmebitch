@@ -54,7 +54,7 @@ let nowSyncTest = 0;
 export const stopNowSyncTest = () => { nowSyncTest += 1; };
 
 /**
- * "Keep my place on my other devices" (alpha only). It comes on only after the signer
+ * "Keep my place on my other devices". It comes on only after the signer
  * answered by itself (`testSigner`): `said` is what that test found. A press during the test
  * stops it.
  */
