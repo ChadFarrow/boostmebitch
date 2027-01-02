@@ -44,9 +44,11 @@ const config: Config = {
           '0%,100%': { opacity: '1' },
           '50%': { opacity: '0.4' },
         },
+        pop: { from: { opacity: '0', transform: 'scale(0.94)' } },
       },
       animation: {
         bolt: 'pulse_bolt 1.4s ease-in-out infinite',
+        pop: 'pop 180ms ease-out',
       },
     },
   },

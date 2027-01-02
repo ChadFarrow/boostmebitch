@@ -43,6 +43,7 @@ import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
+import { STREAM_RECEIPTS_OFFERED } from './stream-receipts-flag';
 // An import-free leaf (`check:sitesettings`).
 import { readRecord, type SiteRecord } from './nostr/site-settings';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
@@ -151,8 +152,9 @@ export type SyncedSettingsField = 'railPref' | 'favPrivacy';
  *  `stays`: made by a boost with "Don't post" (`boostWrites`), so it starts no send of its own. */
 export interface WaitingSetting { at: number; was: string | null; stays?: true }
 export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
-/** One version of the now-playing note (`storage.nowCopy`): the event, and what it says. */
-export interface NowCopy extends Heard { id: string; created_at: number }
+/** One version of the now-playing note (`storage.nowCopy`): the event, and what it says.
+ *  `kept`: the person was asked about this one and kept what is here, so it is not asked again. */
+export interface NowCopy extends Heard { id: string; created_at: number; kept?: true }
 /** What waits for the relays in the synced queue (`storage.queueLog`). `turn`: the switch was
  *  pressed on and no relay has that yet. `staleSince`: since when each read was an old copy. */
 export interface QueueLog { log: Change[]; turn: 'on' | null; staleSince: number | null }
@@ -178,7 +180,7 @@ const KEYS = {
   nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
-  nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
+  nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end?, kept? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). `kept`: the person kept what is here, so this note is not asked about again; the next note has no such mark. Removed at sign-out.
   bookmarkSyncPrefix: 'bmb:bookmark_sync', // + ':<npub>' — "Sync my bookmarks" (alpha only): the values of `nowSyncPrefix`, absent = OFF, the default. While it is there, whatever its value, the account has a bookmark list of its own. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   bookmarkCopyPrefix: 'bmb:bookmark_copy', // + ':<npub>' — { id, created_at, text }: the newest bookmark list on Nostr that this device sent or opened, in plain text. Gone when the switch goes off. Not evictable: without it the signer opens the list again.
   queueSyncPrefix: 'bmb:queue_sync', // + ':<npub>' — "Sync my queue" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, 'press' = on, but only a press on SYNC QUEUE asks the signer (Amber, or a signer that asks each time), absent = OFF, the default. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
@@ -192,9 +194,9 @@ const KEYS = {
   ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
   askedGone: 'bmb:asked_gone', // string[] — the addresses (`<kind>:<pubkey>:<d>`) of clips and playlists that somebody asked to remove here and that no relay removed yet. After an outage the app does not hand these to the other relays (lib/nostr/clips.ts, playlists.ts). Only on a site that uses the app's own relay. Not evictable.
   listSeenPrefix: 'bmb:list_seen', // + ':<pubkey>:<kind>[:<d>]' — { id, created_at }: the newest version of a list on Nostr that this device saw, for the lists that also live on the app's own relay (lib/nostr/own-list.ts). An older copy there is then no answer. No content, so it stays after a sign-out. Not evictable: without it an old copy can come back while the other relays are down.
-  siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
-  siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
-  siteOwner: 'bmb:site_owner', // alpha only: the npub last signed in here, whose settings the device-wide keys hold. Another account never sends them as its own. Not evictable.
+  siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts): the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
+  siteOwner: 'bmb:site_owner', // the npub last signed in here, whose settings the device-wide keys hold. Another account never sends them as its own. Not evictable.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
@@ -277,7 +279,7 @@ const KEYS = {
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
-  streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
+  streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "as the global switch", and so does '-', which says that the show has a number of its own (`setShowRate`); an explicit '0' means "never stream this show" and outranks the global switch.
   streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamRecordAs: 'bmb:stream_record_as', // + ':<npub>' or ':guest' — 'self' | 'site' | 'none': who signs the public record of a streamed payment ("Streamed sats" on Settings › Nostr, alpha only). Absent = not chosen yet, which sends nothing. Per account and per device: a user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   streamRecord: 'bmb:stream_record',   // + ':<id>' — one public record (kind 3369) of a streamed payment that waits for the signer or for a relay (lib/nostr/quiet-record.ts). Gone when it is sent, when the choice changes, and after 7 days. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
@@ -750,7 +752,7 @@ function safeSet(key: string, value: string): boolean {
 }
 
 /**
- * The synced settings of a site (lib/nostr/site-settings-run.ts, alpha only) hear of each
+ * The synced settings of a site (lib/nostr/site-settings-run.ts) hear of each
  * write HERE, the one place that every setter passes, so a new control cannot forget it. It
  * gets the key and reads the value back through the typed accessor. Nobody else listens, and
  * with no listener nothing happens.
@@ -968,6 +970,10 @@ function readMode(key: string): StreamMode | null {
   return readStreamMode(safeGet(key));
 }
 
+/** `bmb:stream_on:<show>` of a show that has a number of its own and no ON or OFF: `readOn` says
+ *  null, also in a build from before it. One character, so it fits where a '1' stood on a full disk. */
+const NO_SWITCH = '-';
+
 /** Read an on/off flag: true, false, or null for "no opinion recorded". */
 function readOn(key: string): boolean | null {
   const v = safeGet(key);
@@ -1133,8 +1139,7 @@ function collapsedKeys(key: string) {
  *
  * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
  * was: the switches on the settings page (Nostr, and Wallet and payments),
- * and the publishing behind them. Written as the literal
- * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
+ * and the publishing behind them. It is read in `lib/stream-receipts-flag.ts`.
  * This is the ONE switch: nothing else needs to change.
  *
  * While parked, `streamReceipts.get()` and `streamSummaries.get()` answer
@@ -1146,7 +1151,7 @@ function collapsedKeys(key: string) {
  * reads ignore them (Chad, 2026-12-12: "keep the stored choices, remove the
  * clean-up"). A build that offers the feature again reads them back as stored.
  */
-export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+export { STREAM_RECEIPTS_OFFERED };
 
 /**
  * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
@@ -2426,7 +2431,7 @@ export const storage = {
       if (left.length) safeSet(KEYS.askedGone, JSON.stringify(left)); else safeRemove(KEYS.askedGone);
     },
   },
-  /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
+  /** The synced settings of this site, for one account (lib/nostr/site-settings.ts). */
   siteSettings: {
     get: (npub: string): SiteRecord => readRecord(safeGet(`${KEYS.siteSettingsPrefix}:${npub}`)),
     set: (npub: string, r: SiteRecord): boolean => {
@@ -2814,7 +2819,18 @@ export const storage = {
   /**
    * Streaming settings — on/off, the per-minute rate, the unit, and the per-track
    * amount. Two scopes, resolved by `resolveStreamPlan` in
-   * lib/v4v/streaming.ts: a per-show override wins over the global rate.
+   * lib/v4v/streaming.ts: what a show has of its own wins over the global one.
+   *
+   * **The four are kept apart at show scope too** (Chad, 2027-01-01). A show with its own number
+   * or its own pick still goes on and off with the global switch, until the person presses the
+   * switch of that show. Until then a number needed the show's own ON, so the window of a show
+   * that followed the default was locked: one typed digit would have pinned it ON past a later
+   * global OFF (security review of #941).
+   *
+   * **What equals the default is the default:** a number or a pick that a person gives a show and
+   * that is the default's too is not stored, so a later change of the default reaches the show,
+   * as its window says ("Both numbers are your default amounts"). Only "both amounts off" is
+   * always stored: an OFF must not go away with a later ON in Settings.
    *
    * **The rate and the on/off switch are separate keys.** The control is a
    * toggle plus a number, and a user who switches streaming off must get their
@@ -2824,11 +2840,11 @@ export const storage = {
    * negatives as corruption, so overloading the sign fights the rule that a
    * corrupt value must read as off.)
    *
-   * **`getShow` stays tri-state, and that is load-bearing.** Absent means "no
-   * opinion — follow the global rate"; `0` means "never stream this show" and
-   * must survive the global rate being raised later. It is now DERIVED from the
-   * per-show on/off flag rather than from a magic zero, so the rule is
-   * structural instead of conventional.
+   * **`getShow` stays tri-state, and that is load-bearing.** `null` means
+   * "nothing of its own counts — take the global answer"; `0` means "never
+   * stream this show" and must survive the global switch going on later. It is
+   * DERIVED from the per-show on/off flag rather than from a magic zero, so the
+   * rule is structural instead of conventional.
    *
    * Both scopes read the number through `saneRate`, so a corrupted key degrades
    * to off rather than to an unbounded spend. The cap is deliberately low —
@@ -2850,20 +2866,22 @@ export const storage = {
     getRemembered: (): number =>
       saneRate(safeGet(KEYS.streamRate)) ?? DEFAULT_STREAM_RATE_PER_MIN,
     /**
-     * How many shows carry an explicit `on` override.
+     * How many shows stream by a setting of their own, whatever the default says now. Zero is the
+     * one answer that lets a screen say "nothing streams" about the default.
      *
-     * The global switch cannot promise "nothing is sent" — a per-show override
-     * outranks it by design (that's the whole point of the tri-state), so a
-     * global control reading OFF while a show streams in the background is
-     * telling the user something false about their own money. This is what
-     * lets it say so instead. Counts only explicit `'1'`; a show following the
-     * global rate is already covered by the switch itself. One with both amounts
-     * off is not counted: it streams nothing.
+     * A show that somebody turned ON counts, unless its amounts are both off. So does one with its
+     * own pick and no switch, **while the main switch is on and both default amounts are off**:
+     * then its pick is what makes it stream. With the main switch off such a show stops, and with
+     * an amount on, the default's line says already that shows stream.
+     *
+     * `mainOn`: as if the main switch stood there, for a line that says what a press on it starts.
      */
-    showsExplicitlyOn: (): number => {
-      const prefix = `${KEYS.streamOn}:`;
-      return safeKeys().filter((k) => k.startsWith(prefix) && safeGet(k) === '1'
-        && storage.streaming.getEffectiveMode(k.slice(prefix.length)) !== 'none').length;
+    showsExplicitlyOn: (mainOn: boolean = storage.streaming.isOn()): number => {
+      const withOwn = (name: string) => safeKeys().filter((k) => k.startsWith(`${name}:`)).map((k) => k.slice(name.length + 1));
+      const byPick = mainOn && storage.streaming.getMode() === 'none'
+        ? withOwn(KEYS.streamMode).filter((show) => storage.streaming.getShowOn(show) !== false) : [];
+      return [...new Set([...withOwn(KEYS.streamOn).filter((show) => storage.streaming.getShowOn(show)), ...byPick])]
+        .filter((show) => storage.streaming.getEffectiveMode(show) !== 'none').length;
     },
     /**
      * Flip the global switch. Turning it on with nothing remembered seeds the
@@ -2886,58 +2904,67 @@ export const storage = {
     },
 
     /**
-     * The SHOW EFFECTIVE rate. null = no override, follow the global rate;
-     * 0 = never stream this show, outranking the global rate.
+     * The SHOW EFFECTIVE rate. null = nothing of its own counts now, take the global
+     * answer; 0 = never stream this show, outranking the global switch. A show with a
+     * number and no ON or OFF of its own goes on and off with the global switch.
      */
     getShow: (showKey: string): number | null => {
       if (!showKey) return null;
-      const on = readOn(`${KEYS.streamOn}:${showKey}`);
-      if (on === null) return null;
+      const on = storage.streaming.getShowOn(showKey);
       if (on === false) return 0;
-      // Explicitly on with no number of its own falls back to the remembered
-      // global rate — "on" must never silently mean "off". setShowOn seeds a
-      // number when the user flips a show on, so this only catches a
-      // hand-edited or half-written key, but the UI resolves the same way and
-      // the two must not be able to disagree about what is being spent.
-      return saneRate(safeGet(`${KEYS.streamRate}:${showKey}`))
-        ?? saneRate(safeGet(KEYS.streamRate))
-        ?? DEFAULT_STREAM_RATE_PER_MIN;
+      if (on === null) return storage.streaming.isOn() ? storage.streaming.getShowRemembered(showKey) : null;
+      return storage.streaming.getEffectiveRate(showKey);
     },
-    /** null = this show has no opinion. */
+    /** This show's own ON or OFF. null = it has none, and goes with the global switch. */
     getShowOn: (showKey: string): boolean | null =>
       showKey ? readOn(`${KEYS.streamOn}:${showKey}`) : null,
-    /** null = nothing remembered for this show. */
-    getShowRemembered: (showKey: string): number | null =>
-      showKey ? saneRate(safeGet(`${KEYS.streamRate}:${showKey}`)) : null,
     /**
-     * `true`/`false` write an explicit per-show opinion; `null` clears EVERY
-     * show key so the show goes back to following the global settings. Clearing
-     * all of them matters — an invisible per-show number or unit left behind
-     * would ambush the user the next time they flipped that show on, and the
-     * unit is the worse of the two: 100 means something very different per
-     * minute than it does per track.
+     * The per-minute number of this show alone; null = it has none.
+     *
+     * **A number with no `stream_on` key beside it does not count.** Builds from before
+     * 2026-12-16 let a person type one while the show followed the default, and no build
+     * ever paid it: it must not start to with an update. `setShowRate` writes that key.
+     */
+    getShowRemembered: (showKey: string): number | null =>
+      showKey && ['1', '0', NO_SWITCH].includes(safeGet(`${KEYS.streamOn}:${showKey}`) ?? '') ? saneRate(safeGet(`${KEYS.streamRate}:${showKey}`)) : null,
+    /** The per-minute number in force, on or off: show → global → default, the chain of
+     *  `getEffectiveAmount`, so "on" can never resolve to no number. */
+    getEffectiveRate: (showKey?: string | null): number =>
+      (showKey ? storage.streaming.getShowRemembered(showKey) : null) ?? storage.streaming.getRemembered(),
+    /**
+     * `true`/`false` write this show's own ON or OFF; `null` takes it away, so the show goes
+     * with the global switch again. Its numbers and its pick stay: they have their own keys.
      */
     setShowOn: (showKey: string, on: boolean | null) => {
       if (!showKey) return;
       const onKey = `${KEYS.streamOn}:${showKey}`;
-      const rateKey = `${KEYS.streamRate}:${showKey}`;
-      if (on === null) {
-        safeRemove(onKey);
-        safeRemove(rateKey);
-        safeRemove(`${KEYS.streamMode}:${showKey}`);
-        safeRemove(`${KEYS.streamAmount}:${showKey}`);
-      } else {
-        if (on && saneRate(safeGet(rateKey)) === null) {
-          safeSet(rateKey, String(storage.streaming.getRemembered()));
-        }
-        safeSet(onKey, on ? '1' : '0');
-      }
+      const own = storage.streaming.getShowRemembered(showKey) !== null;
+      // One that did not count until now must not begin to with this press.
+      if (!own) safeRemove(`${KEYS.streamRate}:${showKey}`);
+      if (on !== null) safeSet(onKey, on ? '1' : '0');
+      else if (own) safeSet(onKey, NO_SWITCH);
+      else safeRemove(onKey);
       streamRateObservable.notify();
     },
     setShowRate: (showKey: string, satsPerMin: number) => {
       if (!showKey) return;
       const n = Math.min(STREAM_RATE_MAX_PER_MIN, Math.max(1, Math.floor(satsPerMin)));
-      safeSet(`${KEYS.streamRate}:${showKey}`, String(n));
+      const own = n !== storage.streaming.getRemembered();
+      if (own) safeSet(`${KEYS.streamRate}:${showKey}`, String(n));
+      else safeRemove(`${KEYS.streamRate}:${showKey}`);
+      if (storage.streaming.getShowOn(showKey) === null) {
+        if (own) safeSet(`${KEYS.streamOn}:${showKey}`, NO_SWITCH);
+        else safeRemove(`${KEYS.streamOn}:${showKey}`);
+      }
+      streamRateObservable.notify();
+    },
+    /** "Use default amounts": this show has no number of its own any more, so the two defaults
+     *  count. Which of the two is on stays, and so does its ON or OFF. */
+    clearShowAmounts: (showKey: string) => {
+      if (!showKey) return;
+      safeRemove(`${KEYS.streamRate}:${showKey}`);
+      safeRemove(`${KEYS.streamAmount}:${showKey}`);
+      if (storage.streaming.getShowOn(showKey) === null) safeRemove(`${KEYS.streamOn}:${showKey}`);
       streamRateObservable.notify();
     },
     /**
@@ -2980,7 +3007,7 @@ export const storage = {
     setShowMode: (showKey: string, mode: StreamMode | null) => {
       if (!showKey) return;
       const key = `${KEYS.streamMode}:${showKey}`;
-      if (mode === null) safeRemove(key);
+      if (mode === null || (mode !== 'none' && mode === storage.streaming.getMode())) safeRemove(key);
       else safeSet(key, mode);
       streamRateObservable.notify();
     },
@@ -3008,7 +3035,8 @@ export const storage = {
     setShowAmount: (showKey: string, sats: number) => {
       if (!showKey) return;
       const n = clampAmount(sats);
-      safeSet(`${KEYS.streamAmount}:${showKey}`, String(n));
+      if (n === storage.streaming.getAmountRemembered()) safeRemove(`${KEYS.streamAmount}:${showKey}`);
+      else safeSet(`${KEYS.streamAmount}:${showKey}`, String(n));
       streamRateObservable.notify();
     },
   },

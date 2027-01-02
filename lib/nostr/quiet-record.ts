@@ -275,5 +275,9 @@ export function relayRefused(reason: string): boolean {
 /** `invalid:` is about THIS event (its id, its date), unless it names the kind: the next one can be fine. */
 export const relayRefusesKind = (reason: string): boolean => relayRefused(reason) && !/^invalid:(?!.*\bkind)/i.test(reason);
 
-/** Relays that never get one: they are for boost notes, and what reads them shows each event as a boost. */
-export const NOT_THESE_RELAYS = ['relay.onlyboosts.social', 'relay.wavlake.com'];
+/**
+ * Hosts that are never in the list of relays for a record, also when the person lists them.
+ * `relay.wavlake.com` is for boost notes, and what reads it shows each event as a boost.
+ * `relay.onlyboosts.social` does get each record, BESIDE the list (`sendRecord`, quiet-record-run.ts).
+ */
+export const NOT_IN_THE_LIST = ['relay.onlyboosts.social', 'relay.wavlake.com'];

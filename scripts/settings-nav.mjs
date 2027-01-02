@@ -9,18 +9,21 @@ export const settingsOpen = (group) =>
 /**
  * For a loop that presses what each finder returns: makes the next press on the way itself, and
  * returns null, until the group is open. One control is pressed again only after 1.5 s, because
- * a page that is not ready yet loses the press.
+ * a page that is not ready yet loses the press. After "Settings" in the menu it waits for the page
+ * in the same way: the menu is closed then, and a server that is slow (`next dev`) never came to the
+ * page while each new press began the way again (770 requests in one run, 2027-01-01).
  */
 export const settingsStep = (group) => `() => {
   if (${settingsOpen(group)}) return document.createElement('i');
   const seen = (el) => el.getClientRects().length > 0;
   const find = (sel) => [...document.querySelectorAll(sel)].find(seen);
+  const last = window.__settingsPress; const soon = last && Date.now() - last.at < 1500;
+  if (soon && last.leaves && !location.pathname.startsWith('/settings')) return null;
   const el = (location.pathname.startsWith('/settings') && find('[data-menu-row="group-${group}"]'))
     || find('[role="menu"] [data-menu-row="settings"]')
     || [...document.querySelectorAll('header button[aria-haspopup="menu"]')]
       .find((b) => seen(b) && (/^Account:/.test(b.getAttribute('aria-label') ?? '') || /^\\W*Sign in/i.test(b.textContent.trim())));
-  const last = window.__settingsPress;
-  if (el && !(last && last.el === el && Date.now() - last.at < 1500)) { window.__settingsPress = { el, at: Date.now() }; el.click(); }
+  if (el && !(soon && last.el === el)) { window.__settingsPress = { el, at: Date.now(), leaves: el.dataset.menuRow === 'settings' }; el.click(); }
   return null;
 }`;
 

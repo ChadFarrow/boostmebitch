@@ -1,7 +1,8 @@
 /**
  * The relays that get boost notes beside the person's own: this one and `OWNER_RELAY`.
  * This one is also a relay of the Up Next queue, for kinds 32334 and 8334 only (Chad,
- * 2026-12-25; queue-list.ts). Nothing else of ours goes to either.
+ * 2026-12-25; queue-list.ts), and it gets the quiet records of streamed sats, kind 3369 (Chad,
+ * 2027-01-01; `sendRecord`, quiet-record-run.ts). Nothing else of ours goes to either.
  *
  * `relay.onlyboosts.social` is Reed's: a central store of podcast boosts that
  * feeds onlyboosts.social, so a note sent there shows on that site at once

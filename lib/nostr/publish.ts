@@ -193,7 +193,7 @@ export async function encryptForOwner(
 // `settle: 'first'` resolves on the FIRST relay that accepts — see
 // `publishSignedEvent`. Opt-in; every other caller waits for all relays.
 //
-// `send` replaces the send itself — see `PublishSend`. Boost notes only.
+// `send` replaces the send itself — see `PublishSend`. Boost notes and quiet records (3369) only.
 //
 // `own` sends it to the app's own relay too — see `ownSend` (own-relay.ts).
 export async function signAndPublish(
