@@ -1,4 +1,4 @@
-// "Keep my place on my other devices" (alpha only): which device listened last, what goes
+// "Keep my place on my other devices" (every site): which device listened last, what goes
 // out, and when. `lib/now-sync.ts` holds those rules, and this runs that file.
 //
 // Usage:
