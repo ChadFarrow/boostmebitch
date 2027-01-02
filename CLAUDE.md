@@ -49,7 +49,7 @@ These docs hold the "this shipped broken once" reasoning that is not in the code
 
 **`lib/brand.ts` is an import-free leaf and must stay one**; it holds `DEFAULT_SENDER_NAME` and `resolveSenderName`. → [`docs/money-boosts.md`](docs/money-boosts.md)
 
-**Three things are deliberately NOT per-brand, and each would destroy data if branded.** The kind:30078 d-tags `boostmebitch:wallet:spark`, `boostmebitch:wallet:nwc` and `boostmebitch:settings` are addressable at the **user's** pubkey, so one person using both deploys opens ONE wallet backup; branding them points the new deploy at an address nothing ever wrote, and every backup reads back as *"No backup found on Nostr for this account"* — intact, unreachable, reported as never having existed. The `bmb:*` `localStorage` prefix stays too.
+**Three things are deliberately NOT per-brand, and each would destroy data if branded.** The kind:30078 d-tags `boostmebitch:wallet:spark`, `boostmebitch:wallet:nwc` and `boostmebitch:settings[:<site>]` are addressable at the **user's** pubkey, so one person on both deploys opens ONE wallet backup; branding them points the new deploy at an address nothing ever wrote, and every backup reads back as *"No backup found on Nostr for this account"* — intact, unreachable, reported as never having existed. The `bmb:*` `localStorage` prefix stays too.
 
 ## Commands
 
