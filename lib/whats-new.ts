@@ -34,10 +34,10 @@ export const WHATS_NEW: readonly WhatsNewEntry[] = [
     title: 'Go on where you stopped, on any device',
     lines: [
       'Start an episode on your phone, and go on at the same place on your computer. Turn it on in Settings, Nostr: "My place in an episode".',
-      'You need a Nostr sign-in with a signer that answers by itself, so not Amber. Only you can read the place, but others can see when you listen.',
+      'It needs a signer that answers by itself, so not Amber. Others can see when you listen, but not what.',
       // Only the newest entry is shown, and the entry below was on the main site for some hours only: its two facts stay.
-      'Also new there: My settings. Your theme, speeds, amounts and boost choices can be the same on all of your devices. You can turn it off.',
-      'Streaming sats is per minute or per track now. If you had both on, it is per minute. Per track also pays that amount for each part of the talk. Change it in Settings, Wallet and payments.',
+      'Your theme, speeds, amounts and boost choices can be the same on all of your devices too: My settings, in the same list.',
+      'You stream sats per minute or per track now. If you had both on, it is per minute. Per track also pays for each part of the talk. Change it in Settings, Wallet and payments.',
     ],
   },
   {
