@@ -3131,7 +3131,7 @@ under the account's own at sign-in while the switch is on; without it, only an e
 **Relays:** the person's publish relays, with nos.lol, relay.primal.net and relay.ditto.pub. They are the same on each device, so the devices always
 meet on them. Never a relay of coinos.io.
 
-**relay.onlyboosts.social is one of them too, for kinds 32334 and 8334 only** (Chad, 2026-12-25, 20:19, to
+**relay.onlyboosts.social is one of them too, of the queue's kinds for 32334 and 8334 only** (Chad, 2026-12-25, 20:19, to
 "Do you want to let the queue use Reed's relay?": *"Yes"*). Its policy refuses a kind that it does not know,
 until Reed allows it, and on a read it only answers "none".
 
