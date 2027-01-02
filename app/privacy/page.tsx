@@ -64,7 +64,7 @@ export default function PrivacyPage() {
         )}
         <p>
           If you sign in with Google, we use it as encrypted storage, not as an identity
-          provider. We never receive your name, your email address, or your profile photo.
+          provider. We never receive the name, email address, or photo of your Google account.
         </p>
       </Section>
 
@@ -256,6 +256,16 @@ export default function PrivacyPage() {
                 backups after 14 days at most. If the relay cannot be reached at that moment, the
                 app removes it from there the next time you open it on the same device,
                 signed in to the same account.
+              </span>
+              <span className="mt-2 block">
+                About once an hour, the relay itself asks a few other Nostr relays for newer versions
+                of the lists it keeps, and for deletions. So its copy can also change when another
+                app of yours changes a list.
+              </span>
+              <span className="mt-2 block">
+                When the other relays do not answer, your browser asks our server for the public
+                profiles (name and picture) of people on the page, and for yours if this device does
+                not have it.
               </span>
             </li>
           )}
