@@ -51,12 +51,12 @@ async function world(section) {
   const lines = [];
   const t = checker((l) => lines.push(l));
   const console = { log: (l) => lines.push(l) };
-  let arrived = []; let reads = 0; let relayDown = false;
+  let arrived = []; let reads = 0; let relayDown = false; let relaySlow = 0; let lost = 0;
   const relay = createRelay({
     port: 0, log: null,
     onEvent: (e) => { if (isNote(e)) arrived.push(e); },
-    refuse: (e) => (relayDown && e.kind !== 24133 ? 'error: e2e' : null),
-    reqDelay: (fs) => { if (fs.some((f) => f['#d']?.includes(D))) reads += 1; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0; },
+    refuse: (e) => ((e.kind === 24133 ? lost-- > 0 : relayDown) ? 'error: e2e' : null),
+    reqDelay: (fs) => { if (fs.some((f) => f['#d']?.includes(D))) reads += 1; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : fs.some((f) => f['#d']?.includes(D)) ? relaySlow : 0; },
   });
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
   /** What some other device of `p` sent. */
@@ -281,10 +281,16 @@ async function world(section) {
       // request in that moment has no way back.
       const lock = async () => { await phone.hide(true); await phone.js('window.__ws.forEach((w) => w.close()); 1'); await wait(5200); phone.s.calls.length = 0; };
       phone.s.wake = () => wait(650); // as his phone's log says: signer.reconnect, 651 to 674 ms
-      const again = () => phone.js(`(localStorage.getItem('bmb:plog:device') ?? '').split('sync.again').length - 1`);
-      await lock(); plant(me, 2, 640, now()); await phone.hide(false);
-      t.ok('its sockets are gone, and the new link takes 0.65 s: it asks', await phone.asked(2, 'at 10:40'));
-      t.equal('...at the first try, for one request and no strike', [await again(), phone.s.calls, await phone.state()], [0, ['nip44_decrypt'], 'bunker']);
+      const logged = (x) => phone.js(`(localStorage.getItem('bmb:plog:device') ?? '').split('${x}').length - 1`);
+      // The ping cannot go out, so it fails at once, and the look must meet the app's own rebuild at
+      // its connect. That one runs at most one time in 30 s, and the relay answers after the ping.
+      await wait(20000); await lock(); lost = 1; relaySlow = 200; plant(me, 2, 640, now()); await phone.hide(false);
+      t.ok('the link is known to be dead at once, and the new one takes 0.65 s: it asks', await phone.asked(2, 'at 10:40'));
+      t.equal('...at the first try, for one request and no strike', [await logged('sync.again'), phone.s.calls, await phone.state()], [0, ['nip44_decrypt'], 'bunker']);
+      t.equal('...and the app itself built that link', await logged('via=wake'), 1, await phone.js(`localStorage.getItem('bmb:plog:device')`));
+      await phone.keep(); relaySlow = 0;
+      await lock(); plant(me, 2, 670, now()); await phone.hide(false);
+      t.ok('only its sockets are gone: it asks', await phone.asked(2, 'at 11:10'));
       await phone.keep();
       await lock(); phone.s.mode = 'deaf'; plant(me, 2, 700, now()); await phone.hide(false);
       t.ok('the link looks open and is dead: it asks when the link is built again', await till(async () => (await phone.cardText()).includes('at 11:40'), 30000), await phone.log());
@@ -292,12 +298,16 @@ async function world(section) {
       await phone.keep();
       await lock(); relayDown = true; plant(me, 2, 800, now()); await phone.hide(false); await wait(9000); relayDown = false;
       t.ok('the first answer of the relay is dead: it asks after the next one', await till(async () => (await phone.cardText()).includes('at 13:20'), 30000), await phone.log());
-      await phone.keep();
+    },
+    async refused() {
+      console.log('\nrefused: after an unlock the signer is there and gives no answer, or a no');
+      const me = person(); await phone.setup(me);
+      await phone.play(1, 700); await phone.listen(); await phone.pause(); await wait(2500);
       // A signer that waits for its person gets one request for a return, and no second try.
-      phone.s.mode = 'silent'; plant(me, 2, 1000, now() + 2); await phone.front(); await wait(32000);
+      phone.s.mode = 'silent'; plant(me, 2, 1000, now()); await phone.front(); await wait(32000);
       t.equal('the signer is there and gives no answer: one request, and one strike', [phone.s.calls.length, await phone.state()], [1, 'bunker:1']);
-      phone.s.mode = 'ok'; phone.s.refuse = 'Client not paired'; phone.s.connects = 0;
-      await lock(); plant(me, 2, 1100, now() + 3); await phone.hide(false); await wait(25000);
+      phone.s.refuse = 'Client not paired'; phone.s.connects = 0;
+      await phone.hide(true); await wait(5200); phone.s.calls.length = 0; lost = 1; plant(me, 2, 1100, now() + 3); await phone.hide(false); await wait(25000);
       t.equal('a signer that says no to the new link: one connect, no second try', [phone.s.connects, phone.s.calls, await phone.state()], [1, [], 'bunker:1']);
     },
     async playing() {
@@ -677,7 +687,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts', 'keep', 'held', 'card', 'waits', 'webkit'];
+const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts', 'keep', 'held', 'card', 'waits', 'unlock', 'refused', 'webkit'];
 const fails = await runWorlds(ALL, world);
 print(fails ? `\n${fails} now-playing check(s) FAILED.` : '\nAll now-playing checks passed.');
 closeHost();
