@@ -20,6 +20,7 @@
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import { relayGuard } from './no-public-relays.mjs';
+import './own-relay-away.mjs';
 import net from 'node:net';
 import { register } from 'node:module';
 register('./e2e-resolve-hook.mjs', import.meta.url);

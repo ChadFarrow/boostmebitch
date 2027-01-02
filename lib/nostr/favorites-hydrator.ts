@@ -420,7 +420,7 @@ async function runHydrate(
   if (read.exists) agreedBefore(identity.npub, read.own.alone, read, false);
   // Before each refusal below, and with no measure of what is gone: that relay is a copy of the
   // others, and its own job makes it so each hour. A list that was removed or made shorter where
-  // nothing writes to it (the main site, another app) must not stay readable there.
+  // nothing writes to it (another app) must not stay readable there.
   bringOwnUpToDate(read.own, read.event);
 
   // Does this account carry an encrypted half at all — the free half of the
