@@ -80,13 +80,25 @@ export function saysMore(mine: Heard, last: Heard | null): boolean {
     || Math.abs(mine.t - last.t) >= START_SEC || mine.at - last.at >= 60;
 }
 
-/** `take`: put the other device's item in the player. `send`: tell it about this one's. */
+/** `take`: the other device's listening is the later one, so this device may ask about it
+ *  (`worthAsking`). `send`: tell the other device about this one's. */
 export function decide(here: HeardHere | null, npub: string, there: Heard | null, now: number): 'take' | 'send' | 'keep' {
   const mine = usable(here, npub, now);
   const theirs = there && believed(there.at, now) ? there : null;
   if (theirs && theirs.at > (mine?.at ?? 0)) return theirs.item ? 'take' : 'keep';
   if (mine?.item && mine.by === npub && mine.at > (theirs?.at ?? 0) && saysMore(mine, theirs)) return 'send';
   return 'keep';
+}
+
+/**
+ * Is there something to choose, so that a person is asked? No, when the other device played its
+ * item to the end, and no, when this device holds the same item at nearly the same place. A song
+ * always starts at 0:00, so the same song is never a choice. `here`: what the player holds.
+ */
+export function worthAsking(there: Heard, here: Pick<Heard, 'feed' | 'item' | 't'> | null, song: boolean): boolean {
+  if (there.end) return false;
+  if (here?.item !== there.item || here.feed !== there.feed) return true;
+  return !song && Math.abs(here.t - startOf(there, song)) >= START_SEC;
 }
 
 /** May a note of the time `at` go over the newest event, dated `after`? Not when that one is

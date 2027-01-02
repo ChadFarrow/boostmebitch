@@ -61,11 +61,17 @@ export const TESTS = {
   settings: { profile: 'alphafull', minutes: 10 }, // the page with every switch that a build can have
   nostrposts: { profile: 'alphafull', also: [{ profile: 'switches', env: { TWO: '1', ONLY: 'first,top,table,keeps' } }] }, // with streamed sats, and without
   queuesync: { profile: 'alpha', minutes: 10 },
-  nowsync: { profile: 'alpha' },
+  nowsync: { profile: 'alphafull' },
+  soundplace: { profile: 'alphafull' },
   bookmarksync: { profile: 'alphafull' },
   sitesettings: {
     profile: 'alphafull', minutes: 12,
-    parts: { by: 'ONLY', found: /^ {4}async (?!notalpha)([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue'] },
+    parts: { by: 'ONLY', found: /^ {4}async ([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue', 'firstkey,firstboth,firstext,firstremote,firstamber'] },
+    // The main site and Boost Me Buddy, which share one note.
+    also: [
+      { profile: 'switches', env: { SITE: 'www', ONLY: 'firstkey,firstboth,firstext,firstremote,firstamber,change,there,here,closed,stream,money,later,shared,off,accounts,signin' } },
+      { profile: 'buddy', env: { SITE: 'www', ONLY: 'firstkey,firstboth,firstext,money' } },
+    ],
   },
   // The row "My playlists" is only in a build with community playlists.
   accountmenu: { also: [{ profile: 'alphafull', env: { PLAYLISTS: '1' } }] },
@@ -74,7 +80,7 @@ export const TESTS = {
   // The button "None" is on alpha only.
   streamname: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '17,18,19' } }] },
   // The switch is on alpha only.
-  streamrecord: { profile: 'alpha', parts: { by: 'ONLY', found: /^ {2}async (\w+)\(t\) \{/gm, lists: ['songs,pertrack,relays', 'fails,hidden,closed', 'off,refused', 'anon,row'] } },
+  streamrecord: { profile: 'alpha', parts: { by: 'ONLY', found: /^ {2}async (\w+)\(t\) \{/gm, lists: ['songs,pertrack,relays', 'onlyboosts,onlyboostsno', 'fails,hidden,closed', 'off,refused', 'anon,row'] } },
   // The route is on alpha only: the second run looks that no other build has it.
   recordsigner: { profile: 'alpha', none: true, also: [{ profile: 'plain', env: { ALPHA: '0' } }] },
   // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
@@ -123,7 +129,12 @@ export const TESTS = {
   },
   askback: { profile: 'switches', needs: ['pi'] },
   headerpicturewebkit: { needs: ['webkit'] },
+  ...Object.fromEntries(['streamfollow', 'streamfollowwebkit'].map((n) => [n, {
+    ...(n.endsWith('webkit') ? { needs: ['webkit'] } : {}), parts: { by: 'ONLY', found: /^if \(runs\((\d+)\)/gm, lists: ['1,6', '2,4', '3', '5'] },
+  }])),
+  covertapwebkit: { needs: ['webkit'] },
   askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
+  livechannelwebkit: { needs: ['webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },
@@ -145,11 +156,6 @@ export const TESTS = {
   sitestamp: {
     server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3418', SITE_SIGN_REQUIRE_STAMP: 'on' },
     env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1' }, minutes: 12,
-    // The app's own relay is on alpha only. An address of its own: both runs can be at work at once.
-    also: [{
-      profile: 'alpha', server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3419', SITE_SIGN_REQUIRE_STAMP: 'on' },
-      env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1', E2E_STAMP_ADDRESS: 'stamp@127.0.0.1:3419', ALPHA: '1', ONLY: '2,3,8,9,11,12,16,17' },
-    }],
   },
   unconfirmed: { server: { SITE_NOSTR_SK: '$SITE_KEY' }, minutes: 14, needs: ['pi'] },
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
@@ -180,6 +186,7 @@ export const TESTS = {
   playlistpicache: { none: true, needs: ['pi'], reads: true }, // its own servers read a feed at its public host
   renumbered: { none: true },
   livestations: { none: true },
+  liverecord: { none: true },
   adminstations: { none: true, db: true },
   democopy: { none: true },
   newmusiccopy: { none: true },
@@ -191,7 +198,10 @@ export const TESTS = {
   ownlists: { profile: 'source', none: true },
   ownposts: { profile: 'source', none: true },
   payeeread: { profile: 'source', none: true },
-  outage: { profile: 'alphafull', minutes: 8, also: [{ env: { BIG: 'silent', ONLY: 'boost,lists,first,signin' } }] }, // the big relays refuse, and then say nothing
+  outage: { // the big relays refuse, and then say nothing; and what the main site has
+    profile: 'alphafull', minutes: 8,
+    also: [{ env: { BIG: 'silent', ONLY: 'boost,lists,first,signin' } }, { profile: 'plain', env: { SETTINGS_SITE: 'www', ONLY: 'boost,first,lists,answer,signin,play' } }],
+  },
   signerwait: { profile: 'alphafull', minutes: 10 }, // every press that signs: playlists and clips too
   ownrelay: { profile: 'source', none: true },
   paidnotes: { profile: 'source', none: true },

@@ -67,7 +67,8 @@ that one person plays can point to them.
   word from Podcast Index, or from our own playlists, and writes the event (`siteRecordFacts`).
 - A feed that Podcast Index does not hold gets none. An item that it does not hold, as a live show,
   is left out, and the sats are the show's. With `ask` (below) there is no record.
-- It goes to the app's relays only (`DEFAULT_RELAYS`). Any list of the listener's would point to them.
+- It goes to the app's relays (`DEFAULT_RELAYS`), and to `relay.onlyboosts.social` beside them (below). Never to
+  a list of the listener's: that would point to them.
 - No signer is asked, so it goes out of a hidden tab too, and signed out as well (as a boost).
 - `429` or no answer: it waits. A `408` or a `5xx`: it waits, and the next one is tried. Any other no: dropped.
   So a show whose `podcast:guid` is no UUID gets no Anonymous record, and a device whose clock is more
@@ -141,7 +142,22 @@ version was switched off that day.
 rest of the session; a fault, a rate limit and no answer do not. When no relay takes a record it
 waits with its signature, and the SAME event goes out later: a second signature would count the
 sats twice. Relays are the person's write relays and the app's default ones (`resolvePublishRelays`),
-never `relay.onlyboosts.social` or `relay.wavlake.com`.
+never `relay.wavlake.com`.
+
+**`relay.onlyboosts.social` gets each record too, BESIDE that list** (Chad, 2027-01-01; `sendRecord`,
+`quiet-record-run.ts`), for "My feed" and for "Anonymous". Until then it was left out, because what
+read it showed each event as a boost. That is over: its policy has a class of its own for this kind,
+the site's live list and its collector ask for kind 1 only, and its table of records (`playback_receipts`)
+is read by no page (ReedBTC/onlyboosts at `d91910d`, read 2027-01-01).
+
+- **Nobody waits for it, and its answer counts nowhere.** A record that it alone took waits for the
+  others, as before. So its limit stops nothing: 120 an hour for one key, and the site's key signs the
+  Anonymous records of ALL listeners. Its collector copies records from Primal, nos.lol and
+  `relay.fountain.fm` each hour, so one that it refused for the limit can still come there.
+- **It is never marked as a relay that refuses the kind.** It also says "blocked" for one show on its
+  list of excluded ones, and the next record can be of another show.
+- It is not in `DEFAULT_RELAYS`, and no other kind goes there for this reason. A list that the person
+  wrote by hand (`bmb:relays`) stays the whole list for a record under their own key.
 
 `action` is `'auto'` for a payment to a song and `'stream'` for one to a show (`streamAction`), the
 same word as in the boostagram: both read `actionFor`.
@@ -150,7 +166,7 @@ same word as in the boostagram: both read `actionFor`.
 
 Parked since 2026-12-06 (Chad: *"just remove it from the UI and stuff, but definitely keep the
 code"*; 2026-12-11: *"stop the 3369/33369 events for now"*). **The one switch is
-`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`** (`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set
+`STREAM_RECEIPTS_OFFERED` in `lib/stream-receipts-flag.ts`** (`NEXT_PUBLIC_STREAM_RECEIPTS=1` at build time; set
 on no deploy). A build without it shows no switch and publishes no total. It KEEPS a stored opt-in
 (`bmb:stream_receipts`, `bmb:stream_summaries`) and does not read it (Chad, 2026-12-12: *"keep the
 stored choices"*), **so an old yes does not turn the quiet record on**. In a build with the

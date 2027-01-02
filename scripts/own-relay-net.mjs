@@ -1,7 +1,7 @@
 // The relays and the browser of the tests of the app's own relay (`OWN_RELAY`, lib/beta.ts), for
 // `e2e:ownlists` and `e2e:ownposts`: the shipping code runs in this process, as a build of the
-// ALPHA site (`--site=www` and `--site=beta` for the others), and each public address that it uses
-// is MAPPED to a relay on 127.0.0.1. The fence ends the run on an address with no map entry.
+// ALPHA site, which has the most lists (`--site=www` and `--site=beta` for the others), and each
+// public address that it uses is MAPPED to a relay on 127.0.0.1. The fence ends the run on an address with no map entry.
 //
 // Import this FIRST, before anything that imports nostr-tools: it puts the fence and the map in
 // the place of `WebSocket`.

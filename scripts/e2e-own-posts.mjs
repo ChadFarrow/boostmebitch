@@ -29,16 +29,15 @@
 //   twice     two outages in one tab.   named: a link that names this relay as a source.
 //   stranger  a playlist of a stranger that a visitor opens is not sent there.
 // And: what is not about a podcast, and a repost, never go there; the names come from the read
-// index in an outage and at no other time; on the main site nothing goes there at all.
+// index in an outage and at no other time. The main site and beta: the same, but for the record.
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import {
   FOUR, OWN, REAL, SITE, beWho, countFor, disk, emptyRelays, hold, inSlot, later, net, network, opened, quiet, relayGuard, said, signed,
   unhandled, until, wire,
 } from './own-relay-net.mjs';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { checker, exit } from './cdp.mjs';
+import { asOtherSites } from './other-sites.mjs';
 
 const { finalizeEvent, generateSecretKey, getPublicKey, nip19 } = await import('nostr-tools');
 const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
@@ -470,7 +469,7 @@ const CASES = {
     t.equal('a press of DELETE does not send it to the others first', FOUR.filter((r) => net.get(r).got.some((e) => e.id === w.note.id)), []);
     t.ok('...and it is gone from here', !w.serves(OWN));
   },
-  /** An outage, and this relay holds an old version: the newer one, from a site that does not write
+  /** An outage, and this relay holds an old version: the newer one, from an app that does not write
    *  here, wins over a save that a new device made from the old one. */
   async fork(w) {
     if (w.post.kept !== 32333 || REAL) return 'only a playlist is edited over what a relay holds';
@@ -521,19 +520,7 @@ async function world(name) {
   return w;
 }
 
-if (SITE !== 'alpha') {
-  for (const name of Object.keys(POSTS)) {
-    const w = await world(name);
-    if (name === 'record') continue; // alpha only
-    await w.send();
-    t.ok(`${name}: on the four`, await on(FOUR, w.note.id) && (!w.shows || await w.shows()));
-  }
-  await network({ others: 'gone' });
-  await fetchProfile(getPublicKey(generateSecretKey()));
-  t.equal('the read index is asked for no name', indexAsked, []);
-  t.equal('no socket to the own relay', net.get(OWN).opened ?? 0, 0);
-  await exit(t.fails ? 1 : 0);
-}
+if (SITE !== 'alpha') delete POSTS.record; // alpha only
 
 const stop = records.startQuietRecords(() => true);
 const some = (all) => all.filter((n) => !ONLY.some((o) => all.includes(o)) || ONLY.includes(n));
@@ -703,10 +690,9 @@ if (!ONLY.length || ONLY.includes('rest')) {
     }
   }
 
-  console.log('\n--- The main site and beta ---');
-  if (!REAL) for (const site of ['www', 'beta']) {
-    const run = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), `--site=${site}`], { encoding: 'utf8', env: { ...process.env, ONLY: '' } });
-    t.ok(`${site}: nothing goes there and nothing is read there${run.status ? `\n${run.stdout}${run.stderr}` : ''}`, run.status === 0 && /no socket to the own relay/.test(run.stdout));
+  if (SITE === 'alpha' && !REAL) {
+    console.log('\n--- The main site and beta ---');
+    await asOtherSites(t, import.meta.url, ['www', 'beta']);
   }
 }
 

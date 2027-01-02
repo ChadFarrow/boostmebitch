@@ -52,7 +52,7 @@ import { loadItemValue } from '@/lib/podcast-meta';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, explainPaymentError, getErrorMessage, hasValueRecipients, isProvenSong, mapLimit, missedLegs, missedText, missedWhy, needsKeysend, paidSats, payableValue, payeeId, payeeNameKey, payeeToday, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, playsMusic, triedAgainText, valueNotRead, WALLET_CHANGED_MSG, windowsKey } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, explainPaymentError, getErrorMessage, hasValueRecipients, isProvenSong, mapLimit, missedCode, missedLegs, missedText, missedWhy, needsKeysend, paidSats, payableValue, payeeId, payeeNameKey, payeeToday, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, playsMusic, triedAgainText, valueNotRead, WALLET_CHANGED_MSG, windowsKey } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -854,7 +854,7 @@ export function streamingStatus(): StreamingStatus {
     settlesOnBlockChange: !!ctx?.liveBucket && !due,
     blockImage: (ctx?.liveBucket && ctx.splits.get(ctx.liveBucket)?.image) || null,
     sessionSentSats,
-    short: short && short.npub === accountHere() && (ctx || short.key === currentKey) ? missedText(short.legs) : null,
+    short: short && short.npub === accountHere() && (ctx || short.key === currentKey) ? missedText(short.legs, IS_ALPHA) : null,
   };
 }
 
@@ -1579,7 +1579,7 @@ function listMissed(c: StreamContext, run: SettleRun, results: BoostResult[], as
   try {
     const now = Date.now();
     const all = targetFor(c, run.bucket).value.recipients;
-    const shares = missedLegs(results).map((r): MissedShare => {
+    const shares = missedLegs(results, true).map((r): MissedShare => {
       const msat = r.sats * 1000;
       const whole = balanceOf(c, { ...createLedger(c.key, now), buckets: { [run.bucket]: msat }, lastPositionSec: run.atPositionSec }, {});
       // A song whose receivers are gone was paid as the show's own part (`targetFor`).
@@ -1598,7 +1598,7 @@ function listMissed(c: StreamContext, run: SettleRun, results: BoostResult[], as
           // The show's block is not needed for a song, and a record has one (`contextOf`): it names this receiver too.
           payees: { [HOST_BUCKET]: { value }, [bucket]: { ...payee, value } },
         },
-        why: explainPaymentError(r.error).code,
+        why: missedCode(r),
         times: 1,
         ...(all.filter((x) => payeeNameKey(x) === name).length === 1 ? { alone: true } : {}),
       };
@@ -1927,7 +1927,7 @@ function noteSound(st: ReturnType<typeof useApp.getState>, key: string | null, n
   if (!st.isPlaying) {
     if (sounding) hold();
     sounding = false;
-  } else if (!sounding && !st.signalWait && moved) {
+  } else if (!sounding && !st.signalWait && !st.jumping && moved) {
     sounding = true;
     if (pressed) { pressAt = now; sweepAtMs = now; }
     pressed = false;
@@ -2121,7 +2121,9 @@ function tick() {
 
   // A WAIT FOR THE SIGNAL IS SILENCE UNDER `isPlaying` (`useSignalWait`): nothing is
   // counted and nothing is sent, because a payment needs the same network.
-  const playing = st.isPlaying && !st.signalWait;
+  // Nothing is counted either while a jump is not done (`jumping`): the bar names a place that
+  // nobody hears. Sats that were heard before it may go out.
+  const playing = st.isPlaying && !st.signalWait && !st.jumping;
   // A split load that failed or came back incomplete is asked again while the
   // item plays (finding 8). Sats accrued before it lands stay with the host.
   if (playing && ctx.splitRetry && splitRetryDue(ctx.splitRetry.nextAtMs, now, st.isPlaying, !!ctx.splitsLoading)) {
@@ -2215,6 +2217,8 @@ export function forgetTried() {
 
 /** With these nothing was tried: the wallet, or the code, never got as far as the receiver. */
 const NOT_TRIED: readonly string[] = ['no_wallet', 'wallet_changed', 'relay_unreachable', 'engine'];
+/** With these the wallet has too few sats for this share. It stays on the list, and the next one can be smaller. */
+const TOO_FEW_SATS: readonly string[] = ['balance', 'budget'];
 /** How long the look at the feeds may take, all of them. After it, the receiver of the payment that failed is the answer. */
 const PAYEE_NOW_MS = 10_000;
 /** The lock is held at least so long after the list left the disk, so that every other tab has seen it go. */
@@ -2246,7 +2250,9 @@ async function receiversNow(shares: MissedShare[]): Promise<Map<string, ValueRec
  *  - **The list leaves the disk BEFORE the first payment** (`take`), by `oneTabAtATime`, so a second
  *    press or a second tab finds nothing. What a closed page did not reach is lost with it, the safe direction.
  *  - **It is empty afterwards**, also when a payment fails again or gets no answer. Only a share that was not
- *    tried goes back on it: no wallet, offline, another account, or a wallet that changed on the way.
+ *    tried goes back on it: no wallet, offline, another account, a wallet that changed on the way, or one with too
+ *    few sats. What stops the round is a word about OUR wallet, so it is not read from an answer of the receiver's
+ *    address (`noInvoice`): that text can hold any words, and one receiver would hold up all others.
  *  - It stands in the one line of payments (`chain`), on the wallet of the press.
  *  - It makes no public record (kind 3369): that one says when the sats were heard, and this is later.
  */
@@ -2281,8 +2287,8 @@ export function tryMissedAgain(npub: string | null) {
 
 async function payMissed(shares: MissedShare[], receivers: Map<string, ValueRecipient>, rail: Rail, payer: string | null, npub: string | null): Promise<string> {
   const results: BoostResult[] = [];
-  let left: MissedShare[] = [];
-  let why = '';
+  const left: MissedShare[] = [];
+  const whys = new Set<string>();
   for (const [i, m] of shares.entries()) {
     const { bucket, to, sats } = missedParts(m)!;
     const c = contextOf(m.balance);
@@ -2304,11 +2310,15 @@ async function payMissed(shares: MissedShare[], receivers: Map<string, ValueReci
     } catch (e) {
       r = { recipient, sats, ok: false, error: getErrorMessage(e, 'the payment failed') };
     }
-    const code = r.ok || r.indeterminate ? '' : explainPaymentError(r.error).code;
-    if (NOT_TRIED.includes(code)) {
-      left = shares.slice(i);
-      why = missedWhy(code);
-      break;
+    const code = r.ok || r.indeterminate || r.noInvoice ? '' : explainPaymentError(r.error).code;
+    const stop = NOT_TRIED.includes(code);
+    if (stop || TOO_FEW_SATS.includes(code)) {
+      const stays = shares.slice(i, stop ? undefined : i + 1);
+      storage.streamMissed.add(npub, stays); // at once: the page can close before the last payment
+      left.push(...stays);
+      whys.add(missedWhy(code));
+      if (stop) break;
+      continue;
     }
     results.push(r);
     if (!r.ok) continue;
@@ -2318,11 +2328,10 @@ async function payMissed(shares: MissedShare[], receivers: Map<string, ValueReci
       episodeTitle: targetFor(c, bucket).label ?? c.episode.title, ok: true,
     });
   }
-  storage.streamMissed.add(npub, left);
   const rest = left.reduce((n, m) => n + missedParts(m)!.sats, 0);
   return [
-    results.length ? triedAgainText(results) : 'Nothing was sent.',
-    left.length && `${rest.toLocaleString('en-US')} ${rest === 1 ? 'sat stays' : 'sats stay'} on the list: ${why}.`,
+    results.length ? triedAgainText(results, left.length > 0) : 'Nothing was sent.',
+    left.length && `${rest.toLocaleString('en-US')} ${rest === 1 ? 'sat stays' : 'sats stay'} on the list: ${[...whys].join(', ')}.`,
   ].filter(Boolean).join(' ');
 }
 

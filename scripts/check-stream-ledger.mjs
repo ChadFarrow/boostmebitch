@@ -2261,8 +2261,11 @@ check('a correction asks who plays, at the place that it counted last, and a son
   check('tick() runs a due retry', /splitRetryDue\(ctx\.splitRetry\.nextAtMs, now, st\.isPlaying, !!ctx\.splitsLoading\)/.test(engine), true);
   // `isPlaying` stays true while the player waits for a lost signal, so an engine that
   // reads it alone bills silence. The behaviour is `e2e:signalwait` section 8.
-  check('a wait for the signal is not playing',
-    /const playing = st\.isPlaying && !st\.signalWait;/.test(engine) && !/playing: st\.isPlaying/.test(engine), true);
+  // Nor while a jump is not done (`jumping`, #1171): `e2e:soundplace`, coldnever.
+  check('a wait for the signal is not playing, and a jump that is not done neither',
+    /const playing = st\.isPlaying && !st\.signalWait && !st\.jumping;/.test(engine) && !/playing: st\.isPlaying/.test(engine), true);
+  check('...and the move of the place by that jump is no sound',
+    /!sounding && !st\.signalWait && !st\.jumping && moved\)/.test(engine), true);
   // Every path to a payment stands behind ONE gate: sound plays, there is a signal, there is
   // a wallet. A call without it is a payment while the player is paused. `sweep` is the call
   // that carries no gate of its own, so its one caller has it. Behaviour: `e2e:heldsats`.

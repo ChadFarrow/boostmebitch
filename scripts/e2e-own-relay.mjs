@@ -7,7 +7,7 @@
 //
 // Needs no dev server and no browser: it drives the SHIPPING `mintSummaryReceipt`,
 // `publishBoostNote`, `publishBoostNoteViaSite` and feed fetchers in this process, as a build of
-// the ALPHA site. NOTHING LEAVES THIS MACHINE: each public address is MAPPED to a relay on
+// the main site, and then as beta, alpha and Boost Me Buddy (`--site=`). NOTHING LEAVES THIS MACHINE: each public address is MAPPED to a relay on
 // 127.0.0.1, and the fence (no-public-relays.mjs) ends the run on an address with no map entry.
 //
 // With `OWN_RELAY_URL`, start the relay of the repo chadf-server with this script's site key:
@@ -23,25 +23,24 @@
 //   5. A receipt that did not get there goes out again, right before the note.
 //   6. The feeds show a boost that only this relay holds, with its amount, also in an outage. A
 //      silent one costs one second once, not one second per read.
-//   7. The main site and beta: not one socket to it.
+//   7. All of it again on beta, on alpha and on Boost Me Buddy.
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import { relayGuard } from './no-public-relays.mjs';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { register } from 'node:module';
 register('./e2e-resolve-hook.mjs', import.meta.url);
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, wait } from './cdp.mjs';
+import { asOtherSites } from './other-sites.mjs';
 
-/** `--site=www` and `--site=beta`: section 7 runs this file again as that site. */
-const SITE = process.argv.find((a) => a.startsWith('--site='))?.slice(7) ?? 'alpha';
-delete process.env.NEXT_PUBLIC_BETA;
-delete process.env.NEXT_PUBLIC_ALPHA;
-if (SITE !== 'www') process.env[`NEXT_PUBLIC_${SITE.toUpperCase()}`] = '1';
+/** `--site=beta`, `alpha` or `buddy`: section 7 runs this file again as that site. */
+const SITE = process.argv.find((a) => a.startsWith('--site='))?.slice(7) ?? 'www';
+for (const name of ['BETA', 'ALPHA', 'BRAND']) delete process.env[`NEXT_PUBLIC_${name}`];
+if (SITE === 'buddy') process.env.NEXT_PUBLIC_BRAND = 'buddy';
+else if (SITE !== 'www') process.env[`NEXT_PUBLIC_${SITE.toUpperCase()}`] = '1';
 
 const OWN = 'wss://relay.boostmebitch.com';
 const FOUR = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.fountain.fm'];
@@ -201,15 +200,6 @@ const tookThere = () => wire.filter((w) => w.ok).map((w) => w.id);
 /** Nobody waits for this relay, so a boost can end before its answers. */
 const answers = async (count) => { for (let i = 0; i < 150 && tookThere().length < count; i += 1) await wait(20); };
 
-if (SITE !== 'alpha') {
-  for (const as of ['self', 'site']) t.equal(`${as}: on the four, and no other counts`, (await boost(as)).r.acceptedRelays.sort(), [...FOUR].sort());
-  t.ok('the feed reads', (await fetchEpisodeNotes(ITEM)).length === 2);
-  await wait(200);
-  t.equal('no socket to the own relay', wire, []);
-  mute.close();
-  await exit(t.fails ? 1 : 0);
-}
-
 console.log(`\n--- 1. The receipt first, then the note (${REAL ? 'the real rules' : 'a stand-in'}) ---`);
 for (const as of ['self', 'site']) {
   await network('ok');
@@ -334,10 +324,9 @@ console.log('\n--- 6. The feeds ---');
   }
 }
 
-console.log('\n--- 7. The main site and beta ---');
-for (const site of ['www', 'beta']) {
-  const run = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), `--site=${site}`], { encoding: 'utf8', env: process.env });
-  t.ok(`${site}: nothing goes there and nothing is read there${run.status ? `\n${run.stdout}${run.stderr}` : ''}`, run.status === 0 && /no socket to the own relay/.test(run.stdout));
+if (SITE === 'www' && !REAL) {
+  console.log('\n--- 7. The other sites ---');
+  await asOtherSites(t, import.meta.url, ['beta', 'alpha', 'buddy']);
 }
 
 console.log('\n--- 8. The run itself ---');

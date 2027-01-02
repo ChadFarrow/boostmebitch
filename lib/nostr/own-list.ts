@@ -116,9 +116,9 @@ export async function readList(relays: string[], name: ListName, all: boolean, m
  * The date of a new version: `now`, but one second after the version that it is made from when
  * `OWN_RELAY` ALONE gave that one.
  *
- * The main site and other apps do not write here, so an old version here is normal, and a new
- * device cannot tell. With the date of now, a change over it would win over the newer list on every
- * relay that is down at this moment. So that list wins, and the device adds its change to it.
+ * Other apps do not write here, so an old version here is normal, and a new device cannot tell.
+ * With the date of now, a change over it would win over the newer list on every relay that is
+ * down at this moment. So that list wins, and the device adds its change to it.
  */
 export const dateOver = ({ own, event }: Pick<ListLook, 'own' | 'event'>, now = Math.floor(Date.now() / 1000)): number =>
   (own.alone && event ? event.created_at + 1 : now);

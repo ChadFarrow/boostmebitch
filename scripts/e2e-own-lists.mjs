@@ -6,7 +6,8 @@
 //   OWN_RELAY_URL=ws://127.0.0.1:4071 npm run e2e:ownlists   # does the real relay take each list?
 //
 // Needs no dev server and no browser: it drives the SHIPPING cycle of each list in this process,
-// as a build of the ALPHA site, with a throwaway key per case. NOTHING LEAVES THIS MACHINE: each
+// as a build of the ALPHA site and then of beta and the main site, which have fewer lists, with a
+// throwaway key per case. NOTHING LEAVES THIS MACHINE: each
 // public address is MAPPED to a relay on 127.0.0.1, and the fence (no-public-relays.mjs) ends the
 // run on an address with no map entry.
 //
@@ -24,7 +25,7 @@
 //   fork      an outage, it holds an older version, and this device is new, so it cannot know. A
 //             change is saved over the old one. When the others are back with the newer list,
 //             nothing of that one is lost, and the change is in it. the favorites have more
-//             writers than this app, and the main site does not write here: an old copy here is normal.
+//             writers than this app, and those do not write here: an old copy here is normal.
 //   mute      the same with relays that connect and say nothing.
 //   undo      the same with a favorite that is taken back and one that is taken off.
 //   after     a favorite of the outage is taken off when it is over, in the page that is still open:
@@ -39,16 +40,15 @@
 //   removed   REMOVE FROM NOSTR while it is gone: it gets the empty version at the next page load.
 //   again     the same, and the list is saved again before this relay is back.
 //   notgone   the same in an outage: that is "not removed", because the others still have it.
-// And: no wallet backup goes there, and on the main site nothing at all.
+// And: no wallet backup goes there.
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import {
   FOUR, OWN, REAL, SITE, ahead, atNextSign, beWho, box, countFor, disk, emptyRelays, hold, inSlot, later, lock, net, network, quiet, relayGuard,
   said, signed, unhandled, until, who, wire,
 } from './own-relay-net.mjs';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { checker, exit, wait } from './cdp.mjs';
+import { asOtherSites } from './other-sites.mjs';
 
 const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
 const guid = (n) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
@@ -64,6 +64,7 @@ globalThis.fetch = async (url) => {
 
 const { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } = await import('nostr-tools');
 const { storage } = await import('../lib/storage.ts');
+const { IS_ALPHA, SETTINGS_SITE } = await import('../lib/beta.ts');
 const { useApp } = await import('../lib/store.ts');
 const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
 const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
@@ -73,7 +74,7 @@ const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const site = await import('../lib/nostr/site-settings-run.ts');
 const { changed } = await import('../lib/nostr/site-settings.ts');
 const { removeNowPlaying } = await import('../lib/nostr/now-playing.ts');
-const { startNowSync } = await import('../lib/now-sync-run.ts');
+const { currentOffer, openOffer, pickUp, startNowSync, subscribeOffer } = await import('../lib/now-sync-run.ts');
 const { removeBookmarkList } = await import('../lib/nostr/bookmark-list.ts');
 const marks = await import('../lib/bookmark-sync-run.ts');
 const { takeClipBookmarks } = await import('../lib/clip-bookmarks.ts');
@@ -87,8 +88,17 @@ const seq = (n) => [...Array(n).keys()];
 // ---- the lists ------------------------------------------------------------------
 // `text(n, at)`: the content of a version that says `n`. `says()`: the `n` that this device shows.
 // `look()`: what a page load or a return to the app does. `change()`: the person changes
-// something. `holds(e)`: the event has that change. `all(e)`: and all of version 5 too.
+// something. `holds(e)`: the event has that change. `all(e)`: and all of version 5 too. `off`: this
+// site does not have the list.
 const back = () => { later(6_000); document.dispatchEvent(new Event('visibilitychange')); };
+// The app asks before it takes the place of another device (#1166). Here the person says yes each
+// time, pauses, and comes back: before an answer nothing goes to a relay that is behind.
+subscribeOffer(() => setTimeout(() => {
+  if (!currentOffer() || !openOffer()) return;
+  pickUp();
+  useApp.getState().setPlaying(false);
+  back();
+}));
 const mark = (n, at) => ({ id: `mark-${n}`, at: at * 1000, t: 10 * n, feedGuid: guid(1), itemGuid: `item-${n}` });
 const open = (e) => { try { return nip44.v2.decrypt(e.content, box(who)); } catch { return ''; } };
 const LISTS = {
@@ -110,11 +120,12 @@ const LISTS = {
     look: (id) => hydrateSettings(id), says: (npub) => ({ public: 3, private: 5 })[storage.favPrivacy.get(npub)] ?? 0,
     change: async (id) => { storage.favPrivacy.set(id.npub, 'off'); storage.settingsWaiting.add(id.npub, 'favPrivacy', 'private', false); await hydrateSettings(id, 'change'); },
     holds: (e) => open(e).includes('"off"'), all: (e) => JSON.parse(open(e)).railPref === 'spark',
-    // No `remove`: on alpha REMOVE FROM NOSTR empties the event of this site (`site`), and the
+    // Where the site has an event of its own (`site`), REMOVE FROM NOSTR empties that one, and this
     // shared one stays (`removeSettingsFromNostr`).
+    remove: SETTINGS_SITE ? undefined : (id) => { storage.nostrSync.set('settings', id.npub, false); return removeSettingsFromNostr(id); },
   },
   site: {
-    kind: 30078, d: 'boostmebitch:settings:alpha', text: (n, at) => JSON.stringify({ v: 1, site: 'alpha', app: 'BoostMeBitch', set: { boost: [n * 100, at * 1000] } }),
+    off: !SETTINGS_SITE, kind: 30078, d: `boostmebitch:settings:${SITE}`, text: (n, at) => JSON.stringify({ v: 1, site: SITE, app: 'BoostMeBitch', set: { boost: [n * 100, at * 1000] } }),
     on: (npub) => { storage.siteSigner.set(npub, 'extension'); storage.siteSettings.set(npub, { ...storage.siteSettings.get(npub), joined: true }); },
     look: (id) => site.syncNow(id), says: () => (storage.amountDefault.get('boost') ?? 0) / 100,
     change: (id) => { storage.siteSettings.set(id.npub, changed(storage.siteSettings.get(id.npub), 'zap', 777, Date.now())); return site.syncNow(id); },
@@ -122,7 +133,7 @@ const LISTS = {
     remove: (id) => { storage.nostrSync.set('settings', id.npub, false); return removeSettingsFromNostr(id); },
   },
   place: {
-    kind: 30078, d: 'boostmebitch:now-playing', text: (n, at) => JSON.stringify({ v: 1, feed: guid(1), item: 'item-1', t: n * 100, d: 3600, at, app: 'BoostMeBitch' }),
+    off: !IS_ALPHA, kind: 30078, d: 'boostmebitch:now-playing', text: (n, at) => JSON.stringify({ v: 1, feed: guid(1), item: 'item-1', t: n * 100, d: 3600, at, app: 'BoostMeBitch' }),
     on: (npub) => storage.nowSync.set(npub, 'extension'),
     look: back, says: () => (storage.heard.get()?.t ?? 0) / 100,
     change: (id) => { storage.heard.set({ feed: guid(1), item: 'item-1', t: 1234, d: 3600, at: nowSec(), by: id.npub }); back(); },
@@ -130,7 +141,7 @@ const LISTS = {
     remove: (id) => { storage.nowSync.set(id.npub, null); return removeNowPlaying(id); },
   },
   bookmarks: {
-    kind: 30078, d: 'boostmebitch:bookmarks',
+    off: !IS_ALPHA, kind: 30078, d: 'boostmebitch:bookmarks',
     text: (n, at) => JSON.stringify({ v: 1, app: 'BoostMeBitch', shows: [[guid(1), '']], marks: seq(n).map((i) => [`mark-${i}`, (at - i) * 1000, 0, 10 * i, 0, `item-${i}`, 0, '', '']), gone: [] }),
     on: (npub) => storage.bookmarkSync.set(npub, 'extension'),
     look: back, says: (npub) => storage.clipBookmarks.get(npub).marks.length,
@@ -139,7 +150,7 @@ const LISTS = {
     remove: (id) => { marks.switchBookmarkSyncOff(id.npub); return removeBookmarkList(id); },
   },
   queue: {
-    kind: 32334, d: 'boostmebitch', extra: [['alt', 'PC 2.0 Up Next queue (private)']],
+    off: !IS_ALPHA, kind: 32334, d: 'boostmebitch', extra: [['alt', 'PC 2.0 Up Next queue (private)']],
     text: (n) => JSON.stringify(seq(n).map((i) => ['i', `podcast:item:guid:item-${i}`, '', `podcast:guid:${guid(1)}`])),
     on: (npub) => storage.queueSync.set(npub, 'extension'),
     look: () => queue.runQueueSync(), says: () => useApp.getState().listenQueue.length,
@@ -152,6 +163,8 @@ const LISTS = {
     remove: (id) => { queue.switchQueueSyncOff(id.npub); return queue.removeQueueFromNostr(id); },
   },
 };
+
+for (const name of Object.keys(LISTS)) if (LISTS[name].off) delete LISTS[name];
 
 const signIn = (id) => {
   if (id) { storage.npub.set(id.npub); storage.signer.set('extension'); }
@@ -181,6 +194,9 @@ async function world(name) {
   let isIn = false;
   const w = {
     id, v3, v5, list, version,
+    /** After an outage the favorites reach the other relays at the next change, and on alpha at a page
+     *  load already (`resendList`). */
+    waits: name === 'favorites' && !IS_ALPHA,
     at: (relay) => inSlot(relay, v3),
     others: () => FOUR.map((r) => inSlot(r, v3)),
     everywhere: (e, on = [OWN, ...FOUR]) => until(() => on.every((r) => inSlot(r, v3)?.id === e.id)),
@@ -229,6 +245,7 @@ const CASES = {
     hold(OWN, w.v5);
     await w.look();
     t.ok('only it has the newest version: the device shows that one', await w.shows(5));
+    if (w.waits) { await quiet(); t.equal('...and the others keep theirs until a change', w.others().map((e) => e.id), FOUR.map(() => w.v3.id)); await w.change(); return t.ok('...which brings them all of it', await w.changed(FOUR) && w.all(FOUR[0])); }
     t.equal('...and the others get it, as it was signed', [await w.everywhere(w.v5), signed], [true, 0]);
   },
   async silent(w) {
@@ -268,7 +285,7 @@ const CASES = {
     if (w.list.kind === 10333) t.equal('...and no notice says that it failed', useApp.getState().favoritesSync, 'ok');
     await w.network({});
     await w.look();
-    t.ok('the others are back: they get that version', await w.changed(FOUR));
+    if (!w.waits) t.ok('the others are back: they get that version', await w.changed(FOUR)); // else: `after2`
   },
   async nolist(w) {
     await w.network({ others: 'gone' });
@@ -353,6 +370,7 @@ const CASES = {
   },
   /** The heart of an outage, taken off after it, in the page that is still open. */
   async after(w, next = 'a page load') {
+    if (w.waits && next === 'a page load') return;
     const { list, id } = w;
     const names = (r) => list.holds(w.at(r));
     const off = async () => { const s = useApp.getState(); s.setFavorites(Object.fromEntries(Object.entries(s.favorites).filter(([g]) => g !== guid(99)))); await syncFavoritesNow(id); };
@@ -491,7 +509,7 @@ const CASES = {
     t.ok('taken off in an outage', await until(() => !names(OWN), 8_000));
     await w.network({});
     await w.look();
-    t.ok('...the others are back: it is off there too', await until(() => ![OWN, ...FOUR].some(names)));
+    if (!w.waits) t.ok('...the others are back: it is off there too', await until(() => ![OWN, ...FOUR].some(names)));
     await set(true);
     t.ok('...and the heart again, in the same page, is on all at once', await until(() => [OWN, ...FOUR].every(names), 1_500));
   },
@@ -584,22 +602,6 @@ const CASES = {
 
 const stops = [startNowSync(''), site.startSiteSettings(), marks.startBookmarkSync(), queue.startQueueSync()];
 
-if (SITE !== 'alpha') {
-  for (const name of ['favorites', 'settings']) {
-    const w = await world(name);
-    for (const r of FOUR) hold(r, r === FOUR[0] ? w.v3 : w.v5);
-    await w.look();
-    await w.shows(5);
-    await quiet();
-    t.equal(`${name}: a relay that is behind stays so, as before`, w.at(FOUR[0]).id, w.v3.id);
-    await w.change();
-    t.ok(`${name}: the change is on the four`, await w.changed(FOUR));
-  }
-  t.equal('no socket to the own relay', net.get(OWN).opened, undefined);
-  t.equal('no version is kept', [...disk.keys()].filter((k) => k.startsWith('bmb:list_seen')), []);
-  await exit(t.fails ? 1 : 0);
-}
-
 if (REAL) {
   console.log('\n--- The real relay takes each list ---');
   for (const name of Object.keys(LISTS)) {
@@ -649,10 +651,9 @@ if (!ONLY.length) {
     return net.get(OWN).got.length === 0 && wire.length === 0 && (how === 'failed' || how === 0);
   })());
 
-  console.log('\n--- The main site and beta ---');
-  for (const name of ['www', 'beta']) {
-    const run = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), `--site=${name}`], { encoding: 'utf8', env: { ...process.env, ONLY: '', OWN_RELAY_URL: '' } });
-    t.ok(`${name}: nothing goes there and nothing is read there${run.status ? `\n${run.stdout}${run.stderr}` : ''}`, run.status === 0 && /no socket to the own relay/.test(run.stdout));
+  if (SITE === 'alpha') {
+    console.log('\n--- The main site and beta ---');
+    await asOtherSites(t, import.meta.url, ['www', 'beta'], { OWN_RELAY_URL: '' });
   }
 }
 

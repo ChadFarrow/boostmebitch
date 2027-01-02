@@ -18,6 +18,8 @@ interface Args {
   isLiveRef: RefObject<boolean>;
   /** True while the element still holds the PREVIOUS item (a download being read). */
   pendingLocalSrc: RefObject<boolean>;
+  /** The item is a download, and the element does not play it from there. */
+  onPhone: () => boolean;
   /** Run the source effect again: the same item, from the store's position. */
   reload: () => void;
   /** The FILE is the fault: skip it, or say so. `url` is the file our server was asked about. */
@@ -103,6 +105,14 @@ export function useSignalWait(args: Args) {
     const w = wait.current;
     const url = a.current.url;
     if (!w || w.inFlight || !url) return;
+    if (!w.reloaded && a.current.onPhone()) {
+      // No signal is needed for a file that is here.
+      logPlayback('signal.try', { n: w.tries, ans: 'phone', next: 'reload' });
+      const now = Date.now();
+      Object.assign(w, { reloaded: true, reloadedAtMs: now, nextTryMs: now + nextTryDelayMs(0), code: null, sound: 0, clock: -1 });
+      a.current.reload();
+      return;
+    }
     w.inFlight = true;
     w.lastTryMs = Date.now();
     w.tries++;

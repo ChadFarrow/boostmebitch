@@ -4528,13 +4528,19 @@ export function unreachableWalletRelay(raw: string | undefined): string | null {
   return m ? m[1]!.replace(/^wss?:\/\//i, '') : null;
 }
 
-export function explainPaymentError(raw: string | undefined): PaymentErrorExplanation {
+/** The error of a leg's last attempt: `keysend: …; LNURL retry: …` holds two. */
+function lastAttempt(raw: string | undefined): string {
   const full = (raw ?? '').trim();
   const retryAt = full.lastIndexOf('LNURL retry: ');
-  const msg = retryAt >= 0 ? full.slice(retryAt + 'LNURL retry: '.length) : full;
+  return retryAt >= 0 ? full.slice(retryAt + 'LNURL retry: '.length) : full;
+}
+
+export function explainPaymentError(raw: string | undefined): PaymentErrorExplanation {
+  const msg = lastAttempt(raw);
   const has = (re: RegExp) => re.test(msg);
 
   // First of all: the rest of this text is the recipient's own, and it can hold any words that the tests below look for.
+  // No proof: a text of more than one line goes on to those tests. Who must KNOW that the address refused reads `noInvoice`.
   const refusal = msg.match(/LNURL callback failed(?: \(\d+\))?:?\s*(.*)$|LNURL service:\s*(.*)$/i);
   if (refusal) {
     const reason = (refusal[1] ?? refusal[2] ?? '').trim();
@@ -4654,7 +4660,9 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
-  if (has(/insufficient|not enough (?:balance|funds)/i)) {
+  // The last one is Spark's (`selectLeavesAndExecute`), from before it asks anybody to pay the invoice. It can come
+  // after a swap of its own coins, so it is no proof that no sats moved: `nothingSent` stays false.
+  if (has(/insufficient|not enough (?:balance|funds)|exceeds available balance/i)) {
     return {
       code: 'balance',
       cause: 'Your wallet does not have enough sats for this payment.',
@@ -4972,10 +4980,26 @@ export function paidSats(results: readonly BoostResult[]): number {
   return results.reduce((n, r) => (r.ok && r.sats > 0 ? n + r.sats : n), 0);
 }
 
-/** The legs that did not arrive. Not one that may have paid all the same (`mayHavePaid`): the same line that
- *  `settleMayHavePaid` draws for a run that paid nobody. */
-export function missedLegs(results: readonly BoostResult[]): BoostResult[] {
-  return results.filter((r) => !r.ok && r.sats > 0 && !mayHavePaid(r));
+/** A node's last word on a payment that is over: LDK's event (Alby Hub), and LND's one reason that is final. LND's
+ *  `FAILURE_REASON_ERROR`, `…_TIMEOUT` and `…_NONE` are not (`routingFailureProvesUnpaid`, lib/v4v/nwc-errors.ts). */
+const PAYMENT_OVER = /payment failed event: |\bFAILURE_REASON_NO_ROUTE\b/i;
+
+/**
+ * Did this leg surely not arrive? One that may have paid (`mayHavePaid`) did not: the same line that
+ * `settleMayHavePaid` draws for a run that paid nobody.
+ *
+ * `exact` is for alpha, where a press pays the share again. There an error that this app does not know is no proof
+ * that nothing was paid, and "no invoice" is one, whatever words came with it.
+ */
+function surelyMissed(r: BoostResult, exact: boolean): boolean {
+  if (exact && r.noInvoice) return true;
+  if (mayHavePaid(r)) return false;
+  return !exact || explainPaymentError(r.error).code !== 'other' || PAYMENT_OVER.test(lastAttempt(r.error));
+}
+
+/** The legs that did not arrive (`surelyMissed`). */
+export function missedLegs(results: readonly BoostResult[], exact = false): BoostResult[] {
+  return results.filter((r) => !r.ok && r.sats > 0 && surelyMissed(r, exact));
 }
 
 const satsNoun = (n: number) => `${satsText(n)} ${n === 1 ? 'sat' : 'sats'}`;
@@ -4988,16 +5012,17 @@ function legsText(legs: readonly BoostResult[], say: (sats: string, names: strin
   return say(satsNoun(legs.reduce((n, r) => n + r.sats, 0)), nameList(names));
 }
 
-const unansweredText = (results: readonly BoostResult[]): string | null => {
-  const legs = results.filter((r) => r.sats > 0 && mayHavePaid(r));
-  return legs.length ? legsText(legs, (sats, names) => `${sats} to ${names} may or may not have arrived (no answer came)`) : null;
+const unansweredText = (results: readonly BoostResult[], exact: boolean): string | null => {
+  const legs = results.filter((r) => !r.ok && r.sats > 0 && !surelyMissed(r, exact));
+  const why = legs.every(mayHavePaid) ? 'no answer came' : 'no clear answer came';
+  return legs.length ? legsText(legs, (sats, names) => `${sats} to ${names} may or may not have arrived (${why})`) : null;
 };
 
 /** What a payment did not deliver, as one line, or null. Each leg that gave no answer has words of its own:
  *  nobody knows whether it arrived. */
-export function missedText(results: readonly BoostResult[]): string | null {
-  const missed = missedLegs(results);
-  return [missed.length && legsText(missed, (sats, names) => `${sats} did not reach ${names}`), unansweredText(results)].filter(Boolean).join('; ') || null;
+export function missedText(results: readonly BoostResult[], exact = false): string | null {
+  const missed = missedLegs(results, exact);
+  return [missed.length && legsText(missed, (sats, names) => `${sats} did not reach ${names}`), unansweredText(results, exact)].filter(Boolean).join('; ') || null;
 }
 
 /** Why a share did not arrive, in a few words. A dead node and an address that is silent for a while are the two
@@ -5026,18 +5051,25 @@ export function missedWhy(code: string): string {
   return (MISSED_WHY as Record<string, string | undefined>)[code] ?? MISSED_WHY.other;
 }
 
-/** What one press on "Try all again once" came to. */
-export function triedAgainText(results: readonly BoostResult[]): string {
+/** Why a share did not arrive, as the word that the list keeps. With no invoice it is a word about the address,
+ *  never one about our wallet: the recipient's own text can read as both. */
+export function missedCode(r: BoostResult): PaymentErrorCode {
+  const { code } = explainPaymentError(r.error);
+  return r.noInvoice && !['lnurl_bad', 'lnurl_silent', 'bad_invoice_amount'].includes(code) ? 'lnurl_refused' : code;
+}
+
+/** What one press on "Try all again once" came to. `more`: a share was not sent and stays, so "all" is not true. */
+export function triedAgainText(results: readonly BoostResult[], more = false): string {
   const total = results.reduce((n, r) => n + r.sats, 0);
   const paid = paidSats(results);
   const byWhy = new Map<string, BoostResult[]>();
-  for (const r of missedLegs(results)) {
-    const why = missedWhy(explainPaymentError(r.error).code);
+  for (const r of missedLegs(results, true)) {
+    const why = missedWhy(missedCode(r));
     byWhy.set(why, [...(byWhy.get(why) ?? []), r]);
   }
-  const unanswered = unansweredText(results);
+  const unanswered = unansweredText(results, true);
   return [
-    paid === total ? `Sent all ${satsNoun(total)}.` : `Sent ${satsText(paid)} of ${satsNoun(total)}.`,
+    paid === total ? `Sent ${more ? '' : 'all '}${satsNoun(total)}.` : `Sent ${satsText(paid)} of ${satsNoun(total)}.`,
     ...[...byWhy].map(([why, legs]) => `${legsText(legs, (sats, names) => `${sats} did not reach ${names}`)}: ${why}.`),
     unanswered && `${unanswered}.`,
   ].filter(Boolean).join(' ');
@@ -7589,6 +7621,12 @@ export function isSteppedRate(rate: number): boolean {
 export function nextPlaybackRate(rate: number): number {
   const from = isSteppedRate(rate) ? rate : 1;
   return SPEED_CYCLE_RATES.find((r) => r > from) ?? SPEED_CYCLE_RATES[0];
+}
+
+/** Safari's engine, which is every browser on an iPhone. */
+export function isWebKit(): boolean {
+  const ua = navigator.userAgent;
+  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\//.test(ua);
 }
 
 // True when an enclosure URL is an HLS playlist (`.m3u8`). HLS needs hls.js

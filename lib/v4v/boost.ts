@@ -193,6 +193,9 @@ function recordsForKeysend(
   return records;
 }
 
+/** The recipient's address gave no invoice: no wallet was asked (`BoostResult.noInvoice`). */
+class NoInvoiceError extends Error {}
+
 // LNURL recipients: park metadata in BoostBox (so the desc URL rides in the
 // LUD-21 comment), fetch a BOLT11 from the LNURL-pay callback, then pay it
 // on whichever rail the boost is using. Failure of BoostBox is non-fatal —
@@ -224,7 +227,7 @@ async function payLnurl(
     amount_msat: sats * 1000,
     desc: stored?.desc,
     message: boostagram.message,
-  });
+  }).catch((e) => { throw new NoInvoiceError(e?.message ?? String(e)); });
   // Here, after the waits above, and not earlier.
   assertPayer(rail, payer);
   let preimage: string;
@@ -569,7 +572,7 @@ async function payOne(
           if (check) unansweredLegs.set(wrapped, check);
           throw wrapped;
         }
-        throw new Error(combined);
+        throw retryErr instanceof NoInvoiceError ? new NoInvoiceError(combined) : new Error(combined);
       }
     }
   } catch (e: any) {
@@ -584,7 +587,7 @@ async function payOne(
     // "the wallet never answered" outranks whatever its text happened to say.
     const indeterminate = e instanceof nwcEngine().NwcIndeterminateError;
     const nwcCheck = indeterminate ? unansweredLegs.get(e) : undefined;
-    return { ...base, ok: false, indeterminate, error: e?.message ?? String(e), ...(nwcCheck ? { nwcCheck } : {}) };
+    return { ...base, ok: false, indeterminate, error: e?.message ?? String(e), ...(nwcCheck ? { nwcCheck } : {}), ...(e instanceof NoInvoiceError ? { noInvoice: true } : {}) };
   }
 }
 
