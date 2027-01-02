@@ -72,6 +72,9 @@ interface BoostBoxPayload {
   remote_feed_guid?: string;
   remote_item_guid?: string;
   group?: string;
+  /** The show's RSS feed (bLIP-10), as in the keysend boostagram. */
+  url?: string;
+  /** This app's own page of what was boosted (bLIP-10), never a feed: `boostPageUrl`. */
   boost_link?: string;
   /** `Boostagram.nostr`. BoostBox's schema is open, so it stores a field that it does not know. */
   nostr?: boolean;
@@ -83,6 +86,7 @@ function buildPayload(
   splitWeight: number,
   legMsat: number,
   feedGuid: string | undefined,
+  boostLink: string | undefined,
 ): BoostBoxPayload {
   // 'auto' MUST be downgraded to 'stream' here, and this mapping is
   // load-bearing rather than an incidental fallthrough: BoostBox validates
@@ -128,7 +132,12 @@ function buildPayload(
     remote_feed_guid: boostagram.remote_feed_guid,
     remote_item_guid: boostagram.remote_item_guid,
     group: boostagram.uuid,
-    boost_link: boostagram.url,
+    // Until 2027-01-02 the feed address stood in `boost_link`, and `url` was missing. So BoostBox's
+    // reader takes `boost_link` for the FEED when there is no `url`, and remembers it for the show:
+    // never send the page alone. An argument for the same reason as `feed_guid`: the boostagram is
+    // the keysend TLV.
+    url: boostagram.url,
+    boost_link: boostagram.url ? boostLink : undefined,
     nostr: boostagram.nostr,
   };
 }
@@ -158,13 +167,15 @@ export async function storeBoostMetadata(args: {
   legMsat: number;
   /** The `<podcast:guid>` of the feed the listener played — see buildPayload. */
   feedGuid: string | undefined;
+  /** This app's page of what was boosted (`boostPageUrl`), or undefined: no good page. */
+  boostLink: string | undefined;
 }): Promise<{ desc: string; url: string } | null> {
   try {
     const res = await fetch('/api/lightning/boostbox', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(
-        buildPayload(args.boostagram, args.recipient, args.splitWeight, args.legMsat, args.feedGuid),
+        buildPayload(args.boostagram, args.recipient, args.splitWeight, args.legMsat, args.feedGuid, args.boostLink),
       ),
       signal: AbortSignal.timeout(BOOSTBOX_TIMEOUT_MS),
     });

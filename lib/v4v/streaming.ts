@@ -52,7 +52,7 @@ import { loadItemValue } from '@/lib/podcast-meta';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, explainPaymentError, getErrorMessage, hasValueRecipients, isProvenSong, mapLimit, missedCode, missedLegs, missedText, missedWhy, needsKeysend, paidSats, payableValue, payeeId, payeeNameKey, payeeToday, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, playsMusic, triedAgainText, valueNotRead, WALLET_CHANGED_MSG, windowsKey } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, boostPageUrl, explainPaymentError, getErrorMessage, hasValueRecipients, isProvenSong, mapLimit, missedCode, missedLegs, missedText, missedWhy, needsKeysend, paidSats, payableValue, payeeId, payeeNameKey, payeeToday, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, playsMusic, triedAgainText, valueNotRead, WALLET_CHANGED_MSG, windowsKey } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -147,6 +147,8 @@ interface StreamContext {
   owedTo?: Map<string, ValueTimeSplit>;
   /** How much of each bucket in the ledger came from such a record and is not paid yet, msat. */
   savedMsat?: Record<string, number>;
+  /** Rebuilt from such a record (`contextOf`), which does not say if the item was live. */
+  rebuilt?: true;
   /** The account that hears it, for the record on the disk. */
   npub?: string;
   /** No wallet was connected at the last save (`persist`). */
@@ -1126,7 +1128,7 @@ function contextOf(b: StreamBalance): StreamContext {
   const c: StreamContext = {
     key: b.key, episode: b.item!.episode as Episode, podcast: b.item!.podcast as Podcast, value: b.payees![HOST_BUCKET].value,
     ratePerMin: 0, mode: 'rate', amountPerTrack: 0, splits: new Map(), npub: b.npub, sessionId: randomId().slice(0, 8),
-    savedMsat: b.buckets,
+    savedMsat: b.buckets, rebuilt: true,
   };
   owe(c, b.payees);
   return c;
@@ -1340,6 +1342,11 @@ function buildBoostagram(c: StreamContext, run: Pick<SettleRun, 'bucket' | 'sats
     // Never `true`: no screen asks to post a streamed payment.
     nostr: as === 'none' || !storage.shareNostr.get() ? false : undefined,
   };
+}
+
+/** The page for a BoostBox record. A live item has no second to link to, and a rebuilt one cannot say. */
+function pageOf(c: StreamContext, atPositionSec: number): string | undefined {
+  return boostPageUrl(BRAND.origin, c.podcast, c.episode, c.rebuilt ? 0 : atPositionSec);
 }
 
 /** The value block a bucket pays into, and a label for the log. */
@@ -1666,6 +1673,7 @@ async function runSettle(c: StreamContext, run: SettleRun) {
       // The feed that holds `episode_guid`, for an LNURL leg's BoostBox
       // record — never a track bucket's feed, which rides in remote_*.
       feedGuid: c.episode.podcastGuid ?? c.podcast.podcastGuid,
+      boostLink: pageOf(c, run.atPositionSec),
       rail,
     });
     if (!paidAny(results)) {
@@ -2304,6 +2312,7 @@ async function payMissed(shares: MissedShare[], receivers: Map<string, ValueReci
         totalSats: sats,
         boostagram: buildBoostagram(c, { bucket, sats, atPositionSec: m.balance.lastPositionSec }, as),
         feedGuid: c.episode.podcastGuid ?? c.podcast.podcastGuid,
+        boostLink: pageOf(c, m.balance.lastPositionSec),
         rail,
         payer,
       });
