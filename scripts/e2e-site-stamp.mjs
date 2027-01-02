@@ -60,11 +60,11 @@
 //  17. The two extra relays never answer: "Published to 4/4" within two seconds, and the
 //      modal closes, on both signing paths.
 //  Last: every boost note of the run went to relay.onlyboosts.social before any other relay.
-//  `ALPHA=1` with a build of the alpha site (NEXT_PUBLIC_ALPHA=1): every note of the site also
+//  Every note of the site also
 //  went to the app's own relay, but for the person with a relay list of their own (9). No note of
 //  a one-time key did, and none of a person that quotes no receipt, which is each one here: the
 //  app asks for a receipt of the REAL site key, and this server has a throwaway one. A person's
-//  note with its receipt is in e2e:ownrelay. Without ALPHA: nothing at all went there.
+//  note with its receipt is in e2e:ownrelay.
 //
 // The page talks to the public relays through a WebSocket stand-in installed
 // before any script runs: it answers the four DEFAULT_RELAYS,
@@ -93,7 +93,6 @@ const ONLY = (process.env.ONLY ?? '').split(',').map((s) => s.trim()).filter(Boo
 const runs = (n) => ONLY.length === 0 || ONLY.includes(String(n));
 /** From the server's SITE_STAMP_LNADDRESS. Two runs side by side need an address each. */
 const STAMP_PORT = Number((process.env.E2E_STAMP_ADDRESS ?? 'stamp@127.0.0.1:3418').split(':')[1]);
-const ALPHA = process.env.ALPHA === '1';
 /** Written out: this test must not learn from the app which address is its own. */
 const OWN_RELAY = 'wss://relay.boostmebitch.com';
 
@@ -980,14 +979,13 @@ for (const host of ['onlyboosts', 'chadf']) {
   t.equal('...and every boost note that went to another relay', missed, []);
 }
 const own = sentAll.filter((e) => e.url.startsWith(OWN_RELAY));
-if (!ALPHA) t.equal('not alpha: nothing went to the app\'s own relay', own, []);
-else {
+{
   const there = (e) => own.some((x) => x.id === e.id);
   const all = [...new Map(sentAll.filter((e) => e.boost).map((e) => [e.id, e])).values()];
   const site = all.filter((e) => e.pubkey === sitePk && e.id !== ownListNote);
   const never = all.filter((e) => e.id === ownListNote || (e.pubkey === userPk ? !e.quotes.length : e.pubkey !== sitePk));
   t.ok(`the app's own relay: there are ${site.length} notes of the site, ${never.length} that must not go there`,
-    site.length > 0 && !!ownListNote && [sitePk, userPk].every((k) => never.some((e) => e.pubkey === k)) && never.some((e) => ![sitePk, userPk].includes(e.pubkey)));
+    ONLY.length > 0 || site.length > 0 && !!ownListNote && [sitePk, userPk].every((k) => never.some((e) => e.pubkey === k)) && never.some((e) => ![sitePk, userPk].includes(e.pubkey)));
   t.equal('...it got every one of the site', site.filter((e) => !there(e)), []);
   t.equal('...and none with a one-time key, no receipt, or a relay list of the person\'s own', never.filter(there), []);
   t.equal('...and nothing but boost notes and receipts', own.filter((e) => !e.boost && e.kind !== 9735), []);

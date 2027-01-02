@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getPodcast, getLiveItemsFromRssDetailed, LIVE_XML_MAX_AGE_MS } from '@/lib/pi';
+import { getLiveFeedRecord, readLiveFeedRecord } from '@/lib/pi';
 import { withErrorHandling } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import type { LiveStatusItem } from '@/lib/live-status';
@@ -15,7 +15,8 @@ import type { LiveStatusItem } from '@/lib/live-status';
  * question and does no split resolution. RSS only, no PI /episodes/live call:
  * PI lags the transition badly — observed 2026-08-07 with a feed publishing
  * status="live" while PI returned zero live items for it — so the extra 1000-
- * record fetch per poll would buy nothing.
+ * record fetch per poll would buy nothing. Podcast Index says only WHERE the feed is, and
+ * that is remembered for an hour (lib/live-feed-record.ts).
  */
 export async function GET(req: Request) {
   // Polled, so the same budget /api/live-value gets.
@@ -27,14 +28,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'missing or invalid id' }, { status: 400 });
   }
   return withErrorHandling(async () => {
-    const podcast = await getPodcast(id);
-    if (!podcast?.url) return NextResponse.json({ error: 'feed not found' }, { status: 404 });
-    const { ok, items } = await getLiveItemsFromRssDetailed(
-      podcast.url,
-      id,
-      podcast.podcastGuid,
-      { maxAgeMs: LIVE_XML_MAX_AGE_MS },
-    );
+    const record = await getLiveFeedRecord(id);
+    if (!record?.url) return NextResponse.json({ error: 'feed not found' }, { status: 404 });
+    const { ok, items } = await readLiveFeedRecord({ ...record, url: record.url });
     // An unreadable feed is NOT an empty one. Answering 200 with [] here tells
     // the client every live item ended, which would strip a LIVE badge in the
     // middle of a broadcast.

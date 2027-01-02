@@ -1,9 +1,10 @@
 // THE OUTAGE: Primal, Damus, nos.lol and Fountain are all down, and the app's own relay is up
 // (`OWN_RELAY`, lib/beta.ts; docs/nostr.md, "The app's own relay"). The real app in a real browser,
-// through each thing that a person does. Alpha only.
+// through each thing that a person does: all of it on alpha, and on the main site what that one has.
 //
 //   npm run e2e -- only outage
 //   ONLY=boost,first runs those sections; SHOTS=<dir> also writes the pictures.
+//   SETTINGS_SITE= (empty) for a build whose settings have no note of their own; default `alpha`.
 //   BIG=silent: the big relays open a socket and never answer. Without it they refuse the connection.
 //   OWN=gone: the app's own relay is down too, which is what a build without it has. Then each
 //   section but `play` MUST fail: this is how the script shows that it tests something.
@@ -44,6 +45,8 @@ const { BRAND } = await import('../lib/brand.ts');
 const print = (l) => console.log(l);
 const BIG = process.env.BIG ?? 'gone';
 const DEAD = 'ws://127.0.0.1:9/';
+/** The name of the settings note of this build (`SETTINGS_SITE`, lib/beta.ts), or '' for none. */
+const SETTINGS = process.env.SETTINGS_SITE ?? 'alpha';
 /** A save reads first, and each read of relays that say nothing takes its full 8 s. */
 const LONG = BIG === 'silent' ? 60_000 : 25_000;
 const REAL = process.env.OWN_RELAY_URL;
@@ -287,7 +290,7 @@ async function world(section) {
       const me = person();
       const fav = (k) => ['i', `podcast:item:guid:${EPS[k].guid}`, '', `podcast:guid:${SHOW.podcastGuid}`];
       await put(sign(me, 10333, [['i', `podcast:guid:${SHOW.podcastGuid}`], fav(1), ['k', 'podcast:guid'], ['k', 'podcast:item:guid']]));
-      await put(sign(me, 30078, [['d', 'boostmebitch:settings:alpha']], sealed(me, { v: 1, site: 'alpha', app: 'e2e', set: { theme: ['dark', Date.now() - 86_400_000] } })));
+      if (SETTINGS) await put(sign(me, 30078, [['d', `boostmebitch:settings:${SETTINGS}`]], sealed(me, { v: 1, site: SETTINGS, app: 'e2e', set: { theme: ['dark', Date.now() - 86_400_000] } })));
       const extra = { [`bmb:nostr_sync:settings:${me.npub}`]: '1', [`bmb:site_signer:${me.npub}`]: 'bunker' };
       await phone.as(me, extra); await phone.show();
       t.ok('the list from before is there', await till(async () => (await phone.heart(EPS[1].title)) === 'on', 25000), await phone.said());
@@ -295,12 +298,12 @@ async function world(section) {
       const list = async () => (await there({ kinds: [10333], authors: [me.pk] }).catch(() => []))[0]?.tags.filter((x) => x[0] === 'i').map((x) => x.slice(1));
       t.ok('the new favorite is on the own relay, with the old one', await till(async () => (await list())?.length === 3, 25000), `${JSON.stringify(await list())} ${await phone.said()}`);
       t.equal('...and the page says nothing', await phone.alarm(), []);
-      const theme = async () => { const e = (await there({ kinds: [30078], authors: [me.pk], '#d': ['boostmebitch:settings:alpha'] }).catch(() => []))[0]; try { return JSON.parse(nip44.v2.decrypt(e.content, own(me))).set.theme[0]; } catch { return null; } };
-      await goSettings(phone.js, 'general'); await phone.press(`document.querySelector('[data-menu-row="theme"]')`);
-      t.ok('a changed setting is there too', await till(async () => (await theme()) === 'light', LONG), await theme());
+      const theme = async () => { const e = (await there({ kinds: [30078], authors: [me.pk], '#d': [`boostmebitch:settings:${SETTINGS}`] }).catch(() => []))[0]; try { return JSON.parse(nip44.v2.decrypt(e.content, own(me))).set.theme[0]; } catch { return null; } };
+      if (SETTINGS) { await goSettings(phone.js, 'general'); await phone.press(`document.querySelector('[data-menu-row="theme"]')`); }
+      if (SETTINGS) t.ok('a changed setting is there too', await till(async () => (await theme()) === 'light', LONG), await theme());
       await mac.as(me, extra); await mac.show();
       t.ok('the second device shows both favorites', await till(async () => (await mac.heart(EPS[1].title)) === 'on', 25000) && await mac.show() && await till(async () => (await mac.heart(EPS[2].title)) === 'on', 25000), await mac.said());
-      t.ok('...and the setting', await mac.until(`document.documentElement.dataset.theme === 'light'`, LONG));
+      if (SETTINGS) t.ok('...and the setting', await mac.until(`document.documentElement.dataset.theme === 'light'`, LONG));
       await phone.shot('favorites');
     },
 

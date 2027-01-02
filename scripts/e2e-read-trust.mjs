@@ -34,6 +34,7 @@
 // with one that opens to 127.0.0.1 only and ends the run on any other URL.
 
 import { relayGuard } from './no-public-relays.mjs';
+import './own-relay-away.mjs';
 import { register } from 'node:module';
 register('./e2e-resolve-hook.mjs', import.meta.url);
 
