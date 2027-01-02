@@ -263,9 +263,8 @@ export default function PrivacyPage() {
                 app of yours changes a list.
               </span>
               <span className="mt-2 block">
-                When the other relays do not answer, your browser asks our server for the public
-                profiles (name and picture) of people on the page, and for yours if this device does
-                not have it.
+                When too few relays answer, your browser asks our server for the public profiles (name
+                and picture) of people on the page, and for yours if this device does not have it.
               </span>
             </li>
           )}

@@ -24,6 +24,7 @@
 
 // FIRST, before anything that imports nostr-tools. Moving it down disarms it.
 import { relayGuard, expectRefusal } from './no-public-relays.mjs';
+import './own-relay-away.mjs';
 import { register } from 'node:module';
 import { readFileSync } from 'node:fs';
 register('./e2e-resolve-hook.mjs', import.meta.url);
@@ -992,8 +993,8 @@ console.log('\n--- 6. Nothing left this machine ---');
 {
   const opened = new Set(relayGuard.opened.map((u) => new URL(u).host));
   check('the guard saw this run\'s publishes (it opened the local relay)', opened.size > 0, true);
-  check('...and the local relay is the ONLY place a socket was opened to',
-    [...opened], [new URL(RELAY).host]);
+  check('...and the local relay is the ONLY place a socket was opened to, beside the dead port that stands for the app\'s own relay',
+    [...opened].sort(), ['127.0.0.1:9', new URL(RELAY).host].sort());
   check('the only socket refused was section 0\'s probe',
     [...new Set(relayGuard.refused.map((u) => new URL(u).hostname))], ['e2e-relay-guard.invalid']);
   check('every event this run produced landed on the LOCAL relay',

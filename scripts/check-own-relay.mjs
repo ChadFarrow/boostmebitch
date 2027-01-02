@@ -101,7 +101,7 @@ function faults(src) {
   says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'There is no database of users[\s\S]{0,300}\{OWN_RELAY && \(\s+<p>\s+If you sign in with Nostr, our own Nostr relay keeps/]);
   says.push(['app/privacy/page.tsx', /BRAND\.id === 'buddy'\s+\? 'The address has the name of our other site, because the same people run both sites\./]);
   says.push(['app/privacy/page.tsx', /the relay itself asks a few other Nostr relays for newer versions\s+of the lists it keeps, and for deletions\./]);
-  says.push(['app/privacy/page.tsx', /When the other relays do not answer, your browser asks our server for the public\s+profiles/]);
+  says.push(['app/privacy/page.tsx', /When too few relays answer, your browser asks our server for the public\s+profiles/]);
   if (/this app's own relay(?:(?!` : ''\}\n)[\s\S])*On this test site only/.test(src['app/llms.txt/route.ts'])) out.push('/llms.txt says that only a test site uses it');
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);
   // In an outage a name comes from the read index, so its key goes to our server. A mute can be private.
@@ -142,7 +142,7 @@ for (const [what, src] of [
   ['the short version says "no database of users" beside it', edit('app/privacy/page.tsx', "{!OWN_RELAY && 'There is no database", "{'There is no database")],
   ['Boost Me Buddy does not say why the address has another name', edit('app/privacy/page.tsx', "BRAND.id === 'buddy'", "BRAND.id === 'bmb'")],
   ['the privacy page does not say that the relay also fetches', edit('app/privacy/page.tsx', 'the relay itself asks', 'nobody asks')],
-  ['...or that our server is asked for profiles in an outage', edit('app/privacy/page.tsx', 'do not answer, your browser asks our server', 'do not answer, nobody asks')],
+  ['...or that our server is asked for profiles in an outage', edit('app/privacy/page.tsx', 'relays answer, your browser asks our server', 'relays answer, nobody asks')],
   ['/llms.txt says "on this test site only"', edit('app/llms.txt/route.ts', 'do not send it anything else.`', 'do not send it anything else. On this test site only.`')],
   ['...or not what happens with an IP address', edit('app/privacy/page.tsx', 'It keeps it only in memory, for a day at most, to stop', 'It keeps it to stop')],
   ['/llms.txt says it on every site', edit('app/llms.txt/route.ts', '${OWN_RELAY ? `', '${true ? `')],
