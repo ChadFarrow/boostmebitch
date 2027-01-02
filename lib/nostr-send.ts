@@ -30,6 +30,7 @@
 // sends nothing. Their old ids (`clips`, `clipposts`, `clipvideos`) are read by nothing. Never use one again.
 // docs/nostr.md, "What this app signs, and who asked".
 
+import { IS_ALPHA } from './beta';
 import { storage } from './storage';
 import { COMMUNITY_PLAYLISTS_ON } from './curated-playlists';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from './nostr-playlists-flag';
@@ -61,6 +62,10 @@ export const NOSTR_SEND_TYPES = [
     offered: COMMUNITY_PLAYLISTS_ON && (NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON),
   },
 ] as const satisfies readonly NostrSendType[];
+
+/** "What I post to Nostr" has one choice for all kinds. With boosts alone there is nothing to set all
+ *  at once: that site keeps the row "When I boost". */
+export const ONE_CHOICE: boolean = IS_ALPHA || NOSTR_SEND_TYPES.some((x) => x.offered);
 
 export type NostrSendTypeId = (typeof NOSTR_SEND_TYPES)[number]['id'];
 

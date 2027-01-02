@@ -701,6 +701,15 @@ longer for it. If one still runs out of memory, the cache is not the cause: do n
 and again. In GitHub's status it reads only "Deployment has failed"; `vercel inspect <dpl id> --logs`
 names the memory. The site keeps its last good build.
 
+## What is on where
+
+**`GET /api/site-features` says which switched features a site has**, on or off: `{ site, build, features: [{ id, name,
+on }] }` (`lib/site-features.ts`). It is public, takes no input, and is made once per build, so the answer is that of
+the build that serves it. Chad's Mac app reads it to show how alpha and beta differ from the main site, so an `id` is
+never renamed. Each `on` is the switch that the code asks. **A new switch takes a line there**: `check:sitefeatures` is
+red for a new `NEXT_PUBLIC_` variable, a new value in `lib/beta.ts`, and a new file that asks `IS_ALPHA`. Google sign-in
+has no line: it is an account at Google that a site has or has not. A site whose build is older than the route answers 404.
+
 ## The alpha site
 
 **Three stages (Chad, 2026-12-06):** alpha is what Chad is testing now

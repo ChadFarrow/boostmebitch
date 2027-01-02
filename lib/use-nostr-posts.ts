@@ -17,8 +17,6 @@ export type PostKind = 'boosts' | 'streamed' | NostrSendTypeId;
 export type NostrPostRow = PostRow & { kind: PostKind };
 
 const SENDS = NOSTR_SEND_TYPES.filter((x) => x.offered);
-/** With boosts alone there is nothing to set all at once: that site keeps the row "When I boost". */
-export const ONE_CHOICE: boolean = IS_ALPHA || SENDS.length > 0;
 
 function postRows(npub: string): NostrPostRow[] {
   const boosts: PostAs = storage.shareNostr.get() ? storage.shareNostrAs.get() : 'none';
