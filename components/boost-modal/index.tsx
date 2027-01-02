@@ -10,7 +10,7 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { boostWrites, storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, boostShares, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, payeeLine, payeeWeight, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
+import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, boostPageUrl, boostShares, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, payeeLine, payeeWeight, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -125,6 +125,8 @@ interface SentBoost {
   maySignAsSelf: boolean;
   liveStreamId: string | null;
   hostRefs: Nip73Refs;
+  /** `boost_link` of each BoostBox record: the page of `episode`, at the second of the press. */
+  boostLink: string | undefined;
   noteSplit: ValueTimeSplit | null;
   noteArtist: Promise<string | undefined>;
   /**
@@ -895,6 +897,7 @@ export function BoostModal(props: Props) {
           totalSats: hostLeg!.sats,
           boostagram: sent.hostBoostagram,
           feedGuid: sent.hostRefs.podcastGuid,
+          boostLink: sent.boostLink,
           rail,
           payer: sent.payer,
           onProgress: (res, index) =>
@@ -1058,6 +1061,7 @@ export function BoostModal(props: Props) {
         episodeGuid: itemGuid,
         ...receiptRefUrls(noteBrand, showGuid, itemGuid),
       },
+      boostLink: boostPageUrl(BRAND.origin, podcast, episode, boostagram.ts ?? 0),
       noteSplit,
       noteArtist,
       itemArtist,
@@ -1136,6 +1140,7 @@ export function BoostModal(props: Props) {
           // The show the listener played, for an LNURL leg's BoostBox record —
           // `showGuid` below, never the track the boostagram's remote_* names.
           feedGuid: sent.hostRefs.podcastGuid,
+          boostLink: sent.boostLink,
           rail,
           payer: sent.payer,
           // By index, never appended: legs settle biggest-share-first, so append
@@ -1237,6 +1242,7 @@ export function BoostModal(props: Props) {
         totalSats: prev.sats,
         boostagram,
         feedGuid: sent.hostRefs.podcastGuid,
+        boostLink: sent.boostLink,
         rail,
         payer: sent.payer,
       });
