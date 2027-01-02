@@ -2,8 +2,7 @@
 // and which code may.
 //
 // WHAT BREAKS IF THIS GOES WRONG, and nothing on screen says so:
-//   - a site uses it before the test of an outage passed on alpha (Chad, 2026-12-31), or its
-//     privacy page does not say so;
+//   - a site uses it and its privacy page does not say so, or says what is not true there;
 //   - its address gets into a list of relays: then each event of the app goes there, wallet
 //     backups too, and each one that it refuses counts as a relay that failed;
 //   - a kind goes there that nobody looked at. So the files that may use it are named here.
@@ -32,9 +31,9 @@ const ADDRESS = 'wss://relay.boostmebitch.com';
 for (const [site, flags, want] of [
   ['alpha', { NEXT_PUBLIC_ALPHA: '1' }, ADDRESS],
   ['alpha, with the flag of beta too', { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_BETA: '1' }, ADDRESS],
-  ['beta', { NEXT_PUBLIC_BETA: '1' }, null],
-  ['the main site', {}, null],
-  ['Boost Me Buddy', { NEXT_PUBLIC_BRAND: 'buddy' }, null],
+  ['beta', { NEXT_PUBLIC_BETA: '1' }, ADDRESS],
+  ['the main site', {}, ADDRESS],
+  ['Boost Me Buddy', { NEXT_PUBLIC_BRAND: 'buddy' }, ADDRESS],
 ]) {
   for (const name of ['NEXT_PUBLIC_ALPHA', 'NEXT_PUBLIC_BETA', 'NEXT_PUBLIC_BRAND']) delete process.env[name];
   Object.assign(process.env, flags);
@@ -96,8 +95,14 @@ function faults(src) {
     if (!/wss:\/\//.test(block ?? '')) out.push(`${name} not found`);
     else if (/OWN_RELAY/.test(block)) out.push(`${name} holds it`);
   }
-  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?keeps it only in memory, for a day at most, to stop\s+floods, and never writes it to a disk or a log\.[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
+  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?keeps it only in memory, for a day at most, to stop\s+floods, and never writes it to a disk or a log\.[\s\S]*?your\s+favorites and your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
   says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'None of it is sent to us\. '\}[\s\S]{0,200}\{OWN_RELAY && \(\s+<p>\s+When you are signed in, the app&apos;s own Nostr relay also keeps/]);
+  // Where a site uses it, no page may deny it: the short version, and the address of the other brand.
+  says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'There is no database of users[\s\S]{0,300}\{OWN_RELAY && \(\s+<p>\s+If you sign in with Nostr, our own Nostr relay keeps/]);
+  says.push(['app/privacy/page.tsx', /BRAND\.id === 'buddy'\s+\? 'The address has the name of our other site, because the same people run both sites\./]);
+  says.push(['app/privacy/page.tsx', /the relay itself asks a few other Nostr relays for newer versions\s+of the lists it keeps, and for deletions\./]);
+  says.push(['app/privacy/page.tsx', /When too few relays answer, your browser asks our server for the public\s+profiles/]);
+  if (/this app's own relay(?:(?!` : ''\}\n)[\s\S])*On this test site only/.test(src['app/llms.txt/route.ts'])) out.push('/llms.txt says that only a test site uses it');
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);
   // In an outage a name comes from the read index, so its key goes to our server. A mute can be private.
   if (!/fetchProfilesFor\(unresolved, undefined, \{ index: false \}\)/.test(src['components/nostr-auth/muted-accounts.tsx'])) out.push('the names of muted people are asked of the read index');
@@ -133,7 +138,12 @@ for (const [what, src] of [
   ['the bookmarks go over what is there', edit('lib/nostr/bookmark-list.ts', 'sendOverOwn(', 'ownSend(')],
   ['"removed" with the own relay alone', edit('lib/nostr/bookmark-list.ts', 'return assertRemoved(', 'return assertPublished(')],
   ['the privacy page says it on every site', edit('app/privacy/page.tsx', '{OWN_RELAY && (\n            <li>', '{true && (\n            <li>')],
-  ['the privacy page says "None of it is sent to us" beside it', edit('app/privacy/page.tsx', '{!OWN_RELAY && ', '{')],
+  ['the privacy page says "None of it is sent to us" beside it', edit('app/privacy/page.tsx', "{!OWN_RELAY && 'None", "{'None")],
+  ['the short version says "no database of users" beside it', edit('app/privacy/page.tsx', "{!OWN_RELAY && 'There is no database", "{'There is no database")],
+  ['Boost Me Buddy does not say why the address has another name', edit('app/privacy/page.tsx', "BRAND.id === 'buddy'", "BRAND.id === 'bmb'")],
+  ['the privacy page does not say that the relay also fetches', edit('app/privacy/page.tsx', 'the relay itself asks', 'nobody asks')],
+  ['...or that our server is asked for profiles in an outage', edit('app/privacy/page.tsx', 'relays answer, your browser asks our server', 'relays answer, nobody asks')],
+  ['/llms.txt says "on this test site only"', edit('app/llms.txt/route.ts', 'do not send it anything else.`', 'do not send it anything else. On this test site only.`')],
   ['...or not what happens with an IP address', edit('app/privacy/page.tsx', 'It keeps it only in memory, for a day at most, to stop', 'It keeps it to stop')],
   ['/llms.txt says it on every site', edit('app/llms.txt/route.ts', '${OWN_RELAY ? `', '${true ? `')],
   ['a one-time key sends there', edit('lib/nostr/boost-notes.ts', "state.signer === 'site' ? ownSend(!!opts.relays) : null", 'ownSend(!!opts.relays)')],
