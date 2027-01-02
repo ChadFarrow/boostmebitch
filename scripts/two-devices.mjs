@@ -87,7 +87,8 @@ export const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
 export const AU = `document.querySelector('${MINI_BAR} audio')`;
 export const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 
-/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. `wake`:
+/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending, deaf (dead
+ *  until the app connects again, as the link of a phone that slept). `wake`:
  *  awaited before the answer to `connect`, as a phone that must wake up. `refuse`: that answer is no. */
 export async function makeSigner(RELAY, p, time = REAL) {
   const sk = generateSecretKey(); const pk = getPublicKey(sk);
@@ -102,8 +103,10 @@ export async function makeSigner(RELAY, p, time = REAL) {
     if (msg[0] !== 'EVENT') return;
     let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
     const work = /^(sign_event|nip44_)/.test(q.method);
+    if (q.method === 'connect') s.connects = (s.connects ?? 0) + 1;
+    if (s.mode === 'deaf' && q.method === 'connect') s.mode = 'ok';
     if (work) s.calls.push(q.method);
-    if (s.mode === 'dead' || (work && s.mode === 'silent')) return;
+    if (s.mode === 'dead' || s.mode === 'deaf' || (work && s.mode === 'silent')) return;
     const a = { id: q.id };
     if (work && s.mode === 'no') a.error = 'user rejected';
     else if (work && s.mode === 'pending') a.error = 'permission denied';
