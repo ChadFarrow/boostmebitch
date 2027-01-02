@@ -95,7 +95,7 @@ function faults(src) {
     if (!/wss:\/\//.test(block ?? '')) out.push(`${name} not found`);
     else if (/OWN_RELAY/.test(block)) out.push(`${name} holds it`);
   }
-  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?keeps it only in memory, for a day at most, to stop\s+floods, and never writes it to a disk or a log\.[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
+  const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?keeps it only in memory, for a day at most, to stop\s+floods, and never writes it to a disk or a log\.[\s\S]*?your\s+favorites and your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
   says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'None of it is sent to us\. '\}[\s\S]{0,200}\{OWN_RELAY && \(\s+<p>\s+When you are signed in, the app&apos;s own Nostr relay also keeps/]);
   // Where a site uses it, no page may deny it: the short version, and the address of the other brand.
   says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'There is no database of users[\s\S]{0,300}\{OWN_RELAY && \(\s+<p>\s+If you sign in with Nostr, our own Nostr relay keeps/]);

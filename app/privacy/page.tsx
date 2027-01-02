@@ -242,8 +242,8 @@ export default function PrivacyPage() {
               </span>
               <span className="mt-2 block">
                 If you are signed in, the relay also keeps a copy of what you have on Nostr: your
-                favorites, your settings
-                {IS_ALPHA && ' and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
+                favorites and your settings
+                {IS_ALPHA && ', and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
                 Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
                 relay can see that your account has such a list, how big it is and when it changed.
                 That is the same on every Nostr relay. Public favorites are public here too. Your
