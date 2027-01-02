@@ -81,7 +81,9 @@ async function world(section) {
   }
   async function device(name, width) {
     const d = await openDevice(browser, { name, width, signerRelay: RELAY, answer, source: `
-      window.__played = 0; window.__bars = [];
+      window.__played = 0; window.__bars = []; window.__ws = [];
+      // Every socket of the page, so that a section can end them as a locked phone does.
+      window.WebSocket = new Proxy(window.WebSocket, { construct(W, a) { const w = new W(...a); window.__ws.push(w); return w; } });
       // A wallet that pays nobody, on a page whose section asks for one.
       if (localStorage.getItem('e2e:wallet')) {
         ${PICK_WEBLN}
@@ -270,6 +272,29 @@ async function world(section) {
       await phone.pickUp(); await phone.goesOn(1, 400); await phone.pause(); await wait(2500);
       await phone.front(); await wait(3000);
       t.equal('to the front again with nothing new: no request, no card', [phone.s.calls, await phone.asks()], [[], -1]);
+    },
+    async unlock() {
+      console.log('\nunlock: the phone was locked, and the computer played meanwhile (Chad, 2027-01-02)');
+      const me = person(); await phone.setup(me);
+      await phone.play(1, 700); await phone.listen(); await phone.pause(); await wait(2500);
+      // The lock ends the sockets. The app builds the link to the signer again at the unlock, and a
+      // request in that moment has no way back.
+      const lock = async () => { await phone.hide(true); await phone.js('window.__ws.forEach((w) => w.close()); 1'); await wait(5200); phone.s.calls.length = 0; };
+      await lock(); plant(me, 2, 640, now()); await phone.hide(false);
+      t.ok('its sockets are gone: it asks', await phone.asked(2, 'at 10:40'));
+      t.ok('...with one answer of the signer, and no strike', phone.s.calls.length <= 2 && (await phone.state()) === 'bunker', `${phone.s.calls} ${await phone.state()}`);
+      await phone.keep();
+      phone.s.wake = () => wait(650); // as his phone's log says: signer.reconnect, 651 to 674 ms
+      await lock(); phone.s.mode = 'deaf'; plant(me, 2, 700, now()); await phone.hide(false);
+      t.ok('the link looks open and is dead: it asks when the link is built again', await till(async () => (await phone.cardText()).includes('at 11:40'), 30000), await phone.log());
+      t.equal('...and no strike', await phone.state(), 'bunker');
+      await phone.keep();
+      await lock(); relayDown = true; plant(me, 2, 800, now()); await phone.hide(false); await wait(9000); relayDown = false;
+      t.ok('the first answer of the relay is dead: it asks after the next one', await till(async () => (await phone.cardText()).includes('at 13:20'), 30000), await phone.log());
+      await phone.keep();
+      // A signer that waits for its person gets one request for a return, and no second try.
+      phone.s.mode = 'silent'; plant(me, 2, 1000, now() + 2); await phone.front(); await wait(32000);
+      t.equal('the signer is there and gives no answer: one request, and one strike', [phone.s.calls.length, await phone.state()], [1, 'bunker:1']);
     },
     async playing() {
       console.log('\nplaying: the phone plays while the computer writes');
