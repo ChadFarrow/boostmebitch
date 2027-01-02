@@ -2,12 +2,11 @@ import { NextResponse } from 'next/server';
 import { rateLimit } from '@/lib/rate-limit';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON, communityFeedUrl } from '@/lib/curated-playlists';
 import { communityStoreConfigured, listPlaylistFeedRows } from '@/lib/community/store';
-import { foundDirectory, outsideDirectory } from '@/lib/community/directory';
+import { outsideDirectory } from '@/lib/community/directory';
 import { authUrl } from '@/lib/community/http';
 import { withErrorHandling } from '@/lib/api-handler';
 import { communityDirectoryHeaders } from '@/lib/community/feed-cdn';
-import { buildDirectoryOpml, foundGroupTitle, madeOnGroupTitle, OPML_DOCS_PATH } from '@/lib/opml';
-import { groupFound } from '@/lib/util';
+import { buildDirectoryOpml, madeOnGroupTitle, OPML_DOCS_PATH } from '@/lib/opml';
 import { BRANDS } from '@/lib/brand';
 
 export const runtime = 'nodejs';
@@ -18,9 +17,8 @@ export const maxDuration = 60;
 // List B: /feeds/directory.opml, every playlist /playlists shows, one group per source
 // (Chad, 2026-12-16; the address https://www.boostmebuddy.com/feeds/directory.opml is
 // permanent): the playlists made here (the store, as list A), one group per app in
-// COMMUNITY_PLAYLIST_APPS, the found playlists by the site they come from (only where a
-// COMMUNITY_COLLECT_* switch is on), then each playlist of ChadF's publisher feed under
-// "Curated music playlists". Nostr-only playlists have no feed, so no OPML file can list them.
+// COMMUNITY_PLAYLIST_APPS, then each playlist of ChadF's publisher feed under "Curated
+// music playlists". Nostr-only playlists have no feed, so no OPML file can list them.
 // The same switch, rate limit and single address as list A.
 
 // No Cache-Control on a 404: only a 200 is cached.
@@ -46,26 +44,19 @@ export async function GET(req: Request) {
     // read before that wait could put a playlist deleted during it back on the CDN for an
     // hour. The store half is a FULL read (list A's), never cached here. A store error is
     // a 500, never a file that leaves this site's own playlists out.
-    // The found half runs beside the outside half, in the same budget, and never throws.
-    const finding = foundDirectory();
     const outside = await outsideDirectory();
-    const found = await finding;
     const rows = communityStoreConfigured() ? await listPlaylistFeedRows() : [];
-    // Always Buddy, the brand of the feed address, as list A and each feed's <generator>.
-    const hosted = {
-      title: madeOnGroupTitle(BRANDS.buddy.displayName),
-      entries: rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title, guid: p.podcastGuid })),
-    };
-    // As the page: a found playlist that another group lists is left out, and the rest go
-    // between the apps and the curated group, which is the last of the outside groups.
-    const foundGroups = groupFound(
-      found.rows.map(({ entry, from }) => ({ item: entry, from, url: entry.feedUrl, guid: entry.guid })),
-      [hosted, ...outside.groups].flatMap((g) => g.entries).map((e) => ({ url: e.feedUrl, guid: e.guid })),
-    ).map(({ from, items }) => ({ title: foundGroupTitle(from), entries: items }));
     const { xml } = buildDirectoryOpml(
-      [hosted, ...outside.groups.slice(0, -1), ...foundGroups, ...outside.groups.slice(-1)],
+      [
+        // Always Buddy, the brand of the feed address, as list A and each feed's <generator>.
+        {
+          title: madeOnGroupTitle(BRANDS.buddy.displayName),
+          entries: rows.map((p) => ({ feedUrl: communityFeedUrl(p.id), title: p.title, guid: p.podcastGuid })),
+        },
+        ...outside.groups,
+      ],
       { siteName: BRANDS.buddy.displayName, created: new Date(), docs: `${COMMUNITY_FEED_ORIGIN}${OPML_DOCS_PATH}` },
     );
-    return new NextResponse(xml, { headers: communityDirectoryHeaders(outside.degraded, found.keepSeconds) });
+    return new NextResponse(xml, { headers: communityDirectoryHeaders(outside.degraded) });
   }, 'could not build the playlist directory');
 }

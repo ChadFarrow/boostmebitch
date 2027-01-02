@@ -3775,26 +3775,6 @@ export function feedUrlKey(url: string | undefined): string {
 }
 
 /**
- * The found playlists that nothing in `listed` names already, grouped by the app or site
- * they come from, groups in name order. A playlist is the same one by its feed address or
- * by its GUID. ONE rule for `/playlists` and `/feeds/directory.opml`, so the page and the
- * file for other apps list the same found playlists (Chad, 2026-12-18).
- */
-export function groupFound<T>(
-  rows: readonly { item: T; from: string; url: string | undefined; guid: string | undefined }[],
-  listed: readonly { url: string | undefined; guid: string | undefined }[],
-): { from: string; items: T[] }[] {
-  const urls = new Set(listed.map((p) => feedUrlKey(p.url)).filter(Boolean));
-  const guids = new Set(listed.map((p) => p.guid?.toLowerCase()).filter(Boolean));
-  const groups = new Map<string, T[]>();
-  for (const { item, from, url, guid } of rows) {
-    if (urls.has(feedUrlKey(url)) || (guid && guids.has(guid.toLowerCase()))) continue;
-    groups.set(from, [...(groups.get(from) ?? []), item]);
-  }
-  return [...groups].map(([from, items]) => ({ from, items })).sort((a, b) => a.from.localeCompare(b.from));
-}
-
-/**
  * The credit line of a curated Community playlist: where it was made, and the
  * link to that page. Null for a row with no recorded source.
  *
@@ -7359,14 +7339,37 @@ export function ownFeedId(
 }
 
 /**
- * The boostagram's `url`: the feed the boost was heard on. A Nostr-only
- * playlist has NO feed — its `url` is an `naddr1…` (lib/nostr/playlists.ts) —
- * so it sends none: the field is an RSS address to every receiver that reads
- * it (Helipad, the aggregators), and an naddr there is a string no feed reader
- * can open. Every boostagram builder reads the field through this.
+ * What a feed with no title is called: its host, never its address. The title
+ * goes into each payment record and into a boost note, and the address can be a
+ * listener's key (`boostagramFeedUrl`).
  */
-export function boostagramFeedUrl(podcast: Pick<Podcast, 'url'>): string | undefined {
-  return isNostrPlaylistRef(podcast.url) ? undefined : podcast.url;
+export function untitledFeedName(url: string): string {
+  try { return new URL(url).hostname || 'Untitled'; } catch { return 'Untitled'; }
+}
+
+/**
+ * The boostagram's `url`: the feed the boost was heard on, or none. Every
+ * boostagram builder reads the field through this.
+ *
+ * **A feed that was opened by its own address sends none** (Chad, 2027-01-02:
+ * "leave it out"). It can be a members' feed, whose address is the listener's
+ * key, and each payee, their apps and BoostBox keep this record. Only an
+ * address that Podcast Index lists is surely public: a positive id. A negative
+ * id, `isPreview` and id 0 (a copy that no longer knows) are not. A playlist
+ * that this app serves (`hostedFeedPrefix`, `COMMUNITY_FEED_PREFIX`) has a
+ * negative id too, and its address is public. Same refusals as `boostPageUrl`.
+ *
+ * A Nostr-only playlist has NO feed — its `url` is an `naddr1…`
+ * (lib/nostr/playlists.ts) — so it sends none either: the field is an RSS
+ * address to every receiver that reads it (Helipad, the aggregators).
+ */
+export function boostagramFeedUrl(
+  podcast: Pick<Podcast, 'id' | 'url' | 'isPreview'>,
+  hostedFeedPrefix: string,
+): string | undefined {
+  if (!podcast.url || isNostrPlaylistRef(podcast.url)) return undefined;
+  const listed = podcast.id > 0 && !podcast.isPreview;
+  return listed || podcast.url.startsWith(hostedFeedPrefix) ? podcast.url : undefined;
 }
 
 /**

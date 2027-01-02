@@ -33,7 +33,7 @@ import { resolveRemoteItemFromRss } from './musicl-resolver';
 import { safeFetch } from './safe-fetch';
 import { readCappedText, readPrefixThenScan, MAX_BODY_BYTES } from './capped-body';
 import { escapeHtmlAttr, safeUrlAttr } from './safe-url-attr';
-import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace, windowsKey } from './util';
+import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace, untitledFeedName, windowsKey } from './util';
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, isRenumberedAlbum, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, renumberedAlbum, type RedirectHop } from './moved-feeds';
@@ -47,7 +47,6 @@ import type { DemuRosterState } from './demu-copy';
 import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
 import { BUILD_ID } from './build-id';
 import { runAfter, vercelRuntime } from './vercel-runtime';
-import { collectSwitches } from './community/collect-rules';
 import type { VercelRuntime } from './vercel-runtime';
 
 const BASE = 'https://api.podcastindex.org/api/1.0';
@@ -1961,16 +1960,6 @@ function recordFeedMove(rssUrl: string, hops: readonly RedirectHop[], landedOk: 
  */
 export const LIVE_XML_MAX_AGE_MS = 10_000;
 
-/**
- * A playlist found on another site is read from its saved copy, which asks that site at
- * most once an hour over every instance (lib/community/found-feeds.ts). Undefined: any other
- * feed. With `COMMUNITY_COLLECT_LISTS` off the module is not even loaded.
- */
-async function foundFeed(rssUrl: string) {
-  if (!collectSwitches(process.env).lists) return undefined;
-  return (await import('./community/found-feeds')).readFoundFeed(rssUrl);
-}
-
 // `maxAgeMs` shortens the fresh window for ONE caller without shortening it for
 // everyone. The live-value poller needs the current "now playing", which turns
 // over every few minutes; the normal feed path does not, and dropping the
@@ -2007,17 +1996,6 @@ async function readFeedXml(
   // (possibly shorter) idea of fresh. The cache deliberately doesn't judge.
   const hit = rssXmlCache.get(rssUrl, now);
   if (hit && hit.ageMs < freshMs) return { xml: hit.value, ageMs: hit.ageMs };
-
-  const found = await foundFeed(rssUrl);
-  if (found) {
-    // `silent`, and kept as if read a moment ago: a saved copy is up to an hour old, so it
-    // never settles which song windows are the feed's of now (`readForWindows`).
-    if (found.xml !== null) {
-      rssXmlCache.set(rssUrl, found.xml, now - SETTLED_BY_MS);
-      return { xml: found.xml, ageMs: SETTLED_BY_MS, silent: true };
-    }
-    return found.status === 410 || !hit ? null : { xml: hit.value, ageMs: hit.ageMs, silent: true };
-  }
 
   let xml: string | null = null;
   const hops: RedirectHop[] = [];
@@ -2148,8 +2126,6 @@ async function readLiveFeedXml(
   if (whole && whole.ageMs < freshMs) return { xml: whole.value };
   const liveOnly = liveXmlCache.get(rssUrl, now);
   if (liveOnly && liveOnly.ageMs < freshMs) return { xml: liveOnly.value };
-  const found = await foundFeed(rssUrl);
-  if (found) return found.xml == null ? null : { xml: found.xml };
 
   try {
     const hops: RedirectHop[] = [];
@@ -3135,7 +3111,7 @@ function previewPodcastFromChannel(rssUrl: string, channelXml: string): Podcast 
   const channelImage = channelRssImage ?? channelItunesImage;
   return {
     id: -fnvHash(rssUrl),
-    title: extractText(channelXml, 'title') || rssUrl,
+    title: extractText(channelXml, 'title') || untitledFeedName(rssUrl),
     author: extractText(channelXml, 'itunes:author') ?? extractText(channelXml, 'managingEditor'),
     description: extractText(channelXml, 'description'),
     image: channelImage,

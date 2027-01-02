@@ -261,6 +261,9 @@ export const COMMUNITY_FEED_ORIGIN: string =
 
 export const COMMUNITY_FEED_PATH = '/feeds/playlists/';
 
+/** How the address of each playlist feed that this app serves begins. */
+export const COMMUNITY_FEED_PREFIX: string = `${COMMUNITY_FEED_ORIGIN}${COMMUNITY_FEED_PATH}`;
+
 /** The feature switch: the maker, the list, search, admin and every write read it. */
 export const COMMUNITY_PLAYLISTS_ON: boolean = process.env.NEXT_PUBLIC_COMMUNITY_PLAYLISTS === 'on';
 
@@ -304,8 +307,7 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 /** The id when `url` is exactly `<origin>/feeds/playlists/<uuid>.xml`, else null. */
 export function communityIdFromFeedUrl(url: string | undefined): string | null {
   if (!url) return null;
-  const prefix = `${COMMUNITY_FEED_ORIGIN}${COMMUNITY_FEED_PATH}`;
-  if (!url.startsWith(prefix)) return null;
-  const m = new RegExp(`^(${UUID})\\.xml$`, 'i').exec(url.slice(prefix.length));
+  if (!url.startsWith(COMMUNITY_FEED_PREFIX)) return null;
+  const m = new RegExp(`^(${UUID})\\.xml$`, 'i').exec(url.slice(COMMUNITY_FEED_PREFIX.length));
   return m ? m[1] : null;
 }
