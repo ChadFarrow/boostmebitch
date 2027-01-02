@@ -98,7 +98,7 @@ function faults(src) {
   const says = [['app/privacy/page.tsx', /\{OWN_RELAY && \(\s+<li>\s+<strong>The app&apos;s own Nostr relay[\s\S]*?keeps it only in memory, for a day at most, to stop\s+floods, and never writes it to a disk or a log\.[\s\S]*?your\s+favorites, your settings[\s\S]*?wallet\s+backups do not go\s+there/], ['app/llms.txt/route.ts', /\$\{OWN_RELAY \? `[^`]*this app's own relay/]];
   says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'None of it is sent to us\. '\}[\s\S]{0,200}\{OWN_RELAY && \(\s+<p>\s+When you are signed in, the app&apos;s own Nostr relay also keeps/]);
   // Where a site uses it, no page may deny it: the short version, and the address of the other brand.
-  says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'There is no database of users[\s\S]{0,300}\{OWN_RELAY && \(\s+<p>\s+If you use the app with Nostr, our own Nostr relay keeps/]);
+  says.push(['app/privacy/page.tsx', /\{!OWN_RELAY && 'There is no database of users[\s\S]{0,300}\{OWN_RELAY && \(\s+<p>\s+If you sign in with Nostr, our own Nostr relay keeps/]);
   says.push(['app/privacy/page.tsx', /BRAND\.id === 'buddy'\s+\? 'The address has the name of our other site, because the same people run both sites\./]);
   if (/this app's own relay(?:(?!` : ''\}\n)[\s\S])*On this test site only/.test(src['app/llms.txt/route.ts'])) out.push('/llms.txt says that only a test site uses it');
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);

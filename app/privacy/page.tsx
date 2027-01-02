@@ -57,9 +57,9 @@ export default function PrivacyPage() {
         </p>
         {OWN_RELAY && (
           <p>
-            If you use the app with Nostr, our own Nostr relay keeps a copy of your podcast posts,
-            your favorites and your settings, under your public Nostr key. “Servers we do talk to”
-            says what it keeps and what it cannot read.
+            If you sign in with Nostr, our own Nostr relay keeps a copy of your podcast posts, your
+            favorites and your settings, under your public Nostr key. “Servers we do talk to” says
+            what it keeps, and what we cannot read.
           </p>
         )}
         <p>
