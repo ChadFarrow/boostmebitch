@@ -188,7 +188,7 @@ const KEYS = {
   queueMarkPrefix: 'bmb:queue_mark', // + ':<npub>' — QueueMark: the newest queue event (kind 32334) this device read or sent, whole, and what is in it. It is what tells an old copy on a relay from the newest one, so deliberately absent from EVICTABLE_PREFIXES.
   queueNotesPrefix: 'bmb:queue_notes', // + ':<npub>' — { [note id]: OpenedNote }: what each add note (kind 8334, "+ Queue" in another app) says, so the signer opens each one once and not once per load. Alpha only, while the switch is on. Only the text of a note for this queue is kept (`noteText`): one that turns out to be something else, a wallet backup, is ''. Losing it costs one request per note that is not on the list yet, so it is a cache; it is small (300 at most, 31 days) and stays out of EVICTABLE_PREFIXES.
   queueRelays: 'bmb:queue_relays', // { [relay]: 'yes' | 'no' | 'once' } — each relay's last word on the queue's kind (`RelayWord`, lib/queue-sync.ts). Alpha only. One per DEVICE: it says nothing about a person. Losing it costs one refused event for each relay.
-  heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
+  heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
   ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
@@ -3469,7 +3469,7 @@ export const storage = {
       }
     },
     set: (v: QueueItem): boolean => safeSet(KEYS.nowPlaying, JSON.stringify(v)),
-    /** Sign-out on alpha only, with a synced item (`forgetSyncedItem`). */
+    /** Sign-out with a synced item (`forgetSyncedItem`). */
     clear: () => safeRemove(KEYS.nowPlaying),
   },
 

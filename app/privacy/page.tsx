@@ -181,7 +181,7 @@ export default function PrivacyPage() {
             up, also on another site of ours with the same account. Others cannot read it, but they
             can see when you listen. While My settings is on, the switch can come on by itself on
             your other devices too, when their signer does not ask you each time. With the switch
-            off, REMOVE FROM NOSTR replaces the last one with an empty one.
+            off, REMOVE FROM NOSTR replaces the saved place with an empty one.
           </p>
         )}
         <p>

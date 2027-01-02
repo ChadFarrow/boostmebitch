@@ -442,8 +442,8 @@ const CASES = {
     // (`waitBeside`), and a look in that minute can miss its copy. Here the clock of `back` jumps in the
     // middle of a read, which looks like a late answer. `network` waits for all reads, then the minute.
     const here = () => net.get(OWN).got.some((x) => x.id === gone.id);
-    if (!here()) { await w.network({}); await w.look(); await until(here); }
-    t.ok('...and the deletion goes here too, at the first look after the minute of a late relay at the latest', here());
+    if (!here() && w.list.look === back) { await w.network({}); await w.look(); await until(here); }
+    t.ok(`...and the deletion goes here too${w.list.look === back ? ', at the first look after the minute of a late relay at the latest' : ''}`, here());
   },
   /** The same on a new device, and this relay says nothing at the page load. Then the press "Also
    *  remove my entries" finds nothing to remove. */
