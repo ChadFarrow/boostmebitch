@@ -180,6 +180,7 @@ export const TESTS = {
   playlistpicache: { none: true, needs: ['pi'], reads: true }, // its own servers read a feed at its public host
   renumbered: { none: true },
   livestations: { none: true },
+  liverecord: { none: true },
   adminstations: { none: true, db: true },
   democopy: { none: true },
   newmusiccopy: { none: true },

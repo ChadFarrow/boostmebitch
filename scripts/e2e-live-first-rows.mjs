@@ -20,7 +20,8 @@
 //     visitor's own feeds does not keep an ended show on screen.
 //  7. No new list ever comes: the page says so, the old LIVE row is gone, RETRY says that it
 //     works. A route that answers what no cache may keep is reached past the CDN's copy.
-//  8. A poll whose second request fails keeps the rows and says so; the next one with an answer
+//  8. A poll whose second request fails, or names a show that it could not ask about (`notAsked`),
+//     keeps the rows and says so; the next one with an answer
 //     lets the ended show go. A poll that meets an old copy waits for the new list.
 //  9. Rows that got old ON SCREEN: after a time in the background, or while no answer comes,
 //     a show on air leaves and PLAY closes, for a row of the visitor's own feeds too.
@@ -68,7 +69,8 @@ page.on(async (m) => {
       await world.hold;
       if (world.mineFails) status = 429;
       const ids = feeds.split(',').map(Number);
-      body = { items: (world.mine ?? []).filter((s) => ids.includes(s.feedId)), unverifiedFeeds: 0, truncated: false };
+      const notAsked = world.notAsked?.filter((id) => ids.includes(id));
+      body = { items: (world.mine ?? []).filter((s) => ids.includes(s.feedId) && !notAsked?.includes(s.feedId)), unverifiedFeeds: 0, truncated: false, notAsked };
     } else {
       await world.holdShared;
       const a = u.search === '?direct=1' && world.direct ? world.direct
@@ -232,6 +234,14 @@ try {
   t.equal('...which were asked about the favorite that the old copy named', asked[1], '?feeds=51&only=feeds');
   go();
   t.ok('...and it is on air by its own feed, though the new list does not name it', await until(`/Live\\s*\\(1\\)/.test(document.querySelector('main').textContent)`, 10000));
+  await open({ shared: [{ age: 200, items: [FAV_LIVE, ...SOON] }, { items: SOON }], mine: [], notAsked: [51] }, [FAV_LIVE]);
+  await until(`/Live\\s*\\(1\\)/.test(document.querySelector('main').textContent)`, 30000);
+  await until(banner, 10000);
+  await skip(5_100);
+  await until(`!/Checking/i.test(document.querySelector('main').textContent)`, 5000);
+  await wait(500);
+  t.equal('a favorite that nobody could ask about keeps the row of the old copy, and the page says so', await js(`[/Live\\s*\\(1\\)/.test(document.querySelector('main').textContent), ${banner}]`), [true, true]);
+  world.notAsked = undefined;
 
   console.log('\n7. No new list comes');
   await open({ shared: [{ age: 600, items: [ended, ...SOON] }], direct: { fails: true } });
@@ -265,6 +275,10 @@ try {
   await skip(61_000);
   t.ok('a failed second request says so', await until(banner, 10000));
   t.equal('...and keeps the rows', await names(), ['My Live Show', 'Alpha Live']);
+  Object.assign(world, { mineFails: false, notAsked: [51] });
+  await skip(61_000);
+  t.equal('an answer that could not ask about a show keeps its row, and still says so', [await until(banner, 5000), await names()], [true, ['My Live Show', 'Alpha Live']]);
+  world.notAsked = undefined;
   Object.assign(world, { mineFails: false, mine: [], shared: [{ age: 55, items: [ALPHA, ended] }, { items: [BRAVO] }] });
   asked.length = 0;
   await skip(61_000);
