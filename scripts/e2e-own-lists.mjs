@@ -64,7 +64,7 @@ globalThis.fetch = async (url) => {
 
 const { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } = await import('nostr-tools');
 const { storage } = await import('../lib/storage.ts');
-const { IS_ALPHA, SETTINGS_SITE } = await import('../lib/beta.ts');
+const { IS_ALPHA, PLACE_SYNC, SETTINGS_SITE } = await import('../lib/beta.ts');
 const { useApp } = await import('../lib/store.ts');
 const { hydrateSettings, removeSettingsFromNostr } = await import('../lib/nostr/settings-backup.ts');
 const { hydrateFavorites } = await import('../lib/nostr/favorites-hydrator.ts');
@@ -133,7 +133,7 @@ const LISTS = {
     remove: (id) => { storage.nostrSync.set('settings', id.npub, false); return removeSettingsFromNostr(id); },
   },
   place: {
-    off: !IS_ALPHA, kind: 30078, d: 'boostmebitch:now-playing', text: (n, at) => JSON.stringify({ v: 1, feed: guid(1), item: 'item-1', t: n * 100, d: 3600, at, app: 'BoostMeBitch' }),
+    off: !PLACE_SYNC, kind: 30078, d: 'boostmebitch:now-playing', text: (n, at) => JSON.stringify({ v: 1, feed: guid(1), item: 'item-1', t: n * 100, d: 3600, at, app: 'BoostMeBitch' }),
     on: (npub) => storage.nowSync.set(npub, 'extension'),
     look: back, says: () => (storage.heard.get()?.t ?? 0) / 100,
     change: (id) => { storage.heard.set({ feed: guid(1), item: 'item-1', t: 1234, d: 3600, at: nowSec(), by: id.npub }); back(); },
@@ -438,7 +438,12 @@ const CASES = {
     for (const r of FOUR) hold(r, gone);
     await w.look(); await quiet();
     t.equal('a look does not send the list to the others again', FOUR.filter((r) => net.get(r).got.some((x) => x.id === e.id)), []);
-    t.ok('...and the deletion goes here too', net.get(OWN).got.some((x) => x.id === gone.id));
+    // LATER, never "not at all": after a late answer the app does not wait for this relay for a minute
+    // (`waitBeside`), and a look in that minute can miss its copy. Here the clock of `back` jumps in the
+    // middle of a read, which looks like a late answer. `network` waits for all reads, then the minute.
+    const here = () => net.get(OWN).got.some((x) => x.id === gone.id);
+    if (!here() && w.list.look === back) { await w.network({}); await w.look(); await until(here); }
+    t.ok(`...and the deletion goes here too${w.list.look === back ? ', at the first look after the minute of a late relay at the latest' : ''}`, here());
   },
   /** The same on a new device, and this relay says nothing at the page load. Then the press "Also
    *  remove my entries" finds nothing to remove. */

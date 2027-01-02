@@ -1,6 +1,6 @@
 'use client';
 
-// "You left off at 27:25 on another device. Pick back up?" (alpha only; docs/nostr.md, "Now playing
+// "You left off at 27:25 on another device. Pick back up?" (docs/nostr.md, "Now playing
 // on another device"). The offer of `lib/now-sync-run.ts`, which makes it, drops it and acts on the
 // answer: this file decides only WHEN it opens, and shows it.
 //

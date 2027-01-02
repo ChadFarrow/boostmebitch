@@ -493,7 +493,7 @@ function MoreAboutThis() {
       </p>
       {(PLACE_SYNC || IS_ALPHA) && (
         <p className={p}>
-          {PLACE_SYNC && 'My place is what you listen to, and where you are in it. Your other devices need the switch on too, and ask before they pick it up. '}
+          {PLACE_SYNC && 'My place is what you listen to, and where you are in it. Your other devices need the switch on too, and ask before they pick it up. While My settings is on, it can come on there by itself. '}
           {IS_ALPHA && 'An episode that you add to your queue in another app comes in too.'}
         </p>
       )}

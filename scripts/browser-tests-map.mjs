@@ -61,7 +61,7 @@ export const TESTS = {
   settings: { profile: 'alphafull', minutes: 10 }, // the page with every switch that a build can have
   nostrposts: { profile: 'alphafull', also: [{ profile: 'switches', env: { TWO: '1', ONLY: 'first,top,table,keeps' } }] }, // with streamed sats, and without
   queuesync: { profile: 'alpha', minutes: 10 },
-  nowsync: { profile: 'alphafull' },
+  nowsync: { profile: 'alphafull', also: [{ profile: 'switches', env: { ONLY: 'keep,unlock,refused,off' } }, { profile: 'buddy', env: { ONLY: 'keep,off' } }] },
   soundplace: { profile: 'alphafull' },
   bookmarksync: { profile: 'alphafull' },
   sitesettings: {

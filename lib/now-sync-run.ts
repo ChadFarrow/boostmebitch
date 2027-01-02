@@ -1,6 +1,6 @@
 'use client';
 
-// "Keep my place on my other devices" (alpha only): the part between the player and the note.
+// "Keep my place on my other devices": the part between the player and the note.
 // The rules are in lib/now-sync.ts, the note and the signer in lib/nostr/now-playing.ts, the
 // design in docs/nostr.md, "Now playing on another device".
 //

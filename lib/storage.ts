@@ -179,7 +179,7 @@ const KEYS = {
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
   nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
-  nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices": `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end?, kept? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). `kept`: the person kept what is here, so this note is not asked about again; the next note has no such mark. Removed at sign-out.
   bookmarkSyncPrefix: 'bmb:bookmark_sync', // + ':<npub>' — "Sync my bookmarks" (alpha only): the values of `nowSyncPrefix`, absent = OFF, the default. While it is there, whatever its value, the account has a bookmark list of its own. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   bookmarkCopyPrefix: 'bmb:bookmark_copy', // + ':<npub>' — { id, created_at, text }: the newest bookmark list on Nostr that this device sent or opened, in plain text. Gone when the switch goes off. Not evictable: without it the signer opens the list again.
@@ -188,7 +188,7 @@ const KEYS = {
   queueMarkPrefix: 'bmb:queue_mark', // + ':<npub>' — QueueMark: the newest queue event (kind 32334) this device read or sent, whole, and what is in it. It is what tells an old copy on a relay from the newest one, so deliberately absent from EVICTABLE_PREFIXES.
   queueNotesPrefix: 'bmb:queue_notes', // + ':<npub>' — { [note id]: OpenedNote }: what each add note (kind 8334, "+ Queue" in another app) says, so the signer opens each one once and not once per load. Alpha only, while the switch is on. Only the text of a note for this queue is kept (`noteText`): one that turns out to be something else, a wallet backup, is ''. Losing it costs one request per note that is not on the list yet, so it is a cache; it is small (300 at most, 31 days) and stays out of EVICTABLE_PREFIXES.
   queueRelays: 'bmb:queue_relays', // { [relay]: 'yes' | 'no' | 'once' } — each relay's last word on the queue's kind (`RelayWord`, lib/queue-sync.ts). Alpha only. One per DEVICE: it says nothing about a person. Losing it costs one refused event for each relay.
-  heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
+  heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
   ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
@@ -2219,7 +2219,7 @@ export const storage = {
     },
   },
   /**
-   * "Keep my place on my other devices" (alpha only; lib/nostr/now-playing.ts reads it).
+   * "Keep my place on my other devices" (lib/nostr/now-playing.ts reads it).
    * The raw value: see `nowSyncPrefix`. Null = off.
    */
   nowSync: {
@@ -3469,7 +3469,7 @@ export const storage = {
       }
     },
     set: (v: QueueItem): boolean => safeSet(KEYS.nowPlaying, JSON.stringify(v)),
-    /** Sign-out on alpha only, with a synced item (`forgetSyncedItem`). */
+    /** Sign-out with a synced item (`forgetSyncedItem`). */
     clear: () => safeRemove(KEYS.nowPlaying),
   },
 

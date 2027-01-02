@@ -126,9 +126,9 @@ export async function makeSigner(RELAY, p, time = REAL) {
 /**
  * One device. `answer(path, query, d, request)` answers an /api/ request: a value, null for a 404, a
  * number for that status, undefined for `{}` (a 503 under /api/nostr and /api/lightning). `source` runs first on each page. `time`: the
- * `worldTime()` that this device shares with the others of its world.
+ * `worldTime()` that this device shares with the others of its world. `app`: the site that it opens.
  */
-export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '', time = REAL }) {
+export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '', time = REAL, app = APP }) {
   const space = await browser.openSpace({ clock: time.clock });
   const page = await space.openTab();
   const { send, js, until, on, tap } = page;
@@ -148,7 +148,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
   await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
   await send('Emulation.setDeviceMetricsOverride', { width, height: width < 500 ? 844 : 800, deviceScaleFactor: 1, mobile: width < 500 });
   if (time.tabs) { // the first page of a tab has no clock yet
-    await send('Page.navigate', { url: `${APP}/llms.txt` });
+    await send('Page.navigate', { url: `${app}/llms.txt` });
     await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
     time.tabs.add(page);
   }
@@ -156,7 +156,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
     /** A device that `p` is signed in on, with nothing else in its storage but `extra`. */
     async setup(p, { kind = 'bunker', extra = {} } = {}) {
       d.p = p; d.s = await makeSigner(signerRelay, p, time); d.errors.length = 0;
-      await send('Page.navigate', { url: `${APP}/llms.txt` });
+      await send('Page.navigate', { url: `${app}/llms.txt` });
       await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
       const set = {
         'bmb:relays': JSON.stringify(relays), 'bmb:npub': p.npub, 'bmb:signer': kind, 'bmb:bunker': d.s.session,
@@ -167,7 +167,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
         for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);
       return d;
     },
-    async open(path = '/') { d.at = path; if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${APP}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
+    async open(path = '/') { d.at = path; if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${app}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
     hide: (hidden) => js(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${hidden ? 'hidden' : 'visible'}' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} }); document.dispatchEvent(new Event('visibilitychange')); return 1; })()`),
     /** The app was behind another one, and comes back. */
     async front() { await d.hide(true); await time.wait(5200); d.s.calls.length = 0; await d.hide(false); },
