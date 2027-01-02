@@ -30,6 +30,17 @@ export interface WhatsNewEntry {
 /** NEWEST FIRST. Add a new entry above the others. */
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    id: '2027-01-02-keep-my-place',
+    title: 'Go on where you stopped, on any device',
+    lines: [
+      'Start an episode on your phone, and go on at the same place on your computer. Turn it on in Settings, Nostr: "My place in an episode".',
+      'You need a Nostr sign-in with a signer that answers by itself, so not Amber. Only you can read the place, but others can see when you listen.',
+      // Only the newest entry is shown, and the entry below was on the main site for some hours only: its two facts stay.
+      'Also new there: My settings. Your theme, speeds, amounts and boost choices can be the same on all of your devices. You can turn it off.',
+      'Streaming sats is per minute or per track now. If you had both on, it is per minute. Per track also pays that amount for each part of the talk. Change it in Settings, Wallet and payments.',
+    ],
+  },
+  {
     id: '2027-01-01-settings-everywhere',
     title: 'Your settings on every device',
     lines: [
