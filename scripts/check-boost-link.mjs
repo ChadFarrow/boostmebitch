@@ -16,6 +16,8 @@
 //   6. Until 2027-01-02 the address of a feed that was opened by its own address went to each payee, in
 //      the TLV and in the BoostBox record. For a members' feed that address is the key (Chad, 2027-01-02:
 //      "leave it out"). A feed with no title was called by its address, and the title is in both records too.
+//   7. Until 2027-01-02 an id that this app made itself went out as `feedID` or `itemID`. It names
+//      nothing at Podcast Index: one bot made a dead link of it, and another asked Podcast Index for it.
 //
 // The real modules run here, and `fetch` is a stand-in that keeps the record: nothing is sent. Each caller of
 // `sendBoost` must answer `boostLink` (the type asks), and `e2e:valuetotal` reads the records of a real press.
@@ -40,7 +42,7 @@ registerHooks({ resolve(name, ctx, go) {
   return go(name, ctx);
 } });
 const { storeBoostMetadata } = await import(new URL('lib/v4v/boostbox.ts', ROOT).href);
-const { boostPageUrl, boostagramFeedUrl, playlistRowId, showShareUrl } = await import(new URL('lib/util.ts', ROOT).href);
+const { boostFeedId, boostItemId, boostPageUrl, boostagramFeedUrl, playlistRowId, showShareUrl } = await import(new URL('lib/util.ts', ROOT).href);
 const { getFeedFromRss } = await import(new URL('lib/pi.ts', ROOT).href);
 const { deviceFavoritePodcast } = await import(new URL('lib/device-favorites.ts', ROOT).href);
 
@@ -155,7 +157,23 @@ eq('a live stream that is on Nostr only', at({ id: 0, title: 'Stream' }, { id: 1
   eq('...also as a favorite of this device', deviceFavoritePodcast({ feedUrl: secret.url, title: '' }).title, 'feeds.example');
 }
 
-console.log('\n5. The share links did not change');
+console.log('\n5. `feedID` and `itemID` are ids of Podcast Index, or absent');
+{
+  const ids = (podcast, episode) => [boostFeedId(podcast, episode), boostItemId(episode)];
+  const none = [undefined, undefined];
+  eq('a feed and an episode that Podcast Index holds keep theirs', ids(SHOW, EP), [7, 70]);
+  // A number below 0 is made in this app, and names nothing at a receiver.
+  eq('a feed opened by its own address, and its episode', ids({ ...SHOW, id: -7, isPreview: true }, { ...EP, id: -70, feedId: -7 }), none);
+  eq('...also when the copy on the disk keeps the id alone', ids({ ...SHOW, id: -7 }, { ...EP, id: -70, feedId: -7 }), none);
+  eq('a new episode of a show that Podcast Index holds, read from RSS', ids(SHOW, { ...EP, id: -70 }), [7, undefined]);
+  eq('a playlist that this app serves, and a song on it', ids({ id: -9, isPreview: true, title: 'List', medium: 'musicL', podcastGuid: P }, { ...EP, id: playlistRowId(A, 'song'), feedId: -9 }), none);
+  // `streamToEpisode` (lib/nostr/live-streams.ts): its made id is above 0.
+  eq('a live stream that is on Nostr only', ids({ id: 0, title: 'Stream' }, { id: 7, feedId: 0, guid: '30311:ab:cd', liveHostPubkey: 'ab', title: 'Stream' }), none);
+  eq('no id, and ids that are no ids', [ids({ ...SHOW, id: 0 }, { ...EP, id: 0 }), ids({ ...SHOW, id: NaN }, { ...EP, id: NaN })], [none, none]);
+  eq('a boost of a show names no episode', ids(SHOW, undefined), [7, undefined]);
+}
+
+console.log('\n6. The share links did not change');
 eq('with no window and no origin: no link', showShareUrl(SHOW, EP.guid, 620), null);
 globalThis.window = { location: { origin: 'https://here.example' } };
 eq('with none given: the page\'s own origin', showShareUrl(SHOW), `https://here.example/?podcast=${A}`);
