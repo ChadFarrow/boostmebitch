@@ -84,7 +84,7 @@ dns.lookup = async (h, o) => (hosts.has(h) ? (o && o.all ? [{ address: '93.184.2
 require('node:module').syncBuiltinESMExports();
 // The Vercel Runtime Cache, holding the known-live list as the 2-hourly check writes it.
 globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({ cache: { get: async (k) => (k === world.knownKey ? world.known : null), set: async () => {} } }) };
-const answer = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json' } });
+const answer = (v, status = 200, more = {}) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json', ...more } });
 globalThis.fetch = async (input) => {
   const u = new URL(typeof input === 'string' ? input : input.url ?? String(input));
   if (world.docs[u.href]) return new Response(world.docs[u.href], { headers: { 'content-type': 'application/rss+xml' } });
@@ -92,7 +92,7 @@ globalThis.fetch = async (input) => {
   const at = u.pathname.replace('/api/1.0', '');
   const q = (n) => u.searchParams.get(n);
   if (at === '/episodes/live') return answer({ items: world.piLive });
-  if (at === '/podcasts/byfeedid' && q('id') === '990429') return answer({}, 429);
+  if (at === '/podcasts/byfeedid' && q('id') === '990429') return answer({}, 429, { 'retry-after': '1' });
   if (at === '/podcasts/byfeedid') return answer({ feed: world.piFeeds.find((f) => String(f.id) === q('id')) ?? [] });
   if (at === '/podcasts/byguid') return answer({ feed: world.piFeeds.find((f) => f.podcastGuid === q('guid')) ?? [] });
   if (at === '/episodes/byfeedid') return answer({ items: [] });
@@ -150,6 +150,8 @@ if (runs('api')) {
   t.equal('...also with no feed named', (await fetch(`${APP}/api/live-shows?only=feeds`)).headers.get('cache-control'), 'private, max-age=30');
   const refused = await fetch(`${APP}/api/live-shows?feeds=990429&only=feeds`);
   t.equal('Podcast Index refuses (429): the answer says so, never an empty list', [refused.status, (await refused.json()).items ?? null], [429, null]);
+  // The server asks nothing for the second that the refusal named (e2e:liverecord).
+  await new Promise((r) => setTimeout(r, 1100));
   const both = await fetch(`${APP}/api/live-shows?feeds=990005`);
   t.equal('?feeds= alone still answers everything, for a page from before', (await both.json()).items.length, items.length);
 }
