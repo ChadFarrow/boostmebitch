@@ -1,6 +1,6 @@
 'use client';
 
-// The note with the settings of ONE SITE (alpha today): kind 30078, d
+// The note with the settings of ONE SITE: kind 30078, d
 // `boostmebitch:settings:<site>` at the USER's pubkey, NIP-44 to the person's own key, the text
 // of `noteText` (site-settings.ts). docs/nostr.md, "The settings of a site".
 //

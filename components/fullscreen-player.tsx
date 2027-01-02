@@ -233,6 +233,7 @@ import { StreamMeter, useStreamPanel } from './streaming-settings';
 import { useLiveBlockImage } from './live-now-playing';
 import { LiveEdge } from './player/live-edge';
 import { VolumeControl } from './player/volume-control';
+import { CoverTap } from './player/cover-tap';
 import { LiveChatPager, type LivePagerPage } from './player/live-chat-pager';
 import { useFollowActiveRow } from './player/use-follow-active-row';
 import { usePlayerDialog } from './player/use-player-dialog';
@@ -651,6 +652,7 @@ export function FullscreenPlayer({
   audioErr,
   soundNote,
   waiting,
+  loading,
   playSource,
   liveBehindSec,
   onGoLive,
@@ -705,6 +707,8 @@ export function FullscreenPlayer({
   /** The player waits for a lost signal. Said IN PLACE of the show's title, as the
    *  mini-bar says it: a line of its own would come out of the cover's height. */
   waiting: boolean;
+  /** It plays, but is not at its place yet: nothing is heard. Said in the same place. */
+  loading: boolean;
   /** Where the playing bytes come from (#669), as <Player> attached them;
    *  `null` while a download's local read is in flight. A live item has no
    *  seek row, and so no mark. */
@@ -1629,7 +1633,9 @@ export function FullscreenPlayer({
         // page scrolls past that. From sm: up the chat is the right-hand
         // pane and the cover is unchanged (docs/irc.md).
         <div key="cover" ref={coverBoxRef} className={`w-full ${pagerLayout ? 'max-w-[min(28rem,max(11rem,calc(100dvh_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_22rem)))]' : 'max-w-[min(28rem,max(11rem,calc(100dvh_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_30rem)))]'} sm:max-w-lg lg:max-w-xl aspect-square`}>
-          {bigCover('w-full h-full rounded-xl border border-bone/10 bg-bone/5 shadow-2xl text-5xl')}
+          <CoverTap isPlaying={isPlaying} onToggle={togglePlay} sole={!!liveStreamId}>
+            {bigCover('w-full h-full rounded-xl border border-bone/10 bg-bone/5 shadow-2xl text-5xl')}
+          </CoverTap>
         </div>
       )}
       {/* Audio/Video picker sits directly UNDER the art/video (centered), so
@@ -1673,7 +1679,7 @@ export function FullscreenPlayer({
   const titleBlock = (withErr = true) => (
     <div className="min-w-0">
       <h1 className="font-display text-2xl lg:text-3xl leading-tight break-words">{episode.title}</h1>
-      <p className="text-sm text-muted mt-1.5 break-words">{waiting && withErr ? '⋯ waiting for signal' : showLine(episode, podcast)}</p>
+      <p className="text-sm text-muted mt-1.5 break-words">{waiting && withErr ? '⋯ waiting for signal' : loading && withErr && !audioErr ? '⋯ buffering' : showLine(episode, podcast)}</p>
       {authorLine(podcast.title, podcast.author) && (
         <p className="text-xs text-muted mt-0.5 break-words">{authorLine(podcast.title, podcast.author)}</p>
       )}
@@ -2126,7 +2132,8 @@ export function FullscreenPlayer({
                   <p className="text-xs text-muted mt-0.5 break-words">{authorLine(podcast.title, podcast.author)}</p>
                 )}
               </div>
-              {/* Play/pause now lives on the video; prev/next aren't meaningful
+              {/* Play/pause now lives on the video, or on the cover while the stream
+                  plays as sound (<CoverTap sole>); prev/next aren't meaningful
                   for a single live stream, so this row is just the actions —
                   BOOST stretches as the primary one, FAV / SHARE share it. This
                   keeps the controls short and hands the space to the chat. */}

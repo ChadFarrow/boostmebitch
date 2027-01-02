@@ -74,7 +74,7 @@ const { sendRemovals } = await import('../lib/nostr/own-list.ts');
 const site = await import('../lib/nostr/site-settings-run.ts');
 const { changed } = await import('../lib/nostr/site-settings.ts');
 const { removeNowPlaying } = await import('../lib/nostr/now-playing.ts');
-const { startNowSync } = await import('../lib/now-sync-run.ts');
+const { currentOffer, openOffer, pickUp, startNowSync, subscribeOffer } = await import('../lib/now-sync-run.ts');
 const { removeBookmarkList } = await import('../lib/nostr/bookmark-list.ts');
 const marks = await import('../lib/bookmark-sync-run.ts');
 const { takeClipBookmarks } = await import('../lib/clip-bookmarks.ts');
@@ -91,6 +91,14 @@ const seq = (n) => [...Array(n).keys()];
 // something. `holds(e)`: the event has that change. `all(e)`: and all of version 5 too. `off`: this
 // site does not have the list.
 const back = () => { later(6_000); document.dispatchEvent(new Event('visibilitychange')); };
+// The app asks before it takes the place of another device (#1166). Here the person says yes each
+// time, pauses, and comes back: before an answer nothing goes to a relay that is behind.
+subscribeOffer(() => setTimeout(() => {
+  if (!currentOffer() || !openOffer()) return;
+  pickUp();
+  useApp.getState().setPlaying(false);
+  back();
+}));
 const mark = (n, at) => ({ id: `mark-${n}`, at: at * 1000, t: 10 * n, feedGuid: guid(1), itemGuid: `item-${n}` });
 const open = (e) => { try { return nip44.v2.decrypt(e.content, box(who)); } catch { return ''; } };
 const LISTS = {

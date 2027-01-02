@@ -1202,6 +1202,14 @@ async function browserHalf(APP) {
       const r = h?.getBoundingClientRect();
       return !!r && r.left >= 0 && r.right <= innerWidth + 1 && r.width > 0;
     })()`));
+    // The picture is a press for ▶/❚❚ (<CoverTap>), and the finger that flicks the pages lands on it.
+    const onCover = () => js(`JSON.stringify((() => { const r = ${q('[data-live-page="player"] [data-cover-tap]')}?.getBoundingClientRect(); return r ? [r.x + r.width / 2, r.y + r.height / 2] : null; })())`).then(JSON.parse);
+    const coverAt = await onCover();
+    await page.finger(coverAt[0] + 120, coverAt[1], -260);
+    await wait(900);
+    c.equal('a flick that starts on the picture shows CHAT, and the show plays on', [await activeTab(), await playingNow()], ['chat', playing0]);
+    await flick(260);
+    c.equal('…and a flick back shows PLAYER', await activeTab(), 'player');
     await click('[data-live-tabs] [role=tab]:nth-child(2)');
     await wait(900);
     c.equal('a tap on CHAT goes back to the chat', await activeTab(), 'chat');
@@ -1209,6 +1217,15 @@ async function browserHalf(APP) {
     c.equal('no QUIT and no second JOIN across the flicks', [fake.received.filter((l) => l === 'QUIT :bye').length - mmoQuits0, fake.received.filter((l) => l === 'JOIN #MMO').length], [0, 1]);
     c.equal('the audio did not reload (no loadstart) and still plays', [await js('window.__loadstarts'), await playingNow()], [0, playing0]);
     c.equal('one media element plays', playing0, 1);
+    await click('[data-live-tabs] [role=tab]:nth-child(1)');
+    await wait(900);
+    const coverNow = await onCover();
+    await page.finger(...coverNow);
+    c.ok('a tap on the picture pauses the show', await until(`![...document.querySelectorAll('audio,video')].some((m) => !m.paused) && !!${q('[data-live-bar] [aria-label="Play"]')}`, 5000));
+    await page.finger(...coverNow);
+    c.ok('…and the next tap plays it', await until(`[...document.querySelectorAll('audio,video')].filter((m) => !m.paused).length === 1 && !!${q('[data-live-bar] [aria-label="Pause"]')}`, 8000));
+    await click('[data-live-tabs] [role=tab]:nth-child(2)');
+    await wait(900);
 
     // The bar steps aside while the composer has focus, so the composer sits
     // where it sat before: at the overlay's bottom edge, over the keyboard.

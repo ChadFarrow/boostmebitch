@@ -1,6 +1,7 @@
 // `npm run check:boostrelay` — pins lib/nostr/boost-relay.ts: a boost note goes to
 // relay.onlyboosts.social FIRST, then to the person's relays and to Chad's own relay,
-// and nothing else goes to those two.
+// and, but for the synced queue and the quiet records (3369) to the first one, nothing else
+// goes to those two.
 //
 // WHAT BREAKS IF THIS GOES WRONG, in both directions, and nothing on screen says so:
 //   - the relay gets INTO `DEFAULT_RELAYS` (or the profile or live sets): it

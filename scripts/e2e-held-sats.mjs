@@ -222,6 +222,7 @@ async function listener(t) {
           const helper = a.destination.endsWith('2');
           if (helper && m === 'refuse-helper') throw new Error('no route found');
           if (helper && m === 'lose-helper') throw new Error('Payment timed out');
+          if (helper && m === 'odd-helper') throw new Error('PAYMENT_FAILED');
           return { preimage: '00'.repeat(32) };
         },
       };
@@ -980,13 +981,21 @@ const missedKeys = `Object.keys(localStorage).filter((k) => k.startsWith('bmb:st
 /** The clock of these sections: 1 sat a second, so that what is heard on the way stays under the 10 sats that go out. */
 const SLOW = { rate: 60, extra: CASES };
 /** Item `k` is paid `sats`, by a press on play, and then it is paused again. */
-async function hundred({ tapRow, plays, pause, press, editRecords, settle }, k, sats = 100) {
+async function hundred({ one, legs, tapRow, plays, pause, press, editRecords, settle }, k, sats = 100) {
+  // The engine counts once a second, and on a busy machine it knows the payee late. Without a record on the disk
+  // nothing would be paid, and a check that "nothing" came of it would be green.
+  const waits = (held) => one.until(`Object.keys(localStorage).some((x) => { const r = x.startsWith('bmb:stream_pending') && JSON.parse(localStorage.getItem(x)); return r && r.key.endsWith('${guid(k)}') && (${!held} || !r.open); })`, 10000, 100);
   await tapRow(k);
   await plays();
-  await wait(1500);
+  if (!await waits(false)) throw new Error(`item ${k} plays, and no second of it was counted`);
+  await wait(500);
   await pause();
+  if (!await waits(true)) throw new Error(`item ${k} is paused, and its balance is not on hold`);
+  const mark = legs.length;
   await editRecords(`(r) => { if (r.key.endsWith('${guid(k)}')) r.buckets[''] = ${sats * 1000}; }`);
   await press();
+  for (let i = 0; i < 50 && !legs.slice(mark).some((l) => l.b?.episode_guid === guid(k)); i++) await wait(100);
+  if (!legs.slice(mark).some((l) => l.b?.episode_guid === guid(k))) throw new Error(`item ${k}: the wallet was not asked`);
   await settle();
   await pause();
 }
@@ -1091,6 +1100,12 @@ alphaSection(24, 'Who is paid at the second try, what is not on the list, and Cl
   await hundred(L, 10);
   await openList(L);
   setPayees(10, [{ name: 'Band A', type: 'node', address: node(811), split: 97 }, host]);
+  await wallet('refuse');
+  await one.tap(missedButton('Try all again once'));
+  t.ok('an empty wallet: it says so', await one.until(`${MISSED}?.said === 'Nothing was sent. 97 sats stay on the list: not enough sats in your wallet.'`, 8000, 100), JSON.stringify(await wordsOf(L)));
+  t.equal('…and the list and its button stay', [(await wordsOf(L))?.lines.length, (await wordsOf(L))?.buttons], [1, ['Try all again once', 'Clear']]);
+  await shoot(one, 'list-empty-wallet');
+  await wallet('ok');
   let mark = legs.length;
   await one.tap(missedButton('Try all again once'));
   t.ok('the feed has a new address for the same receiver: that one is paid', await one.until(`${MISSED}?.said === 'Sent all 97 sats.'`, 8000, 100), JSON.stringify(await wordsOf(L)));
@@ -1130,11 +1145,15 @@ alphaSection(24, 'Who is paid at the second try, what is not on the list, and Cl
   // No answer is not "did not arrive", and a payment that reached nobody goes back to the balance. One of both is
   // not given back, so the share that surely failed is on the list.
   await leaveSettings(one.js);
+  await wallet('odd-helper');
+  await hundred(L, 0, 30);
+  const odd = await shortLine(one, '3 sats to Host 0 helper may or may not have arrived (no clear answer came)');
+  t.ok('an error that nobody knows: the meter does not say "did not reach"', odd.ok, odd.line);
   await wallet('lose-helper');
   await hundred(L, 0, 30);
   await wallet('refuse');
   await hundred(L, 1);
-  t.equal('no answer, or nobody reached: nothing on the list', await one.js(`${missedKeys}.length`), 0);
+  t.equal('that, no answer, or nobody reached: nothing on the list', await one.js(`${missedKeys}.length`), 0);
   await wallet('lost');
   await hundred(L, 10);
   t.equal('one surely failed and the other gave no answer: the first is on it', await one.js(`JSON.parse(localStorage.getItem('bmb:stream_missed:guest') ?? '[]').map((m) => m.balance.buckets[''])`), [97000]);

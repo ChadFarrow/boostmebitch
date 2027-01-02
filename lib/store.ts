@@ -8,7 +8,7 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 /** See `favoritesSyncCount`. `removed` is absent for 'create-pending' and 'add-pending'. */
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
 import { quietly, storage, type PlayVersion, type StoredPlayAs } from './storage';
-import { IS_ALPHA } from './beta';
+import { PLACE_SYNC } from './beta';
 import { noteQueueChange, queueIsSynced } from './queue-log';
 import { resolvePublishRelays } from './nostr/relays';
 import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
@@ -194,6 +194,10 @@ interface AppState {
    */
   signalWait: boolean;
   setSignalWait: (b: boolean) => void;
+  /** The element plays, silent, and is not at its place yet (`armStartSeek`, its only writer):
+   *  nothing is heard, so the streaming engine counts nothing, as in a wait for the signal. */
+  jumping: boolean;
+  setJumping: (b: boolean) => void;
   togglePlay: () => void;
   setPlaying: (b: boolean) => void;
   setPosition: (s: number) => void;
@@ -239,8 +243,9 @@ interface AppState {
   // audio element). The nonce lets the same target fire twice. Surfaces that
   // aren't the player — e.g. a transcript line or chapter in the detail view —
   // request a seek through this instead of touching the media element.
-  seekReq: { t: number; n: number } | null;
-  requestSeek: (t: number) => void;
+  seekReq: { t: number; n: number; starts?: boolean } | null;
+  /** `starts`: ▶ follows in this same press, and the jump waits for it (player/start-seek.ts). */
+  requestSeek: (t: number, starts?: boolean) => void;
   // Swap the CURRENT item's value block without disturbing playback — the live
   // value switch (lib/v4v/live-value.ts). Every `episode.value` reader follows
   // for free. A no-op unless `guid` is the item playing now, so a resolve that
@@ -1583,6 +1588,8 @@ export const useApp = create<AppState>((set, get) => ({
   clearAutoResume: () =>
     set((s) => (s.autoResumeKey || s.liveResumeBlocked ? { autoResumeKey: null, liveResumeBlocked: null } : {})),
   signalWait: false,
+  jumping: false,
+  setJumping: (b) => set((s) => (s.jumping === b ? {} : { jumping: b })),
   setSignalWait: (b) => set((s) => (s.signalWait === b ? {} : { signalWait: b })),
   togglePlay: () => set((s) => ({ isPlaying: !s.isPlaying })),
   setPlaying: (b) => set({ isPlaying: b }),
@@ -1643,7 +1650,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => (s.soundOnlyFiles.has(url) ? {} : { soundOnlyFiles: new Set(s.soundOnlyFiles).add(url) })),
 
   seekReq: null,
-  requestSeek: (t) => set((s) => ({ seekReq: { t, n: (s.seekReq?.n ?? 0) + 1 } })),
+  requestSeek: (t, starts) => set((s) => ({ seekReq: { t, n: (s.seekReq?.n ?? 0) + 1, starts } })),
   // Replaces `value` and NOTHING else. Touching episode.id or enclosureUrl
   // would re-run <Player>'s source effect (deps [episode.id, videoMode]) and
   // kill playback and the hls.js attachment mid-broadcast.
@@ -1878,7 +1885,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => (s.isPlaying ? {} : { shuffle: null, previewKey: null, clip: null, ...revealed(s, item) })),
   heardForeign: null,
   forgetSyncedItem: (npub) => {
-    if (!IS_ALPHA) return;
+    if (!PLACE_SYNC) return;
     const synced = storage.nowSync.get(npub) !== null;
     storage.heard.clear();
     storage.nowCopy.clear(npub);

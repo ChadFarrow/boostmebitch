@@ -207,7 +207,7 @@ const sendReport = () => js(`(async () => {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
   setter.call(ta, 'e2e: playback log check'); ta.dispatchEvent(new Event('input', { bubbles: true }));
   await new Promise((r) => setTimeout(r, 200));
-  [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent)).click();
+  [...dlg.querySelectorAll('button')].find((b) => /^Send$/.test(b.textContent.trim())).click();
   for (let i = 0; i < 40 && window.__reports.length < (window.__want || 1); i++) await new Promise((r) => setTimeout(r, 250));
   return window.__reports.at(-1) ?? null;
 })()`);
