@@ -207,6 +207,7 @@ async function payLnurl(
   payer: string | null,
   boostagram: Boostagram,
   feedGuid: string | undefined,
+  boostLink: string | undefined,
 ): Promise<BoostResult> {
   const stored = await storeBoostMetadata({
     boostagram,
@@ -214,6 +215,7 @@ async function payLnurl(
     splitWeight: recipient.split,
     legMsat: sats * 1000,
     feedGuid,
+    boostLink,
   });
   // Handed over separately, NOT pre-joined: the two truncate differently and
   // fetchLnInvoice is the only place that knows the recipient's commentAllowed.
@@ -405,6 +407,7 @@ async function payOne(
   boostagram: Boostagram,
   canKeysend: KeysendCapability,
   feedGuid: string | undefined,
+  boostLink: string | undefined,
 ): Promise<BoostResult> {
   const base: BoostResult = { recipient, sats, ok: false };
   if (sats <= 0) return { ...base, ok: true };
@@ -457,7 +460,7 @@ async function payOne(
                 : 'no .well-known/keysend endpoint'
         })`,
       );
-      return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid);
+      return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid, boostLink);
     }
     console.info(
       `[keysend] ${recipient.address} → keysend ${upgraded.address.slice(0, 12)}…` +
@@ -549,7 +552,7 @@ async function payOne(
         })`,
       );
       try {
-        return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid);
+        return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid, boostLink);
       } catch (retryErr) {
         // Name BOTH attempts. The user watched this leg try a keysend, so
         // surfacing only the LNURL error reports a cause they never saw and
@@ -617,6 +620,12 @@ export async function sendBoost(args: {
    * default would put the song's feed back under the show's name.
    */
   feedGuid: string | undefined;
+  /**
+   * This app's page of what was boosted: `boostPageUrl(BRAND.origin, podcast, episode, ts)`, the item
+   * of `feedGuid`. An LNURL leg's BoostBox record carries it as `boost_link`. Required for the same
+   * reason, and not on the boostagram for the same reason.
+   */
+  boostLink: string | undefined;
   rail?: Rail;
   /**
    * The wallet that pays: `payerOf(rail)` at the press. A caller that sends more than one boost for one
@@ -749,7 +758,7 @@ export async function sendBoost(args: {
     async (i) => {
       const n = ++started;
       const legStart = Date.now();
-      const r = await payOne(recipients[i], splits[i], rail, payer, args.boostagram, canKeysend, args.feedGuid);
+      const r = await payOne(recipients[i], splits[i], rail, payer, args.boostagram, canKeysend, args.feedGuid, args.boostLink);
       results[i] = r;
       // `n` is the leg's place in the PAY order, so the line names no one.
       if (!r.ok) {
