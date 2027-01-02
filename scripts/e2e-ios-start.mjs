@@ -55,7 +55,8 @@ const WATCH = `
 const phone = await launchPhone();
 console.log(`\n${phone.runtime}, simulated`);
 const t = checker();
-const relay = createRelay({ port: 0, log: null }); const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+let mute = false; // the relay gives no answer but to the signer
+const relay = createRelay({ port: 0, log: null, reqDelay: (fs) => (mute && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0) }); const RELAY = `ws://127.0.0.1:${await relay.ready}`;
 const d = await openDevice(phone, { name: 'phone', width: 390, signerRelay: RELAY, source: WATCH, answer: (path, q) => {
   const s = q.some((x) => x.includes(ALBUM.podcastGuid) || x === String(ALBUM.id) || x === ALBUM.url) ? ALBUM : SHOW;
   return { '/api/by-guid': { podcast: s }, '/api/feed': { podcast: s, episodes: s === SHOW ? [...rows(s), FILM] : rows(s) }, '/api/audio-probe': { status: 206 }, '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: null }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false } }[path];
@@ -174,6 +175,20 @@ const sections = {
       const r = await js(`[${AU}.playbackRate, ${AU}.muted, ${AU}.paused, window.__ends.length]`); t.equal(`▶ on the lock screen at 3x, ${n}: muted within a second`, r, [3, true, false, 0]);
     }
     await phone.front();
+  },
+  /** Chad, 2027-01-02: the app is open, the phone is locked, another device plays, the phone is
+   *  unlocked, and no pop-up came. iOS stops a page that is behind and silent. */
+  async unlock() {
+    const asks = (at, ms) => until(`[...document.querySelectorAll('[data-other-device]')].some((c) => c.checkVisibility({ visibilityProperty: true }) && c.innerText.includes('${at}'))`, ms);
+    const away = async (sec) => { await phone.hide(); await wait(20000); plant(sec); await phone.front(); };
+    await cold(1200); d.s.wake = () => wait(650);
+    await away(300); t.ok('behind for 20 s, and back: it asks', await asks('5:00', 20000), await js(BAR));
+    await tap(`document.querySelector('[data-keep-mine]')`); await wait(800); await tap(`document.querySelector('[data-keep-mine]')`);
+    d.s.mode = 'deaf'; await away(360); t.ok('the link to the signer is dead until it is built again, in 0.65 s: it asks', await asks('6:00', 30000), await js(BAR));
+    await wait(800); await tap(`document.querySelector('[data-keep-mine]')`);
+    mute = true; await away(420); await wait(9000); mute = false;
+    t.ok('the first answer of the relay is dead: it asks after the next one', await asks('7:00', 30000), await js(BAR));
+    t.equal('...and nothing started by itself', await js(`${AU}.paused`), true); d.s.wake = null;
   },
   async lock() {
     await cold(1200, { dl: true }); await press('/^Play$/'); await sounds('▶', 1200);

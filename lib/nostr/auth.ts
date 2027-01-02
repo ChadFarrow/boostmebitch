@@ -824,15 +824,20 @@ export type SignerCheck =
  * the user's approval. Answering `ok` there is the behaviour before this
  * existed, which is the safe direction: the signature is attempted and reports
  * its own failure.
+ *
+ * `join`: a restore that is running makes the session busy too, with its own `connect`, and
+ * until that ends the closed adapter is the installed one. A caller that can wait, and whose
+ * failed request counts against the signer (lib/now-sync-run.ts), waits for that restore.
  */
-export async function checkSignerLink(): Promise<SignerCheck> {
+export async function checkSignerLink({ join = false } = {}): Promise<SignerCheck> {
   if (!storage.npub.get()) return { kind: 'ended' };
   if (storage.signer.get() !== 'bunker') return { kind: ownSignerMissing() ? 'locked' : 'ok' };
   // A 'bunker' session with no stored pointer has nothing to rebuild FROM, and
   // `restoreBunkerSigner` would answer `no-session` — a storage fact, not a
   // link fact. The signature reports whatever is wrong there.
   if (!storage.bunker.get()?.uri) return { kind: 'ok' };
-  if (bunkerBusy()) return { kind: 'ok' };
+  const joins = join && restoreInFlight !== null && restoreInFlightUri === storage.bunker.get()?.uri;
+  if (bunkerBusy() && !joins) return { kind: 'ok' };
   let r: BunkerRestoreResult;
   try {
     r = await restoreBunkerSigner('check');

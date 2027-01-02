@@ -9,7 +9,7 @@
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:sitesettings
 //   ONLY=change,both runs those sections; SHOTS=<dir> also writes the pictures.
 //   SITE=www for a build with no stage flag (the main site, and Boost Me Buddy), SITE=beta for one
-//   with NEXT_PUBLIC_BETA=1. There `place` and `queue` have no switch, so their sections are alpha's.
+//   with NEXT_PUBLIC_BETA=1. There `queue` has no switch, so its sections are alpha's.
 //   `firstkey`, `firstext`, `firstremote` and `firstamber` are the first day of a site: devices that never heard of this.
 //
 // It counts what each device asks of the signer; `day` is a normal day.

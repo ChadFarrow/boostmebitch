@@ -3775,6 +3775,26 @@ export function feedUrlKey(url: string | undefined): string {
 }
 
 /**
+ * The found playlists that nothing in `listed` names already, grouped by the app or site
+ * they come from, groups in name order. A playlist is the same one by its feed address or
+ * by its GUID. ONE rule for `/playlists` and `/feeds/directory.opml`, so the page and the
+ * file for other apps list the same found playlists (Chad, 2026-12-18).
+ */
+export function groupFound<T>(
+  rows: readonly { item: T; from: string; url: string | undefined; guid: string | undefined }[],
+  listed: readonly { url: string | undefined; guid: string | undefined }[],
+): { from: string; items: T[] }[] {
+  const urls = new Set(listed.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  const guids = new Set(listed.map((p) => p.guid?.toLowerCase()).filter(Boolean));
+  const groups = new Map<string, T[]>();
+  for (const { item, from, url, guid } of rows) {
+    if (urls.has(feedUrlKey(url)) || (guid && guids.has(guid.toLowerCase()))) continue;
+    groups.set(from, [...(groups.get(from) ?? []), item]);
+  }
+  return [...groups].map(([from, items]) => ({ from, items })).sort((a, b) => a.from.localeCompare(b.from));
+}
+
+/**
  * The credit line of a curated Community playlist: where it was made, and the
  * link to that page. Null for a row with no recorded source.
  *
@@ -7375,12 +7395,13 @@ export function boostagramFeedUrl(
 /**
  * A boostagram's `feedID`: the show's Podcast Index id, or ABSENT when it is
  * not known. `feedID` is optional on the wire; a made-up one names another
- * feed in a payment record the recipient keeps.
+ * feed in a payment record the recipient keeps. So an id below 0, which this
+ * app makes for a feed that it read itself, is not sent (bob, 2027-01-02).
  *
  * `podcast` is the show the boost names, and on a playlist page that is the
  * playlist ON PURPOSE: the primary fields name where the listener was and
- * `remote_*` names the track (docs/money-boosts.md). This refuses two things
- * only: an id of 0 (a `/downloads` row or a queued playlist track whose own id
+ * `remote_*` names the track (docs/money-boosts.md). This also refuses two
+ * things: an id of 0 (a `/downloads` row or a queued playlist track whose own id
  * is not known), and a show REBUILT from a legacy playlist row (`ownShowOf`
  * under the id that row carried, which was the playlist's — a queue or history
  * entry saved before the fix).
@@ -7389,11 +7410,21 @@ export function boostFeedId(
   podcast: Pick<Podcast, 'id' | 'medium'>,
   episode?: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'> | null,
 ): number | undefined {
-  if (!podcast.id || !Number.isFinite(podcast.id)) return undefined;
+  if (!(podcast.id > 0)) return undefined;
   if (episode && !isPlaylistMedium(podcast) && podcast.id === episode.feedId && builtByPlaylistRoute(episode)) {
     return undefined;
   }
   return podcast.id;
+}
+
+/**
+ * A boostagram's `itemID`: the episode's Podcast Index id, or absent. An id
+ * that this app made names nothing outside it: below 0 (an episode read from
+ * RSS, a song on a playlist), or the one of a live stream that is on Nostr
+ * only. `episode_guid` names the episode either way.
+ */
+export function boostItemId(episode?: Pick<Episode, 'id' | 'liveHostPubkey'> | null): number | undefined {
+  return episode && episode.id > 0 && !episode.liveHostPubkey ? episode.id : undefined;
 }
 
 /**

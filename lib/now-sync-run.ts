@@ -1,6 +1,6 @@
 'use client';
 
-// "Keep my place on my other devices" (alpha only): the part between the player and the note.
+// "Keep my place on my other devices": the part between the player and the note.
 // The rules are in lib/now-sync.ts, the note and the signer in lib/nostr/now-playing.ts, the
 // design in docs/nostr.md, "Now playing on another device".
 //
@@ -19,6 +19,7 @@ import type { Place } from '@/components/player/use-resume-position';
 import { PLACE_SYNC } from './beta';
 import { useApp } from './store';
 import { storage, subscribeNostrSettings, type NowCopy } from './storage';
+import { logPlayback } from './playback-log';
 import { createObservable } from './pubsub';
 import { canResume, deliberateSeekAt, savedEntry, takePosition } from './resume-position';
 import { loadEpisodeFromFeed, resolvePodcastByGuid } from './podcast-meta';
@@ -27,7 +28,10 @@ import {
   HEARD_MIN_SEC, TAIL_SEC, decide, heardNow, maySend, sendDue, startOf, worthAsking, worthOpening,
 } from './now-sync';
 import { nowSyncOn, openNowPlaying, readNowPlaying, repairNowPlaying, sendNowPlaying, strike } from './nostr/now-playing';
-import { signerIsThere, signerReady, SignerQuietError } from './nostr/quiet-signer';
+import { checkSignerLink } from './nostr/auth';
+import { bunkerRefusal } from './nostr/bunker';
+import { getActiveBunker } from './nostr/signer';
+import { signerIsThere, signerKind, signerReady, SignerQuietError } from './nostr/quiet-signer';
 import type { Episode, Podcast } from './types';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -124,45 +128,55 @@ async function send(npub: string, stopped: boolean, late: boolean, relays?: stri
   if (!maySend(mine.at, after, nowSec())) return;
   // Only what Podcast Index knows by this guid: any other feed can be a private one.
   if (!((await resolvePodcastByGuid(mine.feed))?.id ?? 0)) return;
+  const link = getActiveBunker();
   try {
     await sendNowPlaying(identity, mine, after, to);
     resting = false;
   } catch (e) {
-    await failed(npub, e);
+    await failed(npub, e, link);
   }
   // Paused, or moved on, while the signer was busy.
   if (!justFailed() && !useApp.getState().isPlaying && due(npub, true) && storage.heard.get()!.at > mine.at) inLine(() => send(npub, true, false));
 }
 
 /** A refusal or a silence counts against the signer only when the network is there, and the
- *  signer too: one that is out of reach shows its person nothing. */
-async function failed(npub: string, e: unknown): Promise<void> {
+ *  signer too: one that is out of reach shows its person nothing. Nor when `link`, which carried
+ *  the request, was replaced meanwhile: that one never arrived. True when it counted. */
+async function failed(npub: string, e: unknown, link: unknown): Promise<boolean> {
   hasRead = false;
   if (!(e instanceof SignerQuietError)) throw e;
   resting = true;
   failedAt = nowSec();
   const { identity } = useApp.getState();
-  if (e.slept || identity?.npub !== npub) return;
-  if ((await readNowPlaying(identity, false)).ok && (await signerIsThere())) strike(npub);
+  if (e.slept || identity?.npub !== npub) return false;
+  const counts = (await readNowPlaying(identity, false)).ok && (await signerIsThere()) && getActiveBunker() === link;
+  if (counts) strike(npub);
   failedAt = nowSec();
+  return counts;
 }
 
 /** What the person had done with the player when a read began: `touches`, and the time, for
  *  a move of the playhead. Someone who did more since then keeps what is on the screen. */
 interface Since { touches: number; at: number }
 
-/** Is there something newer on another device? */
+/** Is there something newer on another device? One look for each return to the app. It tries again
+ *  only while a relay or the link to the signer is not there, never after a no. */
 async function look(since: Since, tries = 0): Promise<void> {
   const { identity, isPlaying } = useApp.getState();
   if (!identity || !nowSyncOn(identity.npub) || isPlaying) return;
   const { npub } = identity;
+  // On a phone the radio is late, not broken.
+  const again = (why: string) => {
+    if (tries >= 2) return;
+    logPlayback('sync.again', { why });
+    setTimeout(() => inLine(() => look(since, tries + 1)), tries ? 15_000 : 4_000);
+  };
   hasRead = false;
   for (const all of [false, true]) {
     const r = await readNowPlaying(identity, all);
     if (!nowSyncOn(npub)) return;
     if (!r.ok) {
-      // On a phone the radio is late, not broken.
-      if (tries < 2) setTimeout(() => inLine(() => look(since, tries + 1)), tries ? 15_000 : 4_000);
+      again('relays');
       return;
     }
     hasRead = true;
@@ -172,7 +186,22 @@ async function look(since: Since, tries = 0): Promise<void> {
     if (r.event && r.event.id !== known?.id && r.event.created_at >= (known?.created_at ?? 0)) {
       seen = { npub, date: Math.max(r.event.created_at, dateSeen(npub)) };
       if (worthOpening(r.event.created_at, here, npub, nowSec())) {
-        try { there = await openNowPlaying(identity, r.event); } catch (e) { return failed(npub, e); }
+        // A phone that was locked lost its link to a remote signer. The app builds it again at the
+        // same moment, and a request before that is ready has no way back (Chad, 2027-01-02).
+        // Never built from a page that nobody sees, and never after a no (`startBunkerRevive`).
+        if (signerKind() === 'bunker') {
+          if (bunkerRefusal() !== null) return;
+          if (document.visibilityState !== 'visible' || !(await signerReady())) return again('link');
+          const { kind } = await checkSignerLink({ join: true });
+          if (kind === 'unreachable') return again('link');
+          if (kind !== 'ok' || !nowSyncOn(npub) || useApp.getState().isPlaying) return;
+        }
+        const link = getActiveBunker();
+        try { there = await openNowPlaying(identity, r.event); } catch (e) {
+          // It counted: the signer is there and did not answer by itself, so it is not asked again.
+          if (!(await failed(npub, e, link))) again('signer');
+          return;
+        }
         if (!there) return;
       } else {
         // Older than what was heard here, or from a wrong clock: its date says enough.

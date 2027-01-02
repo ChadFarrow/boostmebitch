@@ -621,8 +621,8 @@ section('A list feed\'s id is never the id of what it lists');
   bf('a boost from the playlist page names the playlist (listening context, by design)', PL, DB_ROW, 7072339, { alsoNaive: true });
   bf('an album boost names the album', { id: 6589127, podcastGuid: ALBUM, medium: 'music' }, PI_ROW, 6589127, { alsoNaive: true });
   bf('a show boost with no episode names the show', { id: 6589127, podcastGuid: ALBUM }, undefined, 6589127, { alsoNaive: true });
-  // A not-in-PI feed's synthetic id went out before this change and still does.
-  bf('a preview feed\'s synthetic id is unchanged', { id: -1001 }, { id: -5, guid: 'g', feedId: -1001 }, -1001, { alsoNaive: true });
+  // Until 2027-01-02 the synthetic id of a not-in-PI feed went out. It names nothing at a receiver.
+  bf('a preview feed\'s synthetic id is not sent', { id: -1001 }, { id: -5, guid: 'g', feedId: -1001 }, null);
 
   // What a heart, a like and "+ PLAYLIST" publish. kind:10333 has no undo.
   const fav = (label, episode, podcast, expected, opts = {}) => {

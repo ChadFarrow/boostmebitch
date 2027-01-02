@@ -52,7 +52,7 @@ import { loadItemValue } from '@/lib/podcast-meta';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, boostPageUrl, explainPaymentError, getErrorMessage, hasValueRecipients, isProvenSong, mapLimit, missedCode, missedLegs, missedText, missedWhy, needsKeysend, paidSats, payableValue, payeeId, payeeNameKey, payeeToday, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, playsMusic, triedAgainText, valueNotRead, WALLET_CHANGED_MSG, windowsKey } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, boostItemId, boostPageUrl, explainPaymentError, getErrorMessage, hasValueRecipients, isProvenSong, mapLimit, missedCode, missedLegs, missedText, missedWhy, needsKeysend, paidSats, payableValue, payeeId, payeeNameKey, payeeToday, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, paidPlaces, randomId, streamAction, knownWindows, playsMusic, triedAgainText, valueNotRead, WALLET_CHANGED_MSG, windowsKey } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -1326,7 +1326,7 @@ function buildBoostagram(c: StreamContext, run: Pick<SettleRun, 'bucket' | 'sats
     action: actionFor(c, bucket),
     uuid: randomId(),
     episode: episode.title,
-    itemID: episode.id,
+    itemID: boostItemId(episode),
     episode_guid: episode.guid,
     remote_feed_guid: feedGuid,
     remote_item_guid: itemGuid,

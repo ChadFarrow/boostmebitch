@@ -2613,7 +2613,7 @@ export function Player() {
   // ./player/use-cold-start.
   useNowPlaying();
   useColdStart(LOAD_SEARCH, () => (isVideoRef.current ? video.current : audio.current));
-  // Last: it may put a newer item of another device over what the start showed (alpha only).
+  // Last: it may put a newer item of another device over what the start showed.
   useEffect(() => startNowSync(LOAD_SEARCH), []);
   // Here because the player is mounted on every page.
   useEffect(() => startQueueSync(), []);
