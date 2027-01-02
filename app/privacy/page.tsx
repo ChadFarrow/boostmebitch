@@ -58,7 +58,8 @@ export default function PrivacyPage() {
         {OWN_RELAY && (
           <p>
             If you sign in with Nostr, our own Nostr relay keeps a copy of your podcast posts, your
-            favorites and your settings, under your public Nostr key. “Servers we do talk to” says
+            favorites{PLACE_SYNC ? ', your settings and, if you turned it on, your place in an episode' : ' and your settings'},
+            under your public Nostr key. “Servers we do talk to” says
             what it keeps, and what we cannot read.
           </p>
         )}
@@ -175,10 +176,12 @@ export default function PrivacyPage() {
         {PLACE_SYNC && (
           <p>
             “My place in an episode”, also there, is off until you turn it on. Then the app saves
-            what you listen to, and where you are in it, about every two minutes while you listen.
-            Your other devices with the switch on ask you before they pick it up, also on another
-            site of ours with the same account. Others cannot read it, but they can see when you
-            listen. With the switch off, REMOVE FROM NOSTR replaces the last one with an empty one.
+            what you listen to, and where you are in it, about every two minutes while you listen
+            and when you pause. Your other devices with the switch on ask you before they pick it
+            up, also on another site of ours with the same account. Others cannot read it, but they
+            can see when you listen. While My settings is on, the switch can come on by itself on
+            your other devices too, when their signer does not ask you each time. With the switch
+            off, REMOVE FROM NOSTR replaces the last one with an empty one.
           </p>
         )}
         <p>
@@ -186,7 +189,7 @@ export default function PrivacyPage() {
           backup that is on Nostr already stays, and still opens your wallet. After the app has
           shown you the words of the wallet, REMOVE BACKUP FROM NOSTR replaces it with an empty
           one. A relay that does not take the change can keep the old one, which only your key
-          opens. Each of these switches is for one account on one device.
+          opens. Each of {PLACE_SYNC ? 'the other' : 'these'} switches is for one account on one device.
         </p>
         <p>
           When you create an account with Google, the last screen has a box, ticked at first. With
@@ -262,7 +265,8 @@ export default function PrivacyPage() {
               <span className="mt-2 block">
                 If you are signed in, the relay also keeps a copy of what you have on Nostr: your
                 favorites and your settings
-                {IS_ALPHA && ', and, if you turned them on, your bookmarks, your queue and your place in an episode'}.
+                {PLACE_SYNC && ', and, if you turned it on, your place in an episode'}
+                {IS_ALPHA && ', and, if you turned them on, your bookmarks and your queue'}.
                 Lists that are encrypted stay encrypted: we cannot read them. Anyone who asks the
                 relay can see that your account has such a list, how big it is and when it changed.
                 That is the same on every Nostr relay. Public favorites are public here too. Your

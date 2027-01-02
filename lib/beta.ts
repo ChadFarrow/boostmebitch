@@ -12,8 +12,8 @@
 // the bug report. Each stage also keeps its own note of the person's settings
 // (`SETTINGS_SITE` below). Alpha does more: a page load sends the person's own favorites
 // list, unchanged, to relays with an older copy (`resendList`), and two switches,
-// off until the person turns them on, send the place and the queue to their other
-// devices (docs/nostr.md).
+// off until the person turns them on, send the queue and the clip bookmarks to their
+// other devices (docs/nostr.md).
 // A third switch, off too, makes a public record of each streamed payment (docs/value-playback.md).
 // One button of alpha does reach a recipient: "None" for the name on streamed sats, which
 // leaves the name out of the payment (docs/streaming.md). Every build obeys a stored one.
