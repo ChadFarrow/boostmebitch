@@ -3,6 +3,7 @@ import { AppHeader } from '@/components/app-header';
 import { MusicNav } from '@/components/music-nav';
 import { PlaylistsPage } from '@/components/playlists-page';
 import { BRAND } from '@/lib/brand';
+import { adminCollecting } from '@/lib/admin-gate';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON } from '@/lib/curated-playlists';
 import { PUBLIC_OPML_LISTS } from '@/lib/opml';
 
@@ -51,7 +52,7 @@ export default function Page() {
           `#my-playlists` (the account menu's row) at the top. */}
       <main className="max-w-7xl mx-auto px-safe pt-8 min-h-[calc(100dvh+16rem)]">
         <MusicNav active="playlists" />
-        <PlaylistsPage />
+        <PlaylistsPage collected={adminCollecting()} />
         {OPML_LISTS.length > 0 && (
           <p className="mt-10 px-1 text-xs text-muted">
             For other apps:{' '}
