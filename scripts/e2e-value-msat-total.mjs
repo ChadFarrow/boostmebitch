@@ -957,6 +957,7 @@ if (section(11, 'A feed that was opened by its own address: paid as before, and 
   t.equal('the address is nowhere in the keysend TLV, nor in the BoostBox record',
     [legs, records].map((x) => (x.length ? JSON.stringify(x).includes(MEMBERS_KEY) : 'none')), [false, false]);
   t.equal('...so there is no url, and no link to our page', [...legs.map((l) => l.b), ...records].flatMap((r) => ['url', 'boost_link'].filter((k) => k in (r ?? {}))), []);
+  t.equal('...and no feedID or itemID: this app made both numbers', legs.flatMap((l) => ['feedID', 'itemID'].filter((k) => k in (l.b ?? {}))), []);
 }
 
 // ---------------------------------------------------------------------------

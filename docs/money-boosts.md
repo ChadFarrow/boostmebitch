@@ -76,9 +76,13 @@ three in `boost-all-modal.tsx`, and the streaming payer.
 - **A Nostr-only playlist sends none**: its `url` is an `naddr1…` (docs/feeds.md, "Nostr-only playlists").
   Receivers (Helipad, the aggregators) read the field as a feed to open.
 
-`check:boostlink` section 4 pins it, `e2e:valuetotal` section 11 a real press, and `e2e:streamrecord`
+`check:boostlink` section 4 pins the address, `e2e:valuetotal` section 11 a real press, and `e2e:streamrecord`
 (`closed`) streamed sats. Nothing else about the payment changes: the row pays
 its own value block (`payableValue`), and the container has no value block to fall back to.
+
+**`feedID` and `itemID` are ids of Podcast Index, or absent** (`boostFeedId`, `boostItemId`). An id below 0
+is made in this app, for a feed or an episode that it read itself and for a song on a playlist, and it
+names nothing at a receiver. Inside the app that id stays what it was. `check:boostlink` section 5.
 
 ## A `fee` is inside the split, not on top of it — and why 45 renders as 44.6%
 
