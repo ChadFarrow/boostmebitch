@@ -9,7 +9,11 @@
 //
 // NOT HERE: the jump that a real iPhone never finishes on a source that loaded while paused
 // (#1171). The simulator finishes it. `e2e:soundplace` has a model of that one.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
 import { MINI_BAR, checker, wait } from './cdp.mjs';
 import { launchPhone } from './ios-sim.mjs';
@@ -19,9 +23,13 @@ import { finalizeEvent, nip44 } from 'nostr-tools';
 // --- 30 minutes of silence as an MP3 (64 kbps, one channel): the fault is of this kind of file ---
 const FRAME = 208; const FRAMES = Math.floor((SEC * 44100) / 1152); const mp3 = Buffer.alloc(FRAME * FRAMES);
 for (let i = 0; i < FRAMES; i++) mp3.writeUInt32BE(0xfffb50c4, i * FRAME);
+// A video as live streams are sent (HLS), 40 s, with silence. Without ffmpeg its section is left out.
+const films = mkdtempSync(join(tmpdir(), 'bmb-hls-')); let film = true;
+try { execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=10', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '40', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_filename', join(films, 'v%03d.ts'), join(films, 'v.m3u8')]); } catch { film = false; }
 let slow = 0; let held = ''; // 'pace': data at twice the speed of the sound; 'stop': none; '': all at once
 const host = createServer(async (req, res) => {
   if (slow) await wait(slow);
+  if (/^\/v[\d]*\.(ts|m3u8)$/.test(req.url)) { res.writeHead(200, { 'content-type': req.url.endsWith('ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl', 'access-control-allow-origin': '*' }); return res.end(readFileSync(join(films, req.url.slice(1)))); }
   const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? ''); const from = m ? Number(m[1]) : 0; const to = m?.[2] ? Math.min(Number(m[2]), mp3.length - 1) : mp3.length - 1;
   res.writeHead(m ? 206 : 200, { 'content-type': 'audio/mpeg', 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'content-length': to - from + 1, ...(m ? { 'content-range': `bytes ${from}-${to}/${mp3.length}` } : {}) });
   if (!held) return res.end(mp3.subarray(from, to + 1));
@@ -34,6 +42,7 @@ const url = (k) => `http://127.0.0.1:${host.address().port}/s${k}.mp3`;
 
 const SHOW = show(1, 'podcast', 'E2E Sync Show'); const ALBUM = show(2, 'music', 'E2E Album');
 const rows = (s) => [0, 1, 2].map((k) => ({ ...item(s, k), enclosureUrl: url(k), enclosureType: 'audio/mpeg' }));
+const FILM = { ...item(SHOW, 3), alternateEnclosures: [{ type: 'application/x-mpegURL', title: 'Video', source: url(0).replace('s0.mp3', 'v.m3u8'), height: 180 }] };
 const CARD = `[...document.querySelectorAll('[data-other-device]')].find((c) => c.checkVisibility({ visibilityProperty: true }))`;
 /** What the phone did: each start, each end, and every place where sound was on. `played` is what
  *  the element says that it played; its clock reads the target of a jump that is still open. */
@@ -49,7 +58,7 @@ const t = checker();
 const relay = createRelay({ port: 0, log: null }); const RELAY = `ws://127.0.0.1:${await relay.ready}`;
 const d = await openDevice(phone, { name: 'phone', width: 390, signerRelay: RELAY, source: WATCH, answer: (path, q) => {
   const s = q.some((x) => x.includes(ALBUM.podcastGuid) || x === String(ALBUM.id) || x === ALBUM.url) ? ALBUM : SHOW;
-  return { '/api/by-guid': { podcast: s }, '/api/feed': { podcast: s, episodes: rows(s) }, '/api/audio-probe': { status: 206 }, '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: null }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false } }[path];
+  return { '/api/by-guid': { podcast: s }, '/api/feed': { podcast: s, episodes: s === SHOW ? [...rows(s), FILM] : rows(s) }, '/api/audio-probe': { status: 206 }, '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: null }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false } }[path];
 } });
 const { js, until, tap } = d;
 const me = person();
@@ -141,6 +150,19 @@ const sections = {
     await cold(1200, { dl: true }); await feed(SHOW); await playRow(0); await until(`!${AU}.paused && ${AU}.currentTime > 0.5`, 15000); await press('/^Pause$/'); await wait(1000); await clear();
     await playRow(1); await sounds('▶ on a downloaded item while another one stands paused', 1200, { blob: true });
   },
+  /** The size of an HLS picture is not known at `loadedmetadata`: a mute that waits for it is late. */
+  async video() {
+    if (!film) { console.log('  LEFT OUT: no ffmpeg on this machine'); return; }
+    await d.setup(me); await feed(SHOW); await playRow(0); await until(`!${AU}.paused && ${AU}.currentTime > 0.5`, 15000); await tap(MUTE); await wait(300); await clear();
+    await playRow(3); const V = `document.querySelector('video')`;
+    const PICTURE = `[...document.querySelectorAll('[data-video-toggle] button')].find((b) => /video/i.test(b.textContent) && b.offsetParent)`;
+    await until(`!${AU}.paused && ${AU}.currentTime > 0.5`, 15000);
+    if (!await js(`!!${PICTURE}`)) await tap(`document.querySelector('${MINI_BAR} button[aria-label^="Open fullscreen player"]')`);
+    await until(`!!${PICTURE}`, 8000); await clear(); await tap(PICTURE);
+    t.ok('muted by the listener, then an HLS video: it plays', await until(`${V} && !${V}.paused && ${V}.videoWidth > 0 && ${V}.currentTime > 2`, 20000), JSON.stringify(await js(`[${V}?.src, ${V}?.currentTime, ${V}?.paused, ${V}?.videoWidth, ${BAR}]`)));
+    t.equal('...and it is muted', await js(`${V}.muted`), true); const n = await js('window.__sound.length');
+    t.ok('...from its start', n < 6, `${n} looks of 50 ms with sound`);
+  },
   /** A page that is hidden for a while runs its timers once a second (the simulator does not do
    *  it at once, so the page is told to): at 3x the clock moves 3 s in each. */
   async lockmuted() {
@@ -165,6 +187,6 @@ for (const name of ONLY.length ? ONLY : Object.keys(sections)) {
   console.log(`\n${name}`);
   try { await sections[name](); } catch (e) { t.ok(`${name} ran to its end`, false, e.stack?.slice(0, 500)); }
 }
-await phone.close(); relay.kill(); closeHost(); host.closeAllConnections(); host.close();
+await phone.close(); relay.kill(); closeHost(); host.closeAllConnections(); host.close(); rmSync(films, { recursive: true, force: true });
 console.log(t.fails ? `\n${t.fails} check(s) FAILED on the simulated iPhone.` : '\nSound starts on the simulated iPhone.');
 process.exit(t.fails ? 1 : 0);

@@ -64,7 +64,8 @@ export function applyMute(el: HTMLMediaElement): void {
     el.addEventListener('timeupdate', () => look(el));
     // A mute made on the browser's own buttons (picture-in-picture, an iPhone's full screen) is not
     // in the store, so nothing is written where the rule of WebKit has nothing to change.
-    el.addEventListener('loadedmetadata', () => { if (isWebKit() && useApp.getState().muted) applyMute(el); });
+    // The size of an HLS picture is 0 at `loadedmetadata`, and comes with a `resize` after it.
+    for (const ev of ['loadedmetadata', 'resize']) el.addEventListener(ev, () => { if (isWebKit() && useApp.getState().muted) applyMute(el); });
     const stops = () => { stopClock(el); running.delete(el); if (isWebKit() && !isPicture(el)) applyMute(el); };
     for (const ev of ['pause', 'ended', 'emptied']) el.addEventListener(ev, stops);
     // Out of data, a muted sound never starts again. A jump while it runs does, muted.

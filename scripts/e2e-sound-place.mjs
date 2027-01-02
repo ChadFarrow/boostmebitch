@@ -153,7 +153,9 @@ async function world(section) {
   const place = async () => ((await js(BAR)).match(/\b\d+(?::\d\d){1,2}\b/)?.[0] ?? '-1').split(':').reduce((a, n) => a * 60 + Number(n), 0);
   /** The one question: what was heard, and does the bar say that. */
   async function sounds(what, sec, { local, lost = 1 } = {}) {
-    await till(async () => (await js(`window.__heard.some(([t]) => t > ${sec - 3}) || ${AU}.paused`)), 20000); await wait(2500);
+    // Paused is the end only when it stays so: an iPhone gives the old file up for a moment after ▶.
+    const rests = async () => (await js(`${AU}.paused`)) && (await wait(400), await js(`${AU}.paused`));
+    await till(async () => (await js(`window.__heard.some(([t]) => t > ${sec - 3})`)) || rests(), 20000); await wait(2500);
     const r = await js(`({ heard: window.__heard.map(([t]) => t), lost: window.__lost, real: window.__real(${AU}), paused: ${AU}.paused, muted: ${AU}.muted, blob: ${AU}.src.startsWith('blob:'), log: JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').slice(-34) })`);
     const said = JSON.stringify({ first: r.heard[0], n: r.heard.length, real: r.real, bar: await place(), lost: r.lost, paused: r.paused, muted: r.muted });
     t.ok(`${what}: the stand-in lost a jump, so this measured something`, r.lost.length >= lost, said);
