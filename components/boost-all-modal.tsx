@@ -13,7 +13,7 @@ import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { newestWindows, useAsPlaying } from '@/lib/late-fix';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, boostPageUrl, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostItemId, boostOutcome, boostOutcomeSats, boostPageUrl, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PREFIX } from '@/lib/curated-playlists';
 import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -342,7 +342,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         feedID: boostFeedId(podcast, episode),
         url: boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX),
         episode: episode.title,
-        itemID: episode.id,
+        itemID: boostItemId(episode),
         episode_guid: episode.guid,
         remote_feed_guid: boostedFeedGuid(split),
         remote_item_guid: split.remoteItem?.itemGuid,
@@ -427,7 +427,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           feedID: boostFeedId(podcast, episode),
           url: boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX),
           episode: episode.title,
-          itemID: episode.id,
+          itemID: boostItemId(episode),
           episode_guid: episode.guid,
           remote_feed_guid: boostedFeedGuid(split),
           remote_item_guid: split.remoteItem?.itemGuid,
@@ -517,7 +517,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       feedID: boostFeedId(podcast, episode),
       url: boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX),
       episode: episode.title,
-      itemID: episode.id,
+      itemID: boostItemId(episode),
       episode_guid: episode.guid,
       ts: 0,
       value_msat_total: totalSats * 1000,

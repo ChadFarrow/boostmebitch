@@ -216,10 +216,16 @@ const press = async () => { await tap(button('/^Play$/')); return plays(); };
 const pause = async () => { await tap(button('/^Pause$/')); await until(`${AU}?.paused === true`, 5000, 50); await skip(1500); await wait(200); };
 const tapRow = (title) => tap(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => [...x.querySelectorAll('*')].some((n) => n.textContent.trim() === '${title}'));
   return li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; })()`);
-/** Listen on until the sound is at `sec`. */
+/**
+ * Listen on until the sound is at `sec`. A long skip ends late, because real time passes between its
+ * steps too: 0.3 to 0.7 s over 5 minutes of an empty page, and more than 4 s beside other tests, past
+ * the end of the show. So the last 10 s are measured again.
+ */
 async function hearTo(sec) {
-  const left = sec - await at();
-  if (left > 0) await skip(left * 1000);
+  for (const stop of [sec - 10, sec]) {
+    const left = stop - await at();
+    if (left > 0) await skip(left * 1000);
+  }
   await wait(300); // a payment that this second started
 }
 /**
@@ -945,7 +951,7 @@ const SECTIONS = {
     await fresh({ 'bmb:stream_on': '1', 'bmb:stream_mode': 'rate' });
     await goSettings(js, 'wallet');
     await until(`!!${ROW('rate')}`, 8000);
-    t.ok('a reload keeps the choice', await js('location.reload(), 1') && await until(`!!${ROW('rate')}`, 15000) && (await rows()).minute.on === true && (await rows()).track.on === false, JSON.stringify(await rows()));
+    t.ok('a reload keeps the choice', await js('(window.__old = true, location.reload(), 1)') && await until(`!window.__old && !!${ROW('rate')}`, 15000) && (await rows()).minute.on === true && (await rows()).track.on === false, JSON.stringify(await rows()));
   },
   async before(t) {
     const cases = [
