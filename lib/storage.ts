@@ -193,9 +193,9 @@ const KEYS = {
   ownRemovalsPrefix: 'bmb:own_removals', // + ':<pubkey>' — signed events: the removals of a list that the app's own relay does not have yet (lib/nostr/own-list.ts, `sendRemovals`). Sent again at a page load, then gone. Not evictable: the old list would stay there
   askedGone: 'bmb:asked_gone', // string[] — the addresses (`<kind>:<pubkey>:<d>`) of clips and playlists that somebody asked to remove here and that no relay removed yet. After an outage the app does not hand these to the other relays (lib/nostr/clips.ts, playlists.ts). Only on a site that uses the app's own relay. Not evictable.
   listSeenPrefix: 'bmb:list_seen', // + ':<pubkey>:<kind>[:<d>]' — { id, created_at }: the newest version of a list on Nostr that this device saw, for the lists that also live on the app's own relay (lib/nostr/own-list.ts). An older copy there is then no answer. No content, so it stays after a sign-out. Not evictable: without it an old copy can come back while the other relays are down.
-  siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
-  siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
-  siteOwner: 'bmb:site_owner', // alpha only: the npub last signed in here, whose settings the device-wide keys hold. Another account never sends them as its own. Not evictable.
+  siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts): the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
+  siteOwner: 'bmb:site_owner', // the npub last signed in here, whose settings the device-wide keys hold. Another account never sends them as its own. Not evictable.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
@@ -751,7 +751,7 @@ function safeSet(key: string, value: string): boolean {
 }
 
 /**
- * The synced settings of a site (lib/nostr/site-settings-run.ts, alpha only) hear of each
+ * The synced settings of a site (lib/nostr/site-settings-run.ts) hear of each
  * write HERE, the one place that every setter passes, so a new control cannot forget it. It
  * gets the key and reads the value back through the typed accessor. Nobody else listens, and
  * with no listener nothing happens.
@@ -2431,7 +2431,7 @@ export const storage = {
       if (left.length) safeSet(KEYS.askedGone, JSON.stringify(left)); else safeRemove(KEYS.askedGone);
     },
   },
-  /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
+  /** The synced settings of this site, for one account (lib/nostr/site-settings.ts). */
   siteSettings: {
     get: (npub: string): SiteRecord => readRecord(safeGet(`${KEYS.siteSettingsPrefix}:${npub}`)),
     set: (npub: string, r: SiteRecord): boolean => {
