@@ -35,7 +35,8 @@ export const lengthOf = (el: HTMLMediaElement): number => (el.ended ? lengths.ge
  * place, moved the queue on and deleted the download, and the next ▶ began at 0:00. WebKit sets
  * the element's `duration` to the place where its player stopped, so `el.duration` cannot be asked
  * then: only the length from before counts. The feed's length says otherwise for a file whose
- * own length is a guess that is too long (VBR without a header).
+ * own length is a guess that is too long (VBR without a header). That end was made by us: the
+ * sound started muted (./mute). The guard stays, whatever the next cause is.
  */
 export function endsEarly(el: HTMLMediaElement | null, feedSec: number | undefined): boolean {
   if (!el?.ended) return false;
