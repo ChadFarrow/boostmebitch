@@ -1,6 +1,7 @@
 // Server-side Podcast Index client. Never import from a client component.
 import crypto from 'node:crypto';
-import { PiHttpError, isPiMiss } from './pi-error';
+import { PiHttpError, isPiMiss, piRefusedForMs } from './pi-error';
+import { LIVE_ON_AIR_MS, LIVE_RECHECK_MS, LIVE_RECORD_CACHE, createLiveFeedRecords, type LiveFeedRecord } from './live-feed-record';
 import type { ItemPayment, MovedAnswer, Podcast, Episode, ValueBlock, ValueRecipient, ValueTimeSplit, ValueTimeSplitRemoteItem, SocialInteract, PodrollItem, FundingLink, AlternateEnclosure, FeedNpub } from './types';
 import {
   readAttr,
@@ -149,7 +150,7 @@ async function pi<T>(path: string, maxBytes?: number): Promise<T> {
   // An empty detail string is the right fallback: the status carries the
   // meaning, the body is a courtesy.
   if (!res.ok) {
-    throw new PiHttpError(res.status, await readCappedText(res, 4 * 1024).catch(() => ''));
+    throw new PiHttpError(res.status, await readCappedText(res, 4 * 1024).catch(() => ''), res.headers.get('retry-after'));
   }
   return JSON.parse(await readCappedText(res, maxBytes)) as T;
 }
@@ -1285,6 +1286,39 @@ export async function getPodcast(feedId: number): Promise<Podcast | null> {
   }
 }
 
+/**
+ * What `/api/live-shows` and `/api/live-status` know of a show from Podcast Index, remembered
+ * for an hour (lib/live-feed-record.ts). Those two alone: {@link getPodcast} above keeps
+ * nothing, because the routes that pay read it. `askPiForLive` makes the live check's other
+ * call, so that one refusal stops both for the time it names.
+ */
+const liveRecords = createLiveFeedRecords({
+  ask: getPodcast,
+  cache: createBoundedCache(LIVE_RECORD_CACHE),
+  refusedForMs: piRefusedForMs,
+});
+export const { get: getLiveFeedRecord, many: getLiveFeedRecords, ask: askPiForLive } = liveRecords;
+
+/**
+ * The live items of a show, read from its feed at the remembered address. When the host does
+ * not answer there, the show may have moved: Podcast Index is asked again (at most each
+ * `LIVE_RECHECK_MS`), and a new address is read at once. A show on air is asked about each
+ * `LIVE_ON_AIR_MS`, because this feed names who is paid. `record` is the one that was used.
+ */
+export async function readLiveFeedRecord(
+  record: LiveFeedRecord & { url: string },
+): Promise<{ ok: boolean; items: Episode[]; record: LiveFeedRecord }> {
+  const read = (r: LiveFeedRecord & { url: string }) =>
+    getLiveItemsFromRssDetailed(r.url, r.id, r.podcastGuid, { maxAgeMs: LIVE_XML_MAX_AGE_MS });
+  const first = await read(record);
+  const answered = first.ok && !first.silent;
+  if (answered && !first.items.some((e) => e.liveStatus === 'live')) return { ...first, record };
+  const today = await getLiveFeedRecord(record.id, answered ? LIVE_ON_AIR_MS : LIVE_RECHECK_MS).catch(() => null);
+  if (!today?.url || today.url === record.url) return { ...first, record };
+  const moved = await read({ ...today, url: today.url });
+  return moved.ok ? { ...moved, record: today } : { ...first, record };
+}
+
 export async function getPodcastByFeedUrl(feedUrl: string): Promise<Podcast | null> {
   try {
     const data = await pi<any>(`/podcasts/byfeedurl?url=${encodeURIComponent(feedUrl)}`);
@@ -2055,7 +2089,7 @@ const liveXmlCache = createBoundedCache<string>({
  * capped readers (past `LIVE_SCAN_MAX_BYTES`, or the request's own timeout).
  *
  * Fills the matching cache, so the next live read inside the window is a hit.
- * Shared by the request path (`fetchLiveFeedXml`) and the 2-hourly check
+ * Shared by the request path (`readLiveFeedXml`) and the 2-hourly check
  * (`checkLiveFeed`), so the cron and the three live routes agree on a large feed.
  */
 async function readLiveFeedBody(
@@ -2079,18 +2113,19 @@ async function readLiveFeedBody(
  * `fetchFeedXml` for a LIVE read: the same windows and the same stale-on-error,
  * but a feed past `MAX_BODY_BYTES` still answers with its live items
  * (`readLiveFeedBody`). A whole feed from `rssXmlCache` serves as before, so a
- * feed `/api/feed` read a moment ago costs nothing here.
+ * feed `/api/feed` read a moment ago costs nothing here. `silent`, as in `readFeedXml`: the
+ * host did not answer this read, so the copy is an old one.
  */
-async function fetchLiveFeedXml(
+async function readLiveFeedXml(
   rssUrl: string,
   opts?: { maxAgeMs?: number },
-): Promise<string | null> {
+): Promise<{ xml: string; silent?: boolean } | null> {
   const now = Date.now();
   const freshMs = opts?.maxAgeMs ?? RSS_FRESH_MS;
   const whole = rssXmlCache.get(rssUrl, now);
-  if (whole && whole.ageMs < freshMs) return whole.value;
+  if (whole && whole.ageMs < freshMs) return { xml: whole.value };
   const liveOnly = liveXmlCache.get(rssUrl, now);
-  if (liveOnly && liveOnly.ageMs < freshMs) return liveOnly.value;
+  if (liveOnly && liveOnly.ageMs < freshMs) return { xml: liveOnly.value };
 
   try {
     const hops: RedirectHop[] = [];
@@ -2100,7 +2135,7 @@ async function fetchLiveFeedXml(
     }, hops);
     if (res.ok) {
       const xml = await readLiveFeedBody(res, rssUrl, now, hops);
-      if (xml != null) return xml;
+      if (xml != null) return { xml };
     } else {
       await res.body?.cancel().catch(() => {});
     }
@@ -2111,7 +2146,11 @@ async function fetchLiveFeedXml(
   const stale = [whole, liveOnly]
     .filter((h): h is NonNullable<typeof h> => h != null)
     .sort((a, b) => a.ageMs - b.ageMs)[0];
-  return stale ? stale.value : null;
+  return stale ? { xml: stale.value, silent: true } : null;
+}
+
+async function fetchLiveFeedXml(rssUrl: string): Promise<string | null> {
+  return (await readLiveFeedXml(rssUrl))?.xml ?? null;
 }
 
 // PI's /episodes/live only indexes currently-broadcasting items; pending
@@ -2127,18 +2166,19 @@ async function fetchLiveFeedXml(
 // a client told every item ended would strip a LIVE badge mid-broadcast, and
 // on a `pending` item it would enable the play button for a stream that has
 // not started. Callers that only want the items keep using
-// getLiveItemsFromRss below.
+// getLiveItemsFromRss below. `silent`: the items are from an old copy, because the host
+// did not answer this read.
 export async function getLiveItemsFromRssDetailed(
   rssUrl: string,
   feedId: number,
   podcastGuid?: string,
   opts?: { maxAgeMs?: number },
-): Promise<{ ok: boolean; items: Episode[] }> {
-  // `fetchLiveFeedXml`, not `fetchFeedXml`: a feed past 8 MB is still read for
+): Promise<{ ok: boolean; items: Episode[]; silent?: boolean }> {
+  // `readLiveFeedXml`, not `fetchFeedXml`: a feed past 8 MB is still read for
   // its live items, so Podcast Index's word is not the only one on `/live`.
-  const xml = await fetchLiveFeedXml(rssUrl, opts);
-  if (xml == null) return { ok: false, items: [] };
-  const items = parseRssLiveItems(xml).map((r): Episode => ({
+  const doc = await readLiveFeedXml(rssUrl, opts);
+  if (!doc) return { ok: false, items: [] };
+  const items = parseRssLiveItems(doc.xml).map((r): Episode => ({
     id: -fnvHash(r.guid ?? r.title ?? `${rssUrl}#${r.startTime ?? ''}`),
     guid: r.guid,
     title: r.title ?? 'Untitled live item',
@@ -2160,7 +2200,7 @@ export async function getLiveItemsFromRssDetailed(
     liveRemoteItem: r.remoteItem,
     liveValueTimeSplits: r.valueTimeSplits?.length ? r.valueTimeSplits : undefined,
   }));
-  return { ok: true, items };
+  return { ok: true, items, silent: doc.silent };
 }
 
 /**

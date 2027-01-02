@@ -91,7 +91,14 @@ for (const ev of ['onLoadedMetadata', 'onEnded', 'onPlaying', 'onError', 'onWait
   const at = tag.indexOf(`${ev}={`);
   t.ok(`the <video>'s ${ev} asks isVideoRef first`, at > 0 && tag.slice(at, at + 160).includes('isVideoRef.current'));
 }
-t.ok('mute and unmute leave the loading picture muted', player.includes('el.muted = muted || (el === video.current && warmingRef.current)'));
+t.ok('mute and unmute leave the loading picture muted', player.includes('applyMute(el);') && /const on = behind\.has\(el\) \|\|/.test(readFileSync(new URL('../components/player/mute.ts', import.meta.url), 'utf8')));
+{
+  const hook = readFileSync(new URL('../components/player/use-picture-return.ts', import.meta.url), 'utf8');
+  const muted = hook.indexOf('setBehind(el, true);');
+  t.ok('the picture that loads behind the sound is muted before it has a source', muted > 0 && muted < hook.indexOf('el.src = '));
+}
+t.ok('a jump is not silenced at the first look with data', readFileSync(new URL('../components/player/start-seek.ts', import.meta.url), 'utf8').includes('if (ms > 0) silence(el, true, true);'));
+t.ok('only components/player/mute.ts sets `muted` in the player', !/\.muted = /.test(player + readFileSync(new URL('../components/player/start-seek.ts', import.meta.url), 'utf8') + readFileSync(new URL('../components/player/use-picture-return.ts', import.meta.url), 'utf8')));
 
 console.log(t.fails ? `\n${t.fails} picture-return check(s) FAILED.` : '\nAll picture-return checks passed.');
 process.exit(t.fails ? 1 : 0);

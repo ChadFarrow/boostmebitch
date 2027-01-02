@@ -193,6 +193,9 @@ function recordsForKeysend(
   return records;
 }
 
+/** The recipient's address gave no invoice: no wallet was asked (`BoostResult.noInvoice`). */
+class NoInvoiceError extends Error {}
+
 // LNURL recipients: park metadata in BoostBox (so the desc URL rides in the
 // LUD-21 comment), fetch a BOLT11 from the LNURL-pay callback, then pay it
 // on whichever rail the boost is using. Failure of BoostBox is non-fatal —
@@ -204,6 +207,7 @@ async function payLnurl(
   payer: string | null,
   boostagram: Boostagram,
   feedGuid: string | undefined,
+  boostLink: string | undefined,
 ): Promise<BoostResult> {
   const stored = await storeBoostMetadata({
     boostagram,
@@ -211,6 +215,7 @@ async function payLnurl(
     splitWeight: recipient.split,
     legMsat: sats * 1000,
     feedGuid,
+    boostLink,
   });
   // Handed over separately, NOT pre-joined: the two truncate differently and
   // fetchLnInvoice is the only place that knows the recipient's commentAllowed.
@@ -224,7 +229,7 @@ async function payLnurl(
     amount_msat: sats * 1000,
     desc: stored?.desc,
     message: boostagram.message,
-  });
+  }).catch((e) => { throw new NoInvoiceError(e?.message ?? String(e)); });
   // Here, after the waits above, and not earlier.
   assertPayer(rail, payer);
   let preimage: string;
@@ -402,6 +407,7 @@ async function payOne(
   boostagram: Boostagram,
   canKeysend: KeysendCapability,
   feedGuid: string | undefined,
+  boostLink: string | undefined,
 ): Promise<BoostResult> {
   const base: BoostResult = { recipient, sats, ok: false };
   if (sats <= 0) return { ...base, ok: true };
@@ -454,7 +460,7 @@ async function payOne(
                 : 'no .well-known/keysend endpoint'
         })`,
       );
-      return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid);
+      return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid, boostLink);
     }
     console.info(
       `[keysend] ${recipient.address} → keysend ${upgraded.address.slice(0, 12)}…` +
@@ -546,7 +552,7 @@ async function payOne(
         })`,
       );
       try {
-        return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid);
+        return await payLnurl(recipient, sats, rail, payer, boostagram, feedGuid, boostLink);
       } catch (retryErr) {
         // Name BOTH attempts. The user watched this leg try a keysend, so
         // surfacing only the LNURL error reports a cause they never saw and
@@ -569,7 +575,7 @@ async function payOne(
           if (check) unansweredLegs.set(wrapped, check);
           throw wrapped;
         }
-        throw new Error(combined);
+        throw retryErr instanceof NoInvoiceError ? new NoInvoiceError(combined) : new Error(combined);
       }
     }
   } catch (e: any) {
@@ -584,7 +590,7 @@ async function payOne(
     // "the wallet never answered" outranks whatever its text happened to say.
     const indeterminate = e instanceof nwcEngine().NwcIndeterminateError;
     const nwcCheck = indeterminate ? unansweredLegs.get(e) : undefined;
-    return { ...base, ok: false, indeterminate, error: e?.message ?? String(e), ...(nwcCheck ? { nwcCheck } : {}) };
+    return { ...base, ok: false, indeterminate, error: e?.message ?? String(e), ...(nwcCheck ? { nwcCheck } : {}), ...(e instanceof NoInvoiceError ? { noInvoice: true } : {}) };
   }
 }
 
@@ -614,6 +620,12 @@ export async function sendBoost(args: {
    * default would put the song's feed back under the show's name.
    */
   feedGuid: string | undefined;
+  /**
+   * This app's page of what was boosted: `boostPageUrl(BRAND.origin, podcast, episode, ts)`, the item
+   * of `feedGuid`. An LNURL leg's BoostBox record carries it as `boost_link`. Required for the same
+   * reason, and not on the boostagram for the same reason.
+   */
+  boostLink: string | undefined;
   rail?: Rail;
   /**
    * The wallet that pays: `payerOf(rail)` at the press. A caller that sends more than one boost for one
@@ -746,7 +758,7 @@ export async function sendBoost(args: {
     async (i) => {
       const n = ++started;
       const legStart = Date.now();
-      const r = await payOne(recipients[i], splits[i], rail, payer, args.boostagram, canKeysend, args.feedGuid);
+      const r = await payOne(recipients[i], splits[i], rail, payer, args.boostagram, canKeysend, args.feedGuid, args.boostLink);
       results[i] = r;
       // `n` is the leg's place in the PAY order, so the line names no one.
       if (!r.ok) {

@@ -4508,13 +4508,19 @@ export function unreachableWalletRelay(raw: string | undefined): string | null {
   return m ? m[1]!.replace(/^wss?:\/\//i, '') : null;
 }
 
-export function explainPaymentError(raw: string | undefined): PaymentErrorExplanation {
+/** The error of a leg's last attempt: `keysend: …; LNURL retry: …` holds two. */
+function lastAttempt(raw: string | undefined): string {
   const full = (raw ?? '').trim();
   const retryAt = full.lastIndexOf('LNURL retry: ');
-  const msg = retryAt >= 0 ? full.slice(retryAt + 'LNURL retry: '.length) : full;
+  return retryAt >= 0 ? full.slice(retryAt + 'LNURL retry: '.length) : full;
+}
+
+export function explainPaymentError(raw: string | undefined): PaymentErrorExplanation {
+  const msg = lastAttempt(raw);
   const has = (re: RegExp) => re.test(msg);
 
   // First of all: the rest of this text is the recipient's own, and it can hold any words that the tests below look for.
+  // No proof: a text of more than one line goes on to those tests. Who must KNOW that the address refused reads `noInvoice`.
   const refusal = msg.match(/LNURL callback failed(?: \(\d+\))?:?\s*(.*)$|LNURL service:\s*(.*)$/i);
   if (refusal) {
     const reason = (refusal[1] ?? refusal[2] ?? '').trim();
@@ -4634,7 +4640,9 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
-  if (has(/insufficient|not enough (?:balance|funds)/i)) {
+  // The last one is Spark's (`selectLeavesAndExecute`), from before it asks anybody to pay the invoice. It can come
+  // after a swap of its own coins, so it is no proof that no sats moved: `nothingSent` stays false.
+  if (has(/insufficient|not enough (?:balance|funds)|exceeds available balance/i)) {
     return {
       code: 'balance',
       cause: 'Your wallet does not have enough sats for this payment.',
@@ -4952,10 +4960,26 @@ export function paidSats(results: readonly BoostResult[]): number {
   return results.reduce((n, r) => (r.ok && r.sats > 0 ? n + r.sats : n), 0);
 }
 
-/** The legs that did not arrive. Not one that may have paid all the same (`mayHavePaid`): the same line that
- *  `settleMayHavePaid` draws for a run that paid nobody. */
-export function missedLegs(results: readonly BoostResult[]): BoostResult[] {
-  return results.filter((r) => !r.ok && r.sats > 0 && !mayHavePaid(r));
+/** A node's last word on a payment that is over: LDK's event (Alby Hub), and LND's one reason that is final. LND's
+ *  `FAILURE_REASON_ERROR`, `…_TIMEOUT` and `…_NONE` are not (`routingFailureProvesUnpaid`, lib/v4v/nwc-errors.ts). */
+const PAYMENT_OVER = /payment failed event: |\bFAILURE_REASON_NO_ROUTE\b/i;
+
+/**
+ * Did this leg surely not arrive? One that may have paid (`mayHavePaid`) did not: the same line that
+ * `settleMayHavePaid` draws for a run that paid nobody.
+ *
+ * `exact` is for alpha, where a press pays the share again. There an error that this app does not know is no proof
+ * that nothing was paid, and "no invoice" is one, whatever words came with it.
+ */
+function surelyMissed(r: BoostResult, exact: boolean): boolean {
+  if (exact && r.noInvoice) return true;
+  if (mayHavePaid(r)) return false;
+  return !exact || explainPaymentError(r.error).code !== 'other' || PAYMENT_OVER.test(lastAttempt(r.error));
+}
+
+/** The legs that did not arrive (`surelyMissed`). */
+export function missedLegs(results: readonly BoostResult[], exact = false): BoostResult[] {
+  return results.filter((r) => !r.ok && r.sats > 0 && surelyMissed(r, exact));
 }
 
 const satsNoun = (n: number) => `${satsText(n)} ${n === 1 ? 'sat' : 'sats'}`;
@@ -4968,16 +4992,17 @@ function legsText(legs: readonly BoostResult[], say: (sats: string, names: strin
   return say(satsNoun(legs.reduce((n, r) => n + r.sats, 0)), nameList(names));
 }
 
-const unansweredText = (results: readonly BoostResult[]): string | null => {
-  const legs = results.filter((r) => r.sats > 0 && mayHavePaid(r));
-  return legs.length ? legsText(legs, (sats, names) => `${sats} to ${names} may or may not have arrived (no answer came)`) : null;
+const unansweredText = (results: readonly BoostResult[], exact: boolean): string | null => {
+  const legs = results.filter((r) => !r.ok && r.sats > 0 && !surelyMissed(r, exact));
+  const why = legs.every(mayHavePaid) ? 'no answer came' : 'no clear answer came';
+  return legs.length ? legsText(legs, (sats, names) => `${sats} to ${names} may or may not have arrived (${why})`) : null;
 };
 
 /** What a payment did not deliver, as one line, or null. Each leg that gave no answer has words of its own:
  *  nobody knows whether it arrived. */
-export function missedText(results: readonly BoostResult[]): string | null {
-  const missed = missedLegs(results);
-  return [missed.length && legsText(missed, (sats, names) => `${sats} did not reach ${names}`), unansweredText(results)].filter(Boolean).join('; ') || null;
+export function missedText(results: readonly BoostResult[], exact = false): string | null {
+  const missed = missedLegs(results, exact);
+  return [missed.length && legsText(missed, (sats, names) => `${sats} did not reach ${names}`), unansweredText(results, exact)].filter(Boolean).join('; ') || null;
 }
 
 /** Why a share did not arrive, in a few words. A dead node and an address that is silent for a while are the two
@@ -5006,18 +5031,25 @@ export function missedWhy(code: string): string {
   return (MISSED_WHY as Record<string, string | undefined>)[code] ?? MISSED_WHY.other;
 }
 
-/** What one press on "Try all again once" came to. */
-export function triedAgainText(results: readonly BoostResult[]): string {
+/** Why a share did not arrive, as the word that the list keeps. With no invoice it is a word about the address,
+ *  never one about our wallet: the recipient's own text can read as both. */
+export function missedCode(r: BoostResult): PaymentErrorCode {
+  const { code } = explainPaymentError(r.error);
+  return r.noInvoice && !['lnurl_bad', 'lnurl_silent', 'bad_invoice_amount'].includes(code) ? 'lnurl_refused' : code;
+}
+
+/** What one press on "Try all again once" came to. `more`: a share was not sent and stays, so "all" is not true. */
+export function triedAgainText(results: readonly BoostResult[], more = false): string {
   const total = results.reduce((n, r) => n + r.sats, 0);
   const paid = paidSats(results);
   const byWhy = new Map<string, BoostResult[]>();
-  for (const r of missedLegs(results)) {
-    const why = missedWhy(explainPaymentError(r.error).code);
+  for (const r of missedLegs(results, true)) {
+    const why = missedWhy(missedCode(r));
     byWhy.set(why, [...(byWhy.get(why) ?? []), r]);
   }
-  const unanswered = unansweredText(results);
+  const unanswered = unansweredText(results, true);
   return [
-    paid === total ? `Sent all ${satsNoun(total)}.` : `Sent ${satsText(paid)} of ${satsNoun(total)}.`,
+    paid === total ? `Sent ${more ? '' : 'all '}${satsNoun(total)}.` : `Sent ${satsText(paid)} of ${satsNoun(total)}.`,
     ...[...byWhy].map(([why, legs]) => `${legsText(legs, (sats, names) => `${sats} did not reach ${names}`)}: ${why}.`),
     unanswered && `${unanswered}.`,
   ].filter(Boolean).join(' ');
@@ -7088,24 +7120,28 @@ export function feeNote(
  * always wins. A caller that passes only `{ podcastGuid }` (the boost notes,
  * `/live`) never reaches this branch, so no feed URL goes into a signed note.
  * Pinned by `check:playlistrss`.
+ *
+ * `origin` is for a link that leaves with a payment (`boostPageUrl`): it names
+ * the site, and not the preview or the home-network address of this page.
  */
 export function showShareUrl(
   show: Pick<Podcast, 'podcastGuid' | 'medium' | 'url'> | undefined,
   episodeGuid?: string,
   startSec?: number,
+  origin: string | undefined = typeof window === 'undefined' ? undefined : window.location.origin,
 ): string | null {
-  if (typeof window === 'undefined') return null;
+  if (!origin) return null;
   const podcastGuid = show?.podcastGuid;
   if (!podcastGuid) {
     // A Nostr-only playlist is shared by its naddr, which is its `url`.
     const naddr = show && !episodeGuid && isPlaylistMedium(show) && isNostrPlaylistRef(show.url) ? show.url!.trim() : null;
     const feedUrl = naddr ?? (show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null);
     if (!feedUrl) return null;
-    const url = new URL('/', window.location.origin);
+    const url = new URL('/', origin);
     url.searchParams.set('playlist', feedUrl);
     return url.toString();
   }
-  const url = new URL('/', window.location.origin);
+  const url = new URL('/', origin);
   url.searchParams.set(showLinkParam(show), podcastGuid);
   if (episodeGuid) url.searchParams.set('episode', episodeGuid);
   if (episodeGuid && startSec !== undefined && Number.isFinite(startSec) && startSec > 0) {
@@ -7375,9 +7411,41 @@ export function syncPairOf(item: QueueItem): { feedGuid: string; itemGuid: strin
 }
 
 /** Was the feed that holds this item opened by its own address (a negative id)? It can be private. */
-function openedByAddress({ episode, podcast }: QueueItem): boolean {
+function openedByAddress({ episode, podcast }: {
+  episode: Pick<Episode, 'feedId' | 'podcastGuid'>;
+  podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'medium' | 'isPreview'>;
+}): boolean {
   const { containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
   return episode.feedId < 0 || (containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
+}
+
+/**
+ * This app's own page of what was boosted: `boost_link` of a BoostBox record (bLIP-10: "App specific
+ * URL containing route to podcast, episode, and timestamp at time of boost"). Undefined: no good page,
+ * and the record then has no such field. `origin` is `BRAND.origin`; `atSec` is the boostagram's `ts`.
+ *
+ * **The record is public, so this refuses what `paidPlaces` refuses:** a feed that was opened by its
+ * own address can be private, and a copy (feed id 0) no longer knows. A row that `/api/playlist` built
+ * has no feed id either, but its guids came from a public list. No feed `url` is ever handed on,
+ * because `showShareUrl` links a playlist without a guid by it.
+ *
+ * A song on a playlist links to its own feed: the playlist's feed does not hold the item. A song
+ * INSIDE an episode is not known here, on purpose: the link is the episode that was played, the same
+ * pair as the record's `feed_guid` and `item_guid`. Pinned by `check:boostlink`.
+ */
+export function boostPageUrl(
+  origin: string,
+  podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'medium' | 'isPreview'>,
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid' | 'unresolved' | 'liveStatus'> | null | undefined,
+  atSec: number,
+): string | undefined {
+  const link = (feedGuid: string | undefined, medium: string | undefined, itemGuid?: string, sec?: number) =>
+    (feedGuid && showShareUrl({ podcastGuid: feedGuid, medium }, itemGuid, sec, origin)) || undefined;
+  if (!episode) return podcast.id > 0 && !podcast.isPreview ? link(podcast.podcastGuid, podcast.medium) : undefined;
+  const { feedGuid, containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  const indexed = episode.feedId > 0 || (builtByPlaylistRoute(episode) && !episode.unresolved);
+  if (!episode.guid || !indexed || openedByAddress({ episode, podcast })) return undefined;
+  return link(feedGuid, containerIsParent ? podcast.medium : undefined, episode.guid, episode.liveStatus ? undefined : atSec);
 }
 
 /** What one streamed payment was for, and where it was heard, by guid and by name. */
@@ -7569,6 +7637,12 @@ export function isSteppedRate(rate: number): boolean {
 export function nextPlaybackRate(rate: number): number {
   const from = isSteppedRate(rate) ? rate : 1;
   return SPEED_CYCLE_RATES.find((r) => r > from) ?? SPEED_CYCLE_RATES[0];
+}
+
+/** Safari's engine, which is every browser on an iPhone. */
+export function isWebKit(): boolean {
+  const ua = navigator.userAgent;
+  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\//.test(ua);
 }
 
 // True when an enclosure URL is an HLS playlist (`.m3u8`). HLS needs hls.js

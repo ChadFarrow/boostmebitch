@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { usePathname } from 'next/navigation';
 import { storage } from '@/lib/storage';
 import { whatsNewDecision, whatsNewSkipsRoute, type WhatsNewEntry } from '@/lib/whats-new';
@@ -55,7 +56,9 @@ export function WhatsNew() {
         if (Date.now() - started < GIVE_UP_MS) timer = window.setTimeout(look, RETRY_MS);
         return;
       }
-      setEntry(decision.entry);
+      // In the page before this timer ends: the settings question (`site-settings.tsx`) looks the
+      // same way on a timer of its own, and two that end together would both see no dialog.
+      flushSync(() => setEntry(decision.entry));
     }, FIRST_LOOK_MS);
     return () => window.clearTimeout(timer);
   }, [skip, entry]);

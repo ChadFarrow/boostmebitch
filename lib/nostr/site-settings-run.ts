@@ -1,6 +1,6 @@
 'use client';
 
-// The settings of ONE SITE (alpha today) on every device of one account: the part between the
+// The settings of ONE SITE (alpha, beta or www) on every device of one account: the part between the
 // controls, the disk and the note. The rules are in site-settings.ts, the note and the signer
 // in site-settings-note.ts, the design in docs/nostr.md, "The settings of a site".
 //

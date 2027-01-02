@@ -407,7 +407,7 @@ section('7. A queued episode resumes where it was left, and finishing it forgets
 
   // ▶ starts it where it was left.
   await js2(`(() => { const b = document.querySelector('${MINI_BAR} button[aria-label="Play"]'); b && b.click(); return !!b; })()`);
-  const landed = await q2.until(`(() => { const a = document.querySelector('audio'); return !!a && !a.paused && a.currentTime >= 599; })()`, 30000);
+  const landed = await q2.until(`(() => { const a = document.querySelector('audio'); return !!a && !a.paused && !a.seeking && a.currentTime >= 599; })()`, 30000);
   const at = await js2(`(() => { const a = document.querySelector('audio'); return a ? Math.round(a.currentTime) : null; })()`);
   check('▶ plays the revealed head from its saved 10:00, not 0:00', { landed, at: at >= 599 && at < 620 }, { landed: true, at: true });
 

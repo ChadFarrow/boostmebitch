@@ -13,7 +13,7 @@ import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { newestWindows, useAsPlaying } from '@/lib/late-fix';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, boostPageUrl, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -321,6 +321,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       episodeGuid: episode.guid,
       ...receiptRefUrls(noteBrand, podcast.podcastGuid, episode.guid),
     };
+    // The page of the whole item, with no second: BOOST ALL is of no moment (`ts: 0`).
+    const boostLink = boostPageUrl(BRAND.origin, podcast, episode, 0);
 
     for (let i = 0; i < splits.length; i++) {
       if (cancelled.current) return;
@@ -375,6 +377,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             // The episode's own feed, for an LNURL leg's BoostBox record — the
             // one that holds `episode_guid`, never the track in remote_*.
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
+            boostLink,
             rail,
             payer,
           });
@@ -451,6 +454,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
             totalSats: host.sats,
             boostagram: hostBoostagram,
             feedGuid: episode.podcastGuid ?? podcast.podcastGuid,
+            boostLink,
             rail,
             payer,
           });

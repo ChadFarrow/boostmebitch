@@ -9,10 +9,11 @@
 // keysend route and every boost note, and beta and alpha must say exactly what
 // the main site says there. So this flag changes three things a tester sees,
 // and nothing a recipient reads: the tag in `app/layout.tsx`, `noindex`, and
-// the bug report. Alpha does more: a page load sends the person's own favorites
+// the bug report. Each stage also keeps its own note of the person's settings
+// (`SETTINGS_SITE` below). Alpha does more: a page load sends the person's own favorites
 // list, unchanged, to relays with an older copy (`resendList`), and two switches,
 // off until the person turns them on, send the place and the queue to their other
-// devices, and so does "App settings" with this site's settings (docs/nostr.md).
+// devices (docs/nostr.md).
 // A third switch, off too, makes a public record of each streamed payment (docs/value-playback.md).
 // One button of alpha does reach a recipient: "None" for the name on streamed sats, which
 // leaves the name out of the payment (docs/streaming.md). Every build obeys a stored one.
@@ -48,13 +49,23 @@ export function reportSite(domain: string, stage: SiteStage | null = SITE_STAGE)
 
 /**
  * The sites whose app settings are the same on every device of one account, each in a note of
- * its own (docs/nostr.md, "The settings of a site"). ALPHA ONLY for now: `'beta'` or `'www'`
- * here turns it on there, and Boost Me Buddy, which has no stage, is `'www'` too.
+ * its own (docs/nostr.md, "The settings of a site"): every site since 2027-01-01. THIS LIST IS THE
+ * ONE SWITCH: a name taken out turns it off there. Boost Me Buddy, which has no stage, is `'www'`
+ * too, so one person who uses both has one note for the two.
  */
-const SYNCED_SITES: readonly string[] = ['alpha'];
+const SYNCED_SITES: readonly string[] = ['alpha', 'beta', 'www'];
 const SITE = SITE_STAGE ?? 'www';
 /** This site's name in its settings note, or null: then nothing of it runs and nothing shows. */
 export const SETTINGS_SITE: string | null = SYNCED_SITES.includes(SITE) ? SITE : null;
+
+/**
+ * "Keep my place on my other devices": the note, its switch on Settings › Nostr and the card that
+ * asks (docs/nostr.md, "Now playing on another device"). THIS LIST IS THE ONE SWITCH. ALPHA ONLY
+ * for now: `'beta'` or `'www'` here turns it on there, and Boost Me Buddy, which has no stage, is
+ * `'www'` too. Off the list nothing of it shows, reads, writes or signs.
+ */
+const PLACE_SYNC_SITES: readonly string[] = ['alpha'];
+export const PLACE_SYNC: boolean = PLACE_SYNC_SITES.includes(SITE);
 
 /**
  * The app's own Nostr relay, or null on a site that does not use it: then nothing is sent there,

@@ -17,12 +17,29 @@ export class PiHttpError extends Error {
   // is the entire reason this file has no imports. It read as the tidier
   // spelling and quietly cost the property the file exists to have.
   readonly status: number;
+  /** The `Retry-After` header of the answer, as sent. */
+  readonly retryAfter: string | null;
 
-  constructor(status: number, body: string) {
+  constructor(status: number, body: string, retryAfter: string | null = null) {
     super(`PI ${status}: ${body}`);
     this.name = 'PiHttpError';
     this.status = status;
+    this.retryAfter = retryAfter;
   }
+}
+
+/** Our own wait after a refusal with no usable time in it. Podcast Index publishes no limit and
+ *  changes it when it needs to (Chad, 2027-01-01), so its answer is the only thing to go by. */
+const REFUSED_MS = 120_000;
+/** No header may silence us for longer than this. */
+const REFUSED_MAX_MS = 15 * 60_000;
+
+/** How long Podcast Index asks us to wait, in ms; null when this failure is no 429. */
+export function piRefusedForMs(e: unknown, now = Date.now()): number | null {
+  if (!(e instanceof PiHttpError) || e.status !== 429) return null;
+  const after = e.retryAfter?.trim() ?? '';
+  const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - now;
+  return ms > 0 ? Math.min(ms, REFUSED_MAX_MS) : REFUSED_MS;
 }
 
 /**

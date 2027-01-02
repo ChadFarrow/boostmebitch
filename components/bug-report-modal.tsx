@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ModalShell } from './modal-shell';
 import { availableRails } from './rail-picker';
 import { useApp } from '@/lib/store';
@@ -8,38 +8,32 @@ import { pickRail } from '@/lib/v4v/boost';
 import { BRAND } from '@/lib/brand';
 import { reportSite } from '@/lib/beta';
 import { BUILD_ID } from '@/lib/build-id';
-import { getErrorMessage } from '@/lib/util';
+import { shortNpub } from '@/lib/nostr/profile-metadata';
 import { playbackLogLines } from '@/lib/playback-log';
 import {
   APP_INFO_KEYS,
-  cleanSender,
   coarseBrowser,
   MAX_ANSWER_CHARS,
-  MAX_SENDER_CHARS,
   reportPath,
   secretInReport,
   senderFromProfile,
   type AppInfo,
-  type BugReportAnswers,
 } from '@/lib/bug-report';
 
-// Asks three questions, shows the app snapshot that goes with them, and POSTs
-// both to /api/bug-report, which files the GitHub issue. Opened from both
-// header menus (<AuthControl> signed out, <AccountMenu> signed in), each
-// rendering it OUTSIDE its `open &&` block so it survives the menu closing.
+// One box for what happened, the app snapshot that goes with it, and SEND: it
+// POSTs to /api/bug-report, which files the GitHub issue. Two more questions
+// and a name box stood here until 2027-01-01 (Chad: "3 or 4 boxes that are
+// overkill"); do not add a box back. Opened from both header menus
+// (<AuthControl> signed out, <AccountMenu> signed in), each rendering it
+// OUTSIDE its `open &&` block so it survives the menu closing, and from
+// Settings › Help.
 //
 // Nothing here is persisted: a half-typed report is lost on close.
 //
-// "Who sent it" is optional and EMPTY at open, signed in or not: a name or an
-// npub reaches the public issue only when the person types it or presses "Use
-// my Nostr profile". The button reads the identity the app already holds (npub
-// plus the loaded profile name); it starts no relay fetch of its own.
-
-const FIELDS: { key: keyof BugReportAnswers; label: string; placeholder: string }[] = [
-  { key: 'happened', label: 'What happened?', placeholder: 'I pressed BOOST and…' },
-  { key: 'expected', label: 'What did you expect?', placeholder: 'The boost to send.' },
-  { key: 'steps', label: 'Steps to reproduce', placeholder: '1. Open a show\n2. …' },
-];
+// "Include my Nostr name" is there only when signed in, and OFF at open: a name
+// or an npub reaches the public issue only when the person ticks it. It reads
+// the identity the app already holds (npub plus the loaded profile name); it
+// starts no relay fetch of its own.
 
 // The snapshot is taken ONCE, when the modal opens — the state the user saw
 // the bug in, not the state after they typed for a minute. Every value is on
@@ -76,9 +70,9 @@ type Status =
   | { kind: 'failed'; message: string };
 
 export function BugReportModal({ onClose }: { onClose: () => void }) {
-  const [answers, setAnswers] = useState<BugReportAnswers>({ happened: '', expected: '', steps: '' });
-  const [sender, setSender] = useState('');
+  const [happened, setHappened] = useState('');
   const identity = useApp((s) => s.identity);
+  const [includeName, setIncludeName] = useState(false);
   const [info] = useState<AppInfo>(takeSnapshot);
   // Read at open for the snapshot's reason. It is under the same checkbox: it
   // says what was playing and when, which is app info.
@@ -87,17 +81,21 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
   // can still send the text alone. Off sends NO snapshot at all.
   const [includeInfo, setIncludeInfo] = useState(true);
   const [status, setStatus] = useState<Status>({ kind: 'editing' });
+  // The cursor starts in the box where a keyboard is on the desk. On a phone
+  // the first tap brings the keyboard up: whether iOS keeps the window's title
+  // on the screen when it opens by itself was never seen on a real one.
+  const [startInBox] = useState(() => window.matchMedia?.('(hover: hover) and (pointer: fine)').matches ?? false);
+
+  // `display_name || name`, as the boost modal reads it. The line under
+  // the checkbox shows it with the npub shortened; SEND sends the npub whole.
+  // A name that looks like a key is left out there (`senderFromProfile`).
+  const sender = identity
+    ? senderFromProfile(identity.npub, identity.profile?.display_name || identity.profile?.name)
+    : '';
 
   // The refusal is RENDERED, never silent: a user told nothing retypes the key.
-  // The name box is typed text too: an nsec pasted in place of an npub is
-  // refused like one in an answer.
-  // It is tested as the route will see it, cleaned: a zero-width character
-  // inside an nsec splits it here and is deleted there.
-  const secret = useMemo(
-    () => secretInReport(`${answers.happened}\n${answers.expected}\n${answers.steps}\n${cleanSender(sender)}`),
-    [answers, sender],
-  );
-  const empty = !answers.happened.trim();
+  const secret = secretInReport(happened);
+  const empty = !happened.trim();
   const sending = status.kind === 'sending';
   const blocked = secret !== null || empty || sending;
 
@@ -109,10 +107,10 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          answers,
+          answers: { happened },
           info: includeInfo ? info : {},
           log: includeInfo ? log : [],
-          sender: cleanSender(sender),
+          sender: includeName ? sender : '',
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { number?: number | null; error?: string };
@@ -130,8 +128,9 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
         return;
       }
       setStatus({ kind: 'sent', number: data.number ?? null });
-    } catch (e) {
-      setStatus({ kind: 'failed', message: getErrorMessage(e, 'The report did not send.') });
+    } catch {
+      // The browser's own words here are "Load failed", which tell nobody what to do.
+      setStatus({ kind: 'failed', message: 'The report did not send. Check your connection and try again.' });
     }
   }
 
@@ -154,132 +153,121 @@ export function BugReportModal({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       label="Report a bug"
       closeButton
+      aboveKeyboard
       dismissable={!sending}
-      className="w-full max-w-md p-5"
+      // The sticky foot must not cover the line the caret is on.
+      className="w-full max-w-md scroll-pb-24"
     >
-      <h2 className="font-display text-xl mb-2">Report a bug</h2>
-      <p className="text-sm text-bone/80 leading-relaxed">
-        Reports are <strong>public</strong>. Do not include keys, wallet strings or anything private.
-      </p>
+      <div className="p-5 pb-1">
+        {/* `pr-6`: at 200% text the title wraps beside the ×, not under it. */}
+        <h2 className="font-display text-xl mb-2 pr-6">Report a bug</h2>
+        <p id="bug-report-public" className="text-sm text-bone/80 leading-relaxed">
+          Reports are <strong>public</strong>, so leave out keys and anything private.
+        </p>
 
-      <div className="mt-4 space-y-3">
-        {FIELDS.map((f) => (
-          <label key={f.key} className="block">
-            <span className="block text-xs font-mono uppercase tracking-wide text-muted mb-1">{f.label}</span>
-            <textarea
-              className="input resize-y"
-              rows={f.key === 'happened' ? 3 : 2}
-              maxLength={MAX_ANSWER_CHARS}
-              value={answers[f.key]}
-              placeholder={f.placeholder}
-              disabled={sending}
-              onChange={(e) => setAnswers((a) => ({ ...a, [f.key]: e.target.value }))}
-            />
-          </label>
-        ))}
-      </div>
-
-      <div className="mt-3">
-        <label className="block">
-          <span className="block text-xs font-mono uppercase tracking-wide text-muted mb-1">
-            Your name or npub (optional)
-          </span>
-          <input
-            type="text"
-            className="input"
-            maxLength={MAX_SENDER_CHARS}
-            value={sender}
-            placeholder="So we can tell you when it is fixed"
-            autoComplete="off"
-            spellCheck={false}
+        <label className="block mt-4">
+          <span className="block text-xs font-mono uppercase tracking-wide text-muted mb-1">What happened?</span>
+          <textarea
+            className="input resize-y"
+            rows={3}
+            maxLength={MAX_ANSWER_CHARS}
+            value={happened}
+            placeholder="I pressed BOOST and…"
+            autoFocus={startInBox}
             disabled={sending}
-            onChange={(e) => setSender(e.target.value)}
-            aria-describedby="bug-report-sender-note"
+            onChange={(e) => setHappened(e.target.value)}
+            aria-describedby="bug-report-public"
           />
         </label>
-        <p id="bug-report-sender-note" className="mt-1 text-[11px] text-muted">
-          This is public too: GitHub shows it with your report and any app info you send.
-        </p>
-        {identity && (
-          <button
-            type="button"
-            className="btn-mini mt-2 min-h-6"
+
+        {/* Right under the box that holds the text it refuses. */}
+        {secret && (
+          <p role="alert" className="mt-2 text-sm text-nostr">
+            {secret === 'nsec'
+              ? 'That looks like a Nostr secret key. Remove it: reports are public.'
+              : secret === 'hex'
+                ? 'That looks like a hex secret key. Remove it: reports are public. For a note or a profile, paste its note1… or npub1… form instead.'
+                : secret === 'mnemonic'
+                  ? 'That looks like a wallet seed phrase. Remove it: reports are public.'
+                  : 'That looks like a wallet connection string. Remove it: reports are public.'}
+          </p>
+        )}
+
+        <label className="mt-3 flex items-start gap-2 text-sm cursor-pointer min-h-11">
+          <input
+            type="checkbox"
+            className="mt-1 accent-bolt"
+            checked={includeInfo}
             disabled={sending}
-            onClick={() => {
-              // Read at press time, so a profile that loaded after the modal
-              // opened is used. `display_name || name`, as the boost modal reads it.
-              const id = useApp.getState().identity;
-              if (!id) return;
-              setSender(senderFromProfile(id.npub, id.profile?.display_name || id.profile?.name));
-            }}
-          >
-            Use my Nostr profile
-          </button>
+            onChange={(e) => setIncludeInfo(e.target.checked)}
+          />
+          <span>
+            Include app info
+            <span className="block text-[11px] text-muted">
+              Your device, sign-in, wallet type, recent playback and payments. No keys or balances.
+            </span>
+          </span>
+        </label>
+
+        <details className={`text-xs ${includeInfo ? '' : 'opacity-40'}`}>
+          <summary className="btn-inline text-muted cursor-pointer py-1 min-h-6">
+            {includeInfo ? 'See the app info we send' : 'App info (not sent)'}
+          </summary>
+          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-[11px]">
+            {APP_INFO_KEYS.filter(([k]) => info[k]).map(([k, label]) => (
+              <div key={k} className="contents">
+                <dt className="text-muted">{label}</dt>
+                <dd className="text-bone/80 break-all">{info[k]}</dd>
+              </div>
+            ))}
+          </dl>
+          {log.length > 0 && (
+            <>
+              <p className="mt-3 text-muted">Playback and payment log, {log.length} events (UTC)</p>
+              <pre className="mt-1 max-h-40 overflow-auto overscroll-contain whitespace-pre font-mono text-[11px] text-bone/80">
+                {log.join('\n')}
+              </pre>
+            </>
+          )}
+        </details>
+
+        {identity && (
+          <label className="mt-3 flex items-start gap-2 text-sm cursor-pointer min-h-11">
+            <input
+              type="checkbox"
+              className="mt-1 accent-bolt"
+              data-include-name
+              checked={includeName}
+              disabled={sending}
+              onChange={(e) => setIncludeName(e.target.checked)}
+            />
+            <span className="min-w-0">
+              Include my Nostr name, so we can tell you when it&apos;s fixed
+              <span className="block text-[11px] text-muted [overflow-wrap:anywhere]">
+                {/* A named npub makes the app info facts about that person. */}
+                Public too{includeInfo ? ', next to the app info' : ''}: {sender.replace(identity.npub, shortNpub(identity.npub))}
+              </span>
+            </span>
+          </label>
         )}
       </div>
 
-      <label className="mt-4 flex items-start gap-2 text-sm cursor-pointer min-h-6">
-        <input
-          type="checkbox"
-          className="mt-1 accent-bolt"
-          checked={includeInfo}
-          disabled={sending}
-          onChange={(e) => setIncludeInfo(e.target.checked)}
-        />
-        <span>
-          Include app info
-          <span className="block text-[11px] text-muted">
-            Super helpful: it shows us your device, sign-in and wallet type, what was playing, and
-            a log of recent playback events. No keys, wallet strings or balances.
-          </span>
-        </span>
-      </label>
-
-      <details className={`mt-2 text-xs ${includeInfo ? '' : 'opacity-40'}`}>
-        <summary className="btn-inline text-muted cursor-pointer">
-          {includeInfo ? 'See the app info we send' : 'App info (not sent)'}
-        </summary>
-        <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-[11px]">
-          {APP_INFO_KEYS.filter(([k]) => info[k]).map(([k, label]) => (
-            <div key={k} className="contents">
-              <dt className="text-muted">{label}</dt>
-              <dd className="text-bone/80 break-all">{info[k]}</dd>
-            </div>
-          ))}
-        </dl>
-        {log.length > 0 && (
-          <>
-            <p className="mt-3 text-muted">Playback and payment log, {log.length} events (UTC)</p>
-            <pre className="mt-1 max-h-40 overflow-auto overscroll-contain whitespace-pre font-mono text-[11px] text-bone/80">
-              {log.join('\n')}
-            </pre>
-          </>
+      {/* A direct child of the card, and sticky: on a phone with the keyboard
+          up, the box and SEND are both on the screen (`aboveKeyboard`). Its
+          space is px and its buttons compact, so at 200% text it stays one row
+          and does not cover the box. */}
+      <div data-report-foot className="sticky bottom-0 bg-ink px-[20px] pt-[12px] pb-[20px]">
+        {status.kind === 'failed' && (
+          <p role="alert" className="mb-3 text-sm text-nostr">{status.message}</p>
         )}
-      </details>
-
-      {secret && (
-        <p role="alert" className="mt-3 text-sm text-nostr">
-          {secret === 'nsec'
-            ? 'That looks like a Nostr secret key. Remove it: reports are public.'
-            : secret === 'hex'
-              ? 'That looks like a hex secret key. Remove it: reports are public. For a note or a profile, paste its note1… or npub1… form instead.'
-              : secret === 'mnemonic'
-                ? 'That looks like a wallet seed phrase. Remove it: reports are public.'
-                : 'That looks like a wallet connection string. Remove it: reports are public.'}
-        </p>
-      )}
-      {status.kind === 'failed' && (
-        <p role="alert" className="mt-3 text-sm text-nostr">{status.message}</p>
-      )}
-
-      <div className="flex flex-wrap justify-end gap-2 mt-5">
-        {/* Cancel first: the focus trap lands on the first focusable. */}
-        <button type="button" onClick={onClose} disabled={sending} className="btn-ghost">
-          Cancel
-        </button>
-        <button type="button" onClick={onSend} disabled={blocked} className="btn disabled:opacity-40">
-          {sending ? 'Sending…' : 'Send report'}
-        </button>
+        <div className="flex flex-wrap justify-end gap-[8px]">
+          <button type="button" onClick={onClose} disabled={sending} className="btn-ghost btn-compact min-h-[44px]">
+            Cancel
+          </button>
+          <button type="button" onClick={onSend} disabled={blocked} className="btn btn-compact min-h-[44px] disabled:opacity-40">
+            {sending ? 'Sending…' : 'Send'}
+          </button>
+        </div>
       </div>
     </ModalShell>
   );
