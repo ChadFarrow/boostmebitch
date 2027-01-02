@@ -103,6 +103,7 @@ export async function makeSigner(RELAY, p, time = REAL) {
     if (msg[0] !== 'EVENT') return;
     let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
     const work = /^(sign_event|nip44_)/.test(q.method);
+    if (q.method === 'connect') s.connects = (s.connects ?? 0) + 1;
     if (s.mode === 'deaf' && q.method === 'connect') s.mode = 'ok';
     if (work) s.calls.push(q.method);
     if (s.mode === 'dead' || s.mode === 'deaf' || (work && s.mode === 'silent')) return;

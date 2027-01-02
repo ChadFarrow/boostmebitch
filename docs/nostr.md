@@ -2926,8 +2926,9 @@ something since the read began. A note that this device sent or opened (`bmb:now
 older than its own listening, is not opened: a return with nothing new costs the signer nothing.
 One look for each return. **A phone that was locked has a dead link to a remote signer** (Chad, 2027-01-02:
 "when I unlocked it, it didn't sync back up"), and a request before that link is built again has no way back. So the
-look waits for `checkSignerLink()` before it asks the signer. With no link, or no answer of a relay, the same look tries
-again after 4 s and 15 s. After a no, or a silence of a signer that is there, it does not.
+look waits for `checkSignerLink({ join: true })` before it asks the signer, also when the rebuild is already at its
+`connect`. With no link, or no answer of a relay, the same look tries again after 4 s and 15 s. After a no, or a silence of
+a signer that is there, it does not. A request that went to a link which was replaced meanwhile is no strike.
 
 **The pop-up.** A small dark window in the middle of the screen with a yellow line around it, over a dimmed
 page: the art (88 px) beside the episode, the show and "Left off at 27:25 on another device", and under them

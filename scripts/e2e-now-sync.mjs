@@ -280,11 +280,12 @@ async function world(section) {
       // The lock ends the sockets. The app builds the link to the signer again at the unlock, and a
       // request in that moment has no way back.
       const lock = async () => { await phone.hide(true); await phone.js('window.__ws.forEach((w) => w.close()); 1'); await wait(5200); phone.s.calls.length = 0; };
-      await lock(); plant(me, 2, 640, now()); await phone.hide(false);
-      t.ok('its sockets are gone: it asks', await phone.asked(2, 'at 10:40'));
-      t.ok('...with one answer of the signer, and no strike', phone.s.calls.length <= 2 && (await phone.state()) === 'bunker', `${phone.s.calls} ${await phone.state()}`);
-      await phone.keep();
       phone.s.wake = () => wait(650); // as his phone's log says: signer.reconnect, 651 to 674 ms
+      const again = () => phone.js(`(localStorage.getItem('bmb:plog:device') ?? '').split('sync.again').length - 1`);
+      await lock(); plant(me, 2, 640, now()); await phone.hide(false);
+      t.ok('its sockets are gone, and the new link takes 0.65 s: it asks', await phone.asked(2, 'at 10:40'));
+      t.equal('...at the first try, for one request and no strike', [await again(), phone.s.calls, await phone.state()], [0, ['nip44_decrypt'], 'bunker']);
+      await phone.keep();
       await lock(); phone.s.mode = 'deaf'; plant(me, 2, 700, now()); await phone.hide(false);
       t.ok('the link looks open and is dead: it asks when the link is built again', await till(async () => (await phone.cardText()).includes('at 11:40'), 30000), await phone.log());
       t.equal('...and no strike', await phone.state(), 'bunker');
@@ -295,6 +296,9 @@ async function world(section) {
       // A signer that waits for its person gets one request for a return, and no second try.
       phone.s.mode = 'silent'; plant(me, 2, 1000, now() + 2); await phone.front(); await wait(32000);
       t.equal('the signer is there and gives no answer: one request, and one strike', [phone.s.calls.length, await phone.state()], [1, 'bunker:1']);
+      phone.s.mode = 'ok'; phone.s.refuse = 'Client not paired'; phone.s.connects = 0;
+      await lock(); plant(me, 2, 1100, now() + 3); await phone.hide(false); await wait(25000);
+      t.equal('a signer that says no to the new link: one connect, no second try', [phone.s.connects, phone.s.calls, await phone.state()], [1, [], 'bunker:1']);
     },
     async playing() {
       console.log('\nplaying: the phone plays while the computer writes');
