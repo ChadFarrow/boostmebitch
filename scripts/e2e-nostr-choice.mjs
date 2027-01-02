@@ -6,7 +6,7 @@
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4060      # in another terminal
 //   APP_URL=http://127.0.0.1:4060 npm run e2e:nostrchoice
-//   ALPHA=1 for a build with NEXT_PUBLIC_ALPHA=1, where the settings of the site sync too
+//   ALPHA=1 for a build with NEXT_PUBLIC_ALPHA=1, whose settings have a note of their own
 //   ONLY=1,3 runs those sections; SIDE=1 runs them one after the other
 //
 // Chad, 2026-12-27: "don't post means that none of this should go to Nostr ever. So if someone
@@ -94,8 +94,8 @@ const CHOICE = {
   anonymous: { 'bmb:share_nostr': '1', 'bmb:share_nostr_as': 'site' },
   off: { 'bmb:share_nostr': '0', 'bmb:share_nostr_as': 'self' },
 };
-/** Longer than the wait before a send: 1.5 s for the shared settings, and 6 s for those of a site (alpha). */
-const QUIET_MS = ALPHA ? 9000 : 5000;
+/** Longer than the wait before a send: 1.5 s for the shared settings, and 6 s for those of a site. */
+const QUIET_MS = 9000;
 
 async function listener(t, n) {
   // A person of their own, so what one section leaves on the relay reaches no other.
@@ -103,7 +103,7 @@ async function listener(t, n) {
   const self = nip44.v2.utils.getConversationKey(sk, pk);
   const SIGNED_IN = {
     'bmb:npub': npub, 'bmb:signer': 'nip07', 'bmb:relays': JSON.stringify([RELAY]), [`bmb:sender_name:${npub}`]: 'Old Name',
-    // The signer answers by itself, so the settings of a site go out with no press (alpha).
+    // The signer answers by itself, so the settings of a site go out with no press.
     [`bmb:site_signer:${npub}`]: 'extension', [`bmb:fav_privacy:${npub}`]: 'public',
   };
   const space = await chrome.openSpace();
@@ -200,7 +200,7 @@ async function listener(t, n) {
     await until(url === showUrl ? `!!document.querySelector('button[aria-label^="Boost this episode"]')` : `!!document.querySelector('button[aria-label="More actions"]')`, 20000);
     await until(`!localStorage.getItem('bmb:npub') || !!document.querySelector('button[aria-label^="Account"], button[aria-haspopup="menu"]')`, 10000);
     // The first look at the settings of the site is over, and what it sends is out.
-    if (ALPHA && (await get('bmb:npub'))) t.ok('the settings of this site sync', await until(`(() => { const r = JSON.parse(localStorage.getItem('bmb:site_settings:${npub}') ?? '{}'); return r.joined && !r.wait.length; })()`, 20000));
+    if (await get('bmb:npub')) t.ok('the settings of this site sync', await until(`(() => { const r = JSON.parse(localStorage.getItem('bmb:site_settings:${npub}') ?? '{}'); return r.joined && !r.wait.length; })()`, 20000));
     await wait(1500);
   }
   /** The app opens on this storage. The wallet of the last boost was another one, so this boost
@@ -275,6 +275,13 @@ async function listener(t, n) {
   return { t, npub, pk, sk, self, SIGNED_IN, records, out, js, until, tap, get, open, load, songsUrl, openBoost, sendIt, legs, boost, closeAll, stream, close: () => space.close() };
 }
 
+/** The newest settings of this site on the relay: `{ name: [value, time] }`. */
+function siteSet(L) {
+  const d = `boostmebitch:settings:${ALPHA ? 'alpha' : 'www'}`;
+  const note = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.tags.some((x) => x[0] === 'd' && x[1] === d)).sort((a, b) => b.created_at - a.created_at)[0];
+  return (note?.content ? JSON.parse(nip44.v2.decrypt(note.content, L.self)) : {}).set ?? {};
+}
+
 /** What the records say about posting, once each: `true`, `false` or `absent`. */
 const says = (got) => [...new Set(got.map(({ b }) => (b && 'nostr' in b ? b.nostr : 'absent')))];
 const payees = (got) => got.map((r) => r.to).sort();
@@ -338,9 +345,15 @@ section(2, 'The choice at the press counts: the picker changes while it pays, an
     await wait(QUIET_MS);
     const went = L.out.slice(outMark);
     if (want) t.ok('…its note is posted', went.includes('EVENT 1'), went.join(', '));
-    else t.equal('…and nothing goes to Nostr', went, []);
+    else {
+      // The press on "My feed" is a changed setting, so the private note with the settings may go out. No post does.
+      t.equal('…and no post goes to Nostr', went.filter((x) => !['encrypt', 'sign 30078', 'EVENT 30078'].includes(x)), []);
+      t.equal('…the settings have the choice of the last press', [siteSet(L).postBoosts?.[0] ?? true, await L.get('bmb:share_nostr')], [true, '1']);
+    }
     await L.closeAll();
   }
+  const where = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.kind === 30078).map((e) => e.tags.find((x) => x[0] === 'd')?.[1]);
+  t.equal('no other private note than the settings of this site went out', [...new Set(where)], [`boostmebitch:settings:${ALPHA ? 'alpha' : 'www'}`]);
 });
 
 section(3, 'BOOST ALL: each song and each share of the show', async (t, L) => {
@@ -375,6 +388,8 @@ section(4, 'Signed out: the box', async (t, L) => {
 section(5, 'Streamed sats: false with "Don\'t post", and no word about it else', async (t, L) => {
   const ON = { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln', 'bmb:stream_receipts': '1' };
   for (const [name, choice, want] of [["Don't post", CHOICE.off, [false]], ['My feed', CHOICE.mine, ['absent']], ['Anonymous', CHOICE.anonymous, ['absent']]]) {
+    // Each choice is a person's first device: with the settings of the one before on the relay, that one's choice came in.
+    for (const [id, e] of relay.events) if (e.pubkey === L.pk) relay.events.delete(id);
     await L.open({ ...L.SIGNED_IN, ...ON, ...choice });
     const { got, went } = await L.stream();
     t.equal(`${name}: what a streamed payment says`, [payees(got), says(got), [...new Set(got.map((r) => r.b?.action))]], [THREE, want, ['stream']]);
@@ -388,21 +403,15 @@ section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and 
   t.equal('the boost sends nothing', (await L.boost({ from: 'New Name' })).went, []);
   const mark = L.out.length;
   t.ok('Settings › Nostr opens', await goSettings(L.js, 'nostr'));
-  const [WHERE, TEXT, NONE] = ALPHA ? ['[data-site-status]', '2 changes wait.', 'No change waits.'] : ['[data-nostr-sync="settings"]', 'A change made here is not on Nostr yet', 'Your last wallet and your favorites choice'];
+  const [WHERE, TEXT, NONE] = ['[data-site-status]', '2 changes wait.', 'No change waits.'];
   const text = `(document.querySelector('${WHERE}')?.innerText ?? '')`;
   t.ok('the screen says that something waits', await L.until(`${text}.includes(${JSON.stringify(TEXT)})`, 10000), await L.js(text));
   await wait(QUIET_MS);
   t.equal('…and to look at it sends nothing', L.out.slice(mark), []);
-  if (ALPHA) await L.tap(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'SYNC NOW')`);
-  else for (const on of ['false', 'true']) {
-    await L.tap(`document.querySelector('${WHERE}')`);
-    await L.until(`document.querySelector('${WHERE}').getAttribute('aria-checked') === '${on}'`, 5000);
-  }
-  t.ok(ALPHA ? 'SYNC NOW sends it' : 'the switch, off and on, sends it', await L.until(`${text}.includes(${JSON.stringify(NONE)}) && !${text}.includes(${JSON.stringify(TEXT)})`, 20000), await L.js(text));
-  const d = `boostmebitch:settings${ALPHA ? ':alpha' : ''}`;
-  const note = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.tags.some((x) => x[0] === 'd' && x[1] === d)).sort((a, b) => b.created_at - a.created_at)[0];
-  const says = JSON.parse(note?.content ? nip44.v2.decrypt(note.content, L.self) : '{}');
-  t.equal('…and the copy on Nostr has it', ALPHA ? [says.set?.rail?.[0], says.set?.from?.[0]] : says.railPref, ALPHA ? ['webln', 'New Name'] : 'webln');
+  await L.tap(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'SYNC NOW')`);
+  t.ok('SYNC NOW sends it', await L.until(`${text}.includes(${JSON.stringify(NONE)}) && !${text}.includes(${JSON.stringify(TEXT)})`, 20000), await L.js(text));
+  const set = siteSet(L);
+  t.equal('…and the copy on Nostr has it', [set.rail?.[0], set.from?.[0]], ['webln', 'New Name']);
 });
 
 section(7, 'Where a reply boost goes: the address that the relays have for this person', async (t, L) => {

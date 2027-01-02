@@ -160,7 +160,8 @@ function CopiesOnNostr({ identity, now, queue, marks }: { identity: NostrIdentit
               <RemoveCopy
                 id="settings"
                 remove={() => removeSettingsFromNostr(identity)}
-                after={`${SETTINGS_SITE && siteSigner(npub) !== 'self' ? 'Turn My settings on again and press SYNC NOW to send a new copy.' : 'Turning My settings on again sends one new copy.'} Another device with this switch on can send one too.${SETTINGS_SITE ? ' Your choice about your favorites stays on Nostr, because every version of the app uses it.' : ''}`}
+                after={`${SETTINGS_SITE && siteSigner(npub) !== 'self' ? 'Turn My settings on again and press SYNC NOW to send a new copy.' : 'Turning My settings on again sends one new copy.'} Another device with this switch on can send one too.${SETTINGS_SITE ? ' Your choice about your favorites stays on Nostr, and so can the name of the wallet that you used last with an older version of the app.' : ''}`}
+                none={SETTINGS_SITE ? 'There is no copy of these settings on Nostr. Your choice about your favorites can still be there, with the name of the wallet that you used last with an older version of the app.' : undefined}
               />
             )}
             {PLACE_SYNC && now.state !== 'cannot' && (now.state === 'on' || now.said === 'testing' ? offFirst('My place in an episode') : (
@@ -190,7 +191,7 @@ const COPY_NAME = { now: 'My place in an episode', queue: 'My queue', bookmarks:
  * REMOVE FROM NOSTR, for App settings, the now-playing note, the queue and the bookmarks, only while the switch is off: with it on, the next change sends a new
  * copy. The signer is asked by this press alone, and a no or a silence ends in a line here.
  */
-function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.' }: { id: 'settings' | 'now' | 'queue' | 'bookmarks'; remove: () => Promise<unknown>; after: string; before?: string }) {
+function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.', none = 'There is no copy on Nostr.' }: { id: 'settings' | 'now' | 'queue' | 'bookmarks'; remove: () => Promise<unknown>; after: string; before?: string; none?: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'removed' | 'none' | 'failed'>('idle');
   async function remove() {
     setState('busy');
@@ -204,7 +205,7 @@ function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy o
     idle: before,
     busy: 'Your signer may ask you to approve this.',
     removed: `Removed: the copy on Nostr is empty now. ${after}`,
-    none: 'There is no copy on Nostr.',
+    none,
     failed: 'Not removed: your signer or your relays did not accept it.',
   }[state];
   return (
@@ -488,7 +489,7 @@ function MoreAboutThis() {
         While a switch of “The same on all my devices” is on, that data and your lists go out by
         themselves, a moment after a change you make.{' '}
         {SETTINGS_SITE
-          ? 'On or off is for this device only, there and for My mutes.'
+          ? 'With some signers My settings wait for SYNC NOW. On or off is for this device only, there and for My mutes.'
           : 'Your choices on this page are for this account on this device: another device still sends.'}
       </p>
       {(PLACE_SYNC || IS_ALPHA) && (

@@ -1,5 +1,5 @@
-// The app settings that are the same on every device of one account, for ONE SITE (alpha
-// today). Pure and import-free, so `npm run check:sitesettings` runs these functions and not a
+// The app settings that are the same on every device of one account, for ONE SITE
+// (alpha, beta or www). Pure and import-free, so `npm run check:sitesettings` runs these functions and not a
 // copy. The note and the signer are in `site-settings-note.ts`, the wiring in
 // `site-settings-run.ts`. The whole design: docs/nostr.md, "The settings of a site".
 //
