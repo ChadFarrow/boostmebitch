@@ -1,5 +1,6 @@
-import { IS_ALPHA, OWN_RELAY, PLACE_SYNC, SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
+import { IS_ALPHA, IS_BETA, OWN_RELAY, PLACE_SYNC, SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
 import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { anyCollectOn, collectSwitches, foundTabOn } from '@/lib/community/collect-rules';
 import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { IRC_GATEWAY_URL, ircGatewayOk } from '@/lib/irc/shows';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '@/lib/nostr-playlists-flag';
@@ -21,6 +22,8 @@ export interface SiteFeature { id: string; name: string; on: boolean }
 
 export const SITE: string = SITE_STAGE ?? 'www';
 
+const COLLECT = collectSwitches(process.env);
+
 export const SITE_FEATURES: readonly SiteFeature[] = [
   { id: 'clips', name: 'Clips', on: CLIPS_ON },
   { id: 'clip-videos', name: 'Save a clip as a video', on: CLIPS_ON },
@@ -39,6 +42,8 @@ export const SITE_FEATURES: readonly SiteFeature[] = [
   { id: 'playlist-maker', name: 'Make a playlist', on: COMMUNITY_PLAYLISTS_ON },
   { id: 'nostr-playlists', name: 'Playlists on Nostr only', on: NOSTR_PLAYLISTS_ON },
   { id: 'playlist-pointers', name: 'Tell Nostr apps about a playlist', on: COMMUNITY_PLAYLISTS_ON && NOSTR_PLAYLIST_POINTERS_ON },
+  { id: 'collected-playlists', name: 'Playlists from other apps', on: anyCollectOn(COLLECT) },
+  { id: 'found-playlists', name: 'Found playlists in the admin dashboard', on: foundTabOn(COLLECT, IS_BETA) },
   { id: 'live-chat-irc', name: 'IRC chat on live shows', on: ircGatewayOk(IRC_GATEWAY_URL) },
   { id: 'stream-receipts', name: 'Receipts for streamed sats (paused)', on: STREAM_RECEIPTS_OFFERED },
 ];
