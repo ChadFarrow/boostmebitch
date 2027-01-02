@@ -104,7 +104,8 @@ function faults(src) {
     else if (entry.on && !asked(entry.on)) out.push(`${what}: no line of ${LIST} asks ${entry.on}`);
   };
 
-  const used = new Set(Object.values(src).flatMap((text) => text.match(/\bNEXT_PUBLIC_[A-Z0-9_]+/g) ?? []));
+  // With the comments too: `noComments` takes the /* of 'image/*' for the start of one, and hides code.
+  const used = new Set([...Object.values(files), ...Object.values(src)].flatMap((text) => text.match(/\bNEXT_PUBLIC_[A-Z0-9_]+/g) ?? []));
   for (const name of used) listed(name, VARIABLES[name]);
   for (const name of Object.keys(VARIABLES)) if (!used.has(name)) out.push(`${name} is in this check and no code reads it`);
 
@@ -122,8 +123,8 @@ function faults(src) {
   }
 
   // A route gets a stand-in for a value of a 'use client' file, and it is always true.
-  for (const [, from] of src[LIST].matchAll(/from '@\/([^']+)'/g)) {
-    const text = src[`${from}.ts`];
+  for (const [, from] of src[LIST].matchAll(/from '(?:@\/)?([^']+)'/g)) {
+    const text = src[`${from}.ts`]; // a relative path finds no file: refused too
     if (text === undefined || /^\s*['"]use client['"]/.test(text)) out.push(`${LIST} imports ${from}, which a route cannot read`);
   }
   return out;
@@ -143,6 +144,7 @@ for (const [what, src, says] of [
   ['a feature that left the list', edit(LIST, "on: PLACE_SYNC }", 'on: IS_ALPHA }'), /PLACE_SYNC.*no line/],
   ['an id with another name', edit(LIST, "id: 'queue-sync'", "id: 'queue'"), /"queue-sync" is not in/],
   ['a yes that is written out', edit(LIST, "on: CLIP_EVENTS_ON }", 'on: true }'), /clips-nostr: its "on" is written out/],
+  ['...by a relative path', edit(LIST, "'@/lib/stream-receipts-flag'", "'./storage'"), /imports \.\/storage, which a route cannot read/],
   ["a switch from a 'use client' file", edit(LIST, "'@/lib/stream-receipts-flag'", "'@/lib/storage'"), /imports lib\/storage, which a route cannot read/],
 ]) ok(`...and it finds this fault: ${what}`, faults(src).some((line) => says.test(line)), faults(src).join(' | '));
 

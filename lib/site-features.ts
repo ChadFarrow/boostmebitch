@@ -38,7 +38,7 @@ export const SITE_FEATURES: readonly SiteFeature[] = [
   { id: 'favorites-repair', name: 'Old copies of my favorites are updated', on: IS_ALPHA },
   { id: 'playlist-maker', name: 'Make a playlist', on: COMMUNITY_PLAYLISTS_ON },
   { id: 'nostr-playlists', name: 'Playlists on Nostr only', on: NOSTR_PLAYLISTS_ON },
-  { id: 'playlist-pointers', name: 'Tell Nostr apps about a playlist', on: NOSTR_PLAYLIST_POINTERS_ON },
+  { id: 'playlist-pointers', name: 'Tell Nostr apps about a playlist', on: COMMUNITY_PLAYLISTS_ON && NOSTR_PLAYLIST_POINTERS_ON },
   { id: 'live-chat-irc', name: 'IRC chat on live shows', on: ircGatewayOk(IRC_GATEWAY_URL) },
   { id: 'stream-receipts', name: 'Receipts for streamed sats (paused)', on: STREAM_RECEIPTS_OFFERED },
 ];
