@@ -20,6 +20,7 @@
     "e2e:bookmarksync": "node scripts/e2e-bookmark-sync.mjs",
     "e2e:nowsync": "node scripts/e2e-now-sync.mjs",
     "e2e:soundplace": "node scripts/e2e-sound-place.mjs",
+    "ios:start": "node scripts/e2e-ios-start.mjs",
     "e2e:server": "node scripts/test-server.mjs",
     "e2e:fence": "node scripts/e2e-fence.mjs",
     "e2e:nostrperf": "node scripts/e2e-nostr-perf.mjs",

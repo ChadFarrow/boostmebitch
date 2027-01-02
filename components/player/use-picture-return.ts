@@ -5,6 +5,7 @@ import { useApp } from '@/lib/store';
 import { playableAhead } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
 import { DRY_MS, DRY_TRIES, HOLD_SEC, ROOM_MS, leadSec, retryAfterMs, returnStep } from '@/lib/picture-return';
+import { setBehind } from './mute';
 import { armStartSeek, type StartSeek } from './start-seek';
 
 interface Args {
@@ -79,14 +80,14 @@ export function usePictureReturn(args: Args) {
       seek = null;
       el.removeAttribute('src');
       el.load();
-      el.muted = useApp.getState().muted;
+      setBehind(el, false);
     };
     const start = () => {
       againAt = null;
       readyAt = null;
       ran = false; // a sound that still stands must not send this try away too
       askedAt = performance.now();
-      el.muted = true;
+      setBehind(el, true);
       el.src = a.current.src();
       // Before its first `play`, so that it knows the element has played (`retarget`).
       seek = armStartSeek(el, 0, 'v', a.current.onShorter);
@@ -105,10 +106,9 @@ export function usePictureReturn(args: Args) {
     };
     const later = (ms: number) => { empty(); againAt = performance.now() + ms; };
     const take = (off: number) => {
-      const { muted } = useApp.getState();
       el.playbackRate = sound.playbackRate;
-      el.muted = muted;
-      if (el.paused) { el.muted = true; stop('refused'); return; }
+      setBehind(el, false);
+      if (el.paused) { setBehind(el, true); stop('refused'); return; }
       taken = true;
       clearInterval(timer);
       logPlayback('bg.picture', { ms: Math.round(performance.now() - began), quiet: Math.round(quiet), off: Math.round(off * 1000), n: moves });
