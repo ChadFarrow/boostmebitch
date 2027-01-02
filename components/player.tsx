@@ -1844,7 +1844,8 @@ export function Player() {
   // same reason as the speed. Both go on BOTH elements, not on the active one:
   // `muted` and `volume` survive `load()`, so the element that takes over on a
   // switch (📺 Video, a native HLS refusal, the background hand-back) already
-  // has them, and no re-source can bring the sound back by itself. Keyed on
+  // has them. `applyMute` watches the element from then on: WebKit has to start a source
+  // with its sound on, and is muted again as soon as it runs (./player/mute). Keyed on
   // `hasCurrent` because the elements mount only with an item (`return null`
   // below). Setting `volume` on iOS is ignored, not an error; the try is for a
   // browser that throws on it.

@@ -18,7 +18,9 @@ const HAVE_FUTURE_DATA = 3;
 /** A seek with sound at hand and no `seeked` for this long is lost (a good one took 0.4 s at most
  *  in our iPhone logs). Only that time counts: a slow network has nothing to play yet. */
 const LOST_MS = 3000;
-const LOOK_MS = 250;
+const LOOK_MS = 125;
+/** What one look counts at most: a hidden page looks once a second, and has its own data then. */
+const COUNT_MS = 250;
 /** An element that says honestly that it stands somewhere else (a host without ranges) is asked
  *  this often, and then plays from there, with a bar that says so. */
 const MAX_SHORT = 3;
@@ -172,13 +174,19 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
   /** Looks at a seek that was sent, for as long as the element means to play. */
   const look = () => {
     let ms = 0;
+    let last = performance.now();
     clearInterval(watch);
     watch = setInterval(() => {
+      const now = performance.now();
+      const gone = Math.min(now - last, COUNT_MS);
+      last = now;
       if (!sent || el.paused || el.readyState < HAVE_FUTURE_DATA) return;
       // Sound at hand and no `seeked`: an iPhone may play the beginning now, with no `playing`.
+      // Not at the first look, which can come right after the data: in Chad's logs `seeked` comes
+      // 0 to 5 ms after it in each good start, and a sound that has not begun may not be muted.
       // A jump on a slow network is not here: it has no data while it is open.
-      silence(el, true, true);
-      ms += LOOK_MS;
+      if (ms > 0) silence(el, true, true);
+      ms += gone;
       if (ms >= LOST_MS) lost('open');
     }, LOOK_MS);
   };

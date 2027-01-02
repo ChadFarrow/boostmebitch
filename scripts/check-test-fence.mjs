@@ -152,6 +152,9 @@ function faults(name, src) {
     && !/(addInitScript\(PAGE_FENCE\)|source: PAGE_FENCE)/.test(c)) {
     out.push('starts a browser without PAGE_FENCE: use launchChrome (scripts/cdp.mjs), or put PAGE_FENCE in every page before it navigates');
   }
+  if (/['"]simctl['"]/.test(c) && !/source: \[pageFence\(\),/.test(c)) {
+    out.push('starts a simulated phone without pageFence() in front of every page (scripts/ios-sim.mjs)');
+  }
   if (/next\/dist\/bin\/next|\.bin\/next|spawn\w*\(\s*['"](npx|next)['"]/.test(c) && !/testServerEnv\(/.test(c)) {
     out.push('starts an app server without testServerEnv (scripts/test-server.mjs)');
   }

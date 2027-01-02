@@ -10,11 +10,13 @@
 // The page reaches this machine only, as every page of cdp.mjs does.
 import { execFile, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { loadavg, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { pageFence } from './no-public-relays.mjs';
 
 const run = promisify(execFile);
 const ID = 'local.bmb.iossim';
@@ -27,7 +29,8 @@ const PLIST = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict></dict></plist>`;
 
-/** Runs first on each page: this machine only, and `/api/*` is asked of the script. */
+/** Runs on each page after the fence of every test: no read from outside either, and `/api/*`
+ *  is asked of the script. */
 const FENCE = (control) => `(() => {
   const here = (u) => { try { const x = new URL(u, location.href); return ['127.0.0.1', 'localhost'].includes(x.hostname) || ['blob:', 'data:'].includes(x.protocol); } catch { return true; } };
   const real = window.fetch.bind(window);
@@ -70,23 +73,26 @@ export async function launchPhone() {
   // --- the script's side of the line -----------------------------------------------------------
   const handlers = new Set(); const answers = new Map(); const asked = new Map(); const queue = [];
   let free = null; let ids = 0; const sources = [];
+  const key = `/${randomUUID()}`; // no other page of this computer can answer for the phone
   const server = createServer(async (req, res) => {
+    if (!req.url.startsWith(key)) { res.statusCode = 404; res.end(); return; }
+    const path = req.url.slice(key.length);
     res.setHeader('access-control-allow-origin', '*');
     let b = ''; for await (const c of req) b += c;
     const say = (v) => res.end(JSON.stringify(v));
-    if (req.url === '/next') {
+    if (path === '/next') {
       const m = JSON.parse(b || '{}'); if (m.id && answers.get(m.id)?.step) { answers.get(m.id).done(); answers.delete(m.id); }
       const give = (x) => say(x); if (queue.length) give(queue.shift()); else free = give;
-    } else if (req.url === '/answer') { const m = JSON.parse(b); answers.get(m.id)?.done(m); answers.delete(m.id); say({}); }
-    else if (req.url === '/api') {
+    } else if (path === '/answer') { const m = JSON.parse(b); answers.get(m.id)?.done(m); answers.delete(m.id); say({}); }
+    else if (path === '/api') {
       const id = `r${++ids}`; asked.set(id, say);
       for (const h of handlers) h({ method: 'Fetch.requestPaused', params: { requestId: id, request: JSON.parse(b) } });
     } else say({});
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const control = `http://127.0.0.1:${server.address().port}`;
+  const control = `http://127.0.0.1:${server.address().port}${key}`;
   const push = (m, step) => new Promise((done) => { m.id = ++ids; answers.set(m.id, { done, step }); if (free) { free(m); free = null; } else queue.push(m); });
-  const script = () => push({ source: [FENCE(control), ...sources].join('\n;') }, true);
+  const script = () => push({ source: [pageFence(), FENCE(control), ...sources].join('\n;') }, true);
   const launch = async () => { free = null; await promisify(execFile)('xcrun', ['simctl', 'launch', '--terminate-running-process', udid, ID], { env: { ...process.env, SIMCTL_CHILD_CONTROL: control, SIMCTL_CHILD_AGENT: AGENT } }); await script(); };
   await launch();
 

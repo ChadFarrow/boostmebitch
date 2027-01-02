@@ -21,29 +21,36 @@ import { isWebKit } from '@/lib/util';
  */
 const LOOK_MS = 25;
 const MOVED_SEC = 0.05;
+const SLACK_SEC = 0.5;
 const silent = new WeakSet<HTMLMediaElement>();
 const behind = new WeakSet<HTMLMediaElement>();
 const running = new WeakSet<HTMLMediaElement>();
 const watched = new WeakSet<HTMLMediaElement>();
-const clocks = new WeakMap<HTMLMediaElement, ReturnType<typeof setInterval>>();
+const clocks = new WeakMap<HTMLMediaElement, { at: number; ms: number; moved: number; timer: ReturnType<typeof setInterval> }>();
 
-/** From `playing` on: looks until the clock has moved by itself, not by a jump. */
+/** From `playing` on: looks until the clock has moved by itself, not by a jump. A hidden page
+ *  runs a timer once a second, so a step is measured against the time that passed, and each
+ *  `timeupdate` looks too: that one is not slowed there. */
 function watchClock(el: HTMLMediaElement): void {
   if (!isWebKit() || running.has(el) || clocks.has(el)) return;
-  let at = el.currentTime;
-  let moved = 0;
-  clocks.set(el, setInterval(() => {
-    const step = el.seeking ? 0 : el.currentTime - at;
-    at = el.currentTime;
-    if (step > 0 && step < 1) moved += step; else if (step) moved = 0;
-    if (moved < MOVED_SEC) return;
-    stopClock(el);
-    running.add(el);
-    applyMute(el);
-  }, LOOK_MS));
+  clocks.set(el, { at: el.currentTime, ms: performance.now(), moved: 0, timer: setInterval(() => look(el), LOOK_MS) });
+}
+function look(el: HTMLMediaElement): void {
+  const c = clocks.get(el);
+  if (!c) return;
+  const ms = performance.now();
+  const step = el.seeking ? 0 : el.currentTime - c.at;
+  const own = step >= 0 && step < ((ms - c.ms) / 1000) * el.playbackRate + SLACK_SEC;
+  c.moved = own ? c.moved + step : 0;
+  c.at = el.currentTime;
+  c.ms = ms;
+  if (c.moved < MOVED_SEC) return;
+  stopClock(el);
+  running.add(el);
+  applyMute(el);
 }
 function stopClock(el: HTMLMediaElement): void {
-  clearInterval(clocks.get(el));
+  clearInterval(clocks.get(el)?.timer);
   clocks.delete(el);
 }
 
@@ -52,6 +59,7 @@ export function applyMute(el: HTMLMediaElement): void {
   if (!watched.has(el)) {
     watched.add(el);
     el.addEventListener('playing', () => watchClock(el));
+    el.addEventListener('timeupdate', () => look(el));
     el.addEventListener('loadedmetadata', () => applyMute(el)); // `picture` is known
     const stops = () => { stopClock(el); running.delete(el); applyMute(el); };
     for (const ev of ['pause', 'ended', 'emptied']) el.addEventListener(ev, stops);

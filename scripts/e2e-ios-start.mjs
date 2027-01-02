@@ -41,7 +41,7 @@ const WATCH = `
   window.__ends = []; window.__sound = []; window.__ms = {};
   try { const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession); navigator.mediaSession.setActionHandler = (a, f) => { window.__ms[a] = f; return set(a, f); }; } catch {}
   addEventListener('ended', (e) => window.__ends.push(e.target.currentTime), true);
-  addEventListener('playing', (e) => { const el = e.target; const note = () => { if (!el.paused && !el.muted && !el.seeking) window.__sound.push(el.currentTime); }; note(); if (!el.__on) { el.__on = 1; setInterval(note, 50); } }, true);`;
+  addEventListener('playing', (e) => { const el = e.target; const note = () => { if (!el.paused && !el.muted && !el.seeking && el.readyState > 2) window.__sound.push(el.currentTime); }; note(); if (!el.__on) { el.__on = 1; setInterval(note, 50); } }, true);`;
 
 const phone = await launchPhone();
 console.log(`\n${phone.runtime}, simulated`);
@@ -136,6 +136,22 @@ const sections = {
       await scrub(SEC - 4); await until(`/Sync item 1/.test(${BAR})`, 15000); await js('(window.__ends.length = 0, 1)');
       await sounds(`the next song of the album${muted ? ', muted' : ''}`, 0, { muted });
     }
+  },
+  async other() {
+    await cold(1200, { dl: true }); await feed(SHOW); await playRow(0); await until(`!${AU}.paused && ${AU}.currentTime > 0.5`, 15000); await press('/^Pause$/'); await wait(1000); await clear();
+    await playRow(1); await sounds('▶ on a downloaded item while another one stands paused', 1200, { blob: true });
+  },
+  /** A page that is hidden for a while runs its timers once a second (the simulator does not do
+   *  it at once, so the page is told to): at 3x the clock moves 3 s in each. */
+  async lockmuted() {
+    await cold(1200); await tap(MUTE); await press('/^Play$/'); await sounds('muted, ▶', 1200, { muted: true });
+    await phone.hide(); t.ok('the app is hidden', await until(`document.visibilityState === 'hidden'`, 8000)); await js(`(() => { ${AU}.playbackRate = 3; const every = window.setInterval; window.setInterval = (f, ms, ...a) => every(f, Math.max(ms ?? 0, 1000), ...a); return 1; })()`);
+    for (const n of [1, 2, 3, 4, 5]) {
+      await js('window.__ms.pause()'); await wait(1200); const at = await js(`${AU}.currentTime`);
+      await js('window.__ms.play()'); await until(`${AU}.currentTime > ${at + 3}`, 8000);
+      const r = await js(`[${AU}.playbackRate, ${AU}.muted, ${AU}.paused, window.__ends.length]`); t.equal(`▶ on the lock screen at 3x, ${n}: muted within a second`, r, [3, true, false, 0]);
+    }
+    await phone.front();
   },
   async lock() {
     await cold(1200, { dl: true }); await press('/^Play$/'); await sounds('▶', 1200);
