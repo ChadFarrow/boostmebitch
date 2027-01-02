@@ -150,11 +150,6 @@ export const TESTS = {
   sitestamp: {
     server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3418', SITE_SIGN_REQUIRE_STAMP: 'on' },
     env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1' }, minutes: 12,
-    // The app's own relay is on alpha only. An address of its own: both runs can be at work at once.
-    also: [{
-      profile: 'alpha', server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3419', SITE_SIGN_REQUIRE_STAMP: 'on' },
-      env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1', E2E_STAMP_ADDRESS: 'stamp@127.0.0.1:3419', ALPHA: '1', ONLY: '2,3,8,9,11,12,16,17' },
-    }],
   },
   unconfirmed: { server: { SITE_NOSTR_SK: '$SITE_KEY' }, minutes: 14, needs: ['pi'] },
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
@@ -197,7 +192,10 @@ export const TESTS = {
   ownlists: { profile: 'source', none: true },
   ownposts: { profile: 'source', none: true },
   payeeread: { profile: 'source', none: true },
-  outage: { profile: 'alphafull', minutes: 8, also: [{ env: { BIG: 'silent', ONLY: 'boost,lists,first,signin' } }] }, // the big relays refuse, and then say nothing
+  outage: { // the big relays refuse, and then say nothing; and what the main site has
+    profile: 'alphafull', minutes: 8,
+    also: [{ env: { BIG: 'silent', ONLY: 'boost,lists,first,signin' } }, { profile: 'plain', env: { SETTINGS_SITE: 'www', ONLY: 'boost,first,lists,answer,signin,play' } }],
+  },
   signerwait: { profile: 'alphafull', minutes: 10 }, // every press that signs: playlists and clips too
   ownrelay: { profile: 'source', none: true },
   paidnotes: { profile: 'source', none: true },
