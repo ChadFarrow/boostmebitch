@@ -71,6 +71,8 @@ three in `boost-all-modal.tsx`, and the streaming payer.
   the two apart. So does a copy with feed id 0. The show's title and the guids that are known still go out.
 - **A playlist that this app serves keeps its address** (`COMMUNITY_FEED_PREFIX`): its id is negative too,
   and the address is public.
+- **A feed with no title is called by its host** (`untitledFeedName`), never by its address: the title is in
+  both records (`podcast`, `feed_title`) and in a boost note.
 - **A Nostr-only playlist sends none**: its `url` is an `naddr1…` (docs/feeds.md, "Nostr-only playlists").
   Receivers (Helipad, the aggregators) read the field as a feed to open.
 

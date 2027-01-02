@@ -15,7 +15,7 @@
 //   5. The keysend TLV has no `boost_link`: its bytes ride in the onion (BOOSTAGRAM_MAX).
 //   6. Until 2027-01-02 the address of a feed that was opened by its own address went to each payee, in
 //      the TLV and in the BoostBox record. For a members' feed that address is the key (Chad, 2027-01-02:
-//      "leave it out").
+//      "leave it out"). A feed with no title was called by its address, and the title is in both records too.
 //
 // The real modules run here, and `fetch` is a stand-in that keeps the record: nothing is sent. Each caller of
 // `sendBoost` must answer `boostLink` (the type asks), and `e2e:valuetotal` reads the records of a real press.
@@ -24,7 +24,12 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = new URL('../', import.meta.url);
+// The feed that `lib/pi.ts` reads in section 4. Its own fetch asks DNS first, so a made-up host never answers.
+globalThis.feedXml = '';
+const FETCH = 'data:text/javascript,export const safeFetch = async () => new Response(globalThis.feedXml);';
 registerHooks({ resolve(name, ctx, go) {
+  if (name === './safe-fetch' && ctx.parentURL?.endsWith('/lib/pi.ts')) return { url: FETCH, format: 'module', shortCircuit: true };
+  if (name === 'next/server') return go('next/server.js', ctx);
   const base = name.startsWith('@/') ? new URL(name.slice(2), ROOT) : /^\.\.?\//.test(name) && ctx.parentURL?.startsWith('file:') ? new URL(name, ctx.parentURL) : null;
   if (base && !base.pathname.includes('/node_modules/')) {
     for (const end of ['', '.ts', '/index.ts', '.tsx']) {
@@ -36,6 +41,8 @@ registerHooks({ resolve(name, ctx, go) {
 } });
 const { storeBoostMetadata } = await import(new URL('lib/v4v/boostbox.ts', ROOT).href);
 const { boostPageUrl, boostagramFeedUrl, playlistRowId, showShareUrl } = await import(new URL('lib/util.ts', ROOT).href);
+const { getFeedFromRss } = await import(new URL('lib/pi.ts', ROOT).href);
+const { deviceFavoritePodcast } = await import(new URL('lib/device-favorites.ts', ROOT).href);
 
 let fails = 0;
 let count = 0;
@@ -137,6 +144,15 @@ eq('a live stream that is on Nostr only', at({ id: 0, title: 'Stream' }, { id: 1
   eq('a playlist that this app serves has a negative id too, and its address is public', feedUrl(own), own.url);
   eq('...but not an address that only has ours in it', feedUrl({ ...own, url: `https://feeds.example/?u=${own.url}&key=${KEY}` }), undefined);
   eq('a feed that Podcast Index holds keeps its address', feedUrl(SHOW), SHOW.url);
+
+  // The title goes into both records, and into a boost note.
+  const read = async (title) => {
+    globalThis.feedXml = `<rss><channel>${title}<item><title>One</title><guid>one</guid></item></channel></rss>`;
+    return (await getFeedFromRss(`https://user:${KEY}@feeds.example/p/${KEY}-${title.length}.xml?auth=${KEY}`))?.podcast.title;
+  };
+  eq('a feed with a title keeps it', await read('<title>Members</title>'), 'Members');
+  eq('a feed with no title is called by its host, not by its address', [await read(''), await read('<title></title>')], ['feeds.example', 'feeds.example']);
+  eq('...also as a favorite of this device', deviceFavoritePodcast({ feedUrl: secret.url, title: '' }).title, 'feeds.example');
 }
 
 console.log('\n5. The share links did not change');

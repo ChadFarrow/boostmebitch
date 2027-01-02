@@ -365,7 +365,7 @@ Podcasting 2.0 fields, plus Nostr-aware additions — drops into Helipad / Fount
 | `app_version` | hard-coded | `"0.1.0"` |
 | `podcast`, `episode` | feed / stream | `episode` omitted on show-level boosts |
 | `feedID`, `itemID` | Podcast Index | omitted on show-level boosts |
-| `url` | feed metadata | RSS feed URL (Helipad reads this) |
+| `url` | feed metadata | RSS feed URL (Helipad reads this). Omitted for a feed that was opened by its own address, which can be private |
 | `ts` | playback position | `0` on show-level / live boosts |
 | `value_msat`, `value_msat_total` | per-leg / total | both in millisats |
 | `message` | user input | optional |

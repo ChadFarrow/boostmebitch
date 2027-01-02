@@ -7339,6 +7339,15 @@ export function ownFeedId(
 }
 
 /**
+ * What a feed with no title is called: its host, never its address. The title
+ * goes into each payment record and into a boost note, and the address can be a
+ * listener's key (`boostagramFeedUrl`).
+ */
+export function untitledFeedName(url: string): string {
+  try { return new URL(url).hostname || 'Untitled'; } catch { return 'Untitled'; }
+}
+
+/**
  * The boostagram's `url`: the feed the boost was heard on, or none. Every
  * boostagram builder reads the field through this.
  *
