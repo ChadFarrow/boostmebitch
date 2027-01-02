@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { IS_ALPHA, OWN_RELAY } from '@/lib/beta';
-import { BRAND } from '@/lib/brand';
+import { BRAND, BRANDS } from '@/lib/brand';
+import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '@/lib/nostr-playlists-flag';
 
 // Required for Google OAuth app verification: the privacy policy has to be
 // hosted on the same domain as the homepage, linked FROM the homepage, and the
@@ -20,7 +21,10 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = OWN_RELAY ? '31 December 2026' : '24 December 2026';
+const UPDATED = '2 January 2027';
+
+/** Can a person send a playlist to Nostr on this site? */
+const PLAYLISTS_TO_NOSTR = NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON;
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -46,11 +50,18 @@ export default function PrivacyPage() {
 
       <Section title="The short version">
         <p>
-          {BRAND.displayName} has no user accounts, no analytics, and no tracking. There is no
-          database of users, because there are no users to put in one — everything that
-          identifies you lives in your own browser, your own Nostr identity, or your own
+          {BRAND.displayName} has no user accounts, no analytics, and no tracking.{' '}
+          {!OWN_RELAY && 'There is no database of users, because there are no users to put in one. '}
+          What identifies you lives in your own browser, your own Nostr identity, or your own
           Lightning wallet.
         </p>
+        {OWN_RELAY && (
+          <p>
+            If you use the app with Nostr, our own Nostr relay keeps a copy of your podcast posts,
+            your favorites and your settings, under your public Nostr key. “Servers we do talk to”
+            says what it keeps and what it cannot read.
+          </p>
+        )}
         <p>
           If you sign in with Google, we use it as encrypted storage, not as an identity
           provider. We never receive your name, your email address, or your profile photo.
@@ -59,7 +70,7 @@ export default function PrivacyPage() {
 
       <Section title="What we never receive">
         <ul className="list-disc pl-5 flex flex-col gap-1">
-          <li>Your name, email address, or Google profile photo.</li>
+          <li>The name, email address, or photo of your Google account.</li>
           <li>Your Nostr private key.</li>
           <li>Your PIN.</li>
           <li>Your Lightning wallet credentials.</li>
@@ -218,12 +229,17 @@ export default function PrivacyPage() {
             <li>
               <strong>The app&apos;s own Nostr relay</strong> ({OWN_RELAY.replace('wss://', '')}) —
               when you post about a podcast to Nostr, your browser also sends the post there: a boost
-              note, a comment, a reply, a quote, a like or a playlist{IS_ALPHA && ', and also a clip or a record of streamed sats'}.
+              note, a comment, a reply, a quote{PLAYLISTS_TO_NOSTR ? ', a like or a playlist' : ' or a like'}{IS_ALPHA && ', and also a clip or a record of streamed sats'}.
               A boost note goes with a public record of the amount, also when you post as Anonymous.
               Your browser also reads such posts from there. It connects to the relay on each page
               that reads from Nostr, also when you are signed out. The relay sees your IP address.
               It keeps it only in memory, for a day at most, to stop
               floods, and never writes it to a disk or a log.
+              <span className="mt-2 block">
+                {BRAND.id === 'buddy'
+                  ? 'The address has the name of our other site, because the same people run both sites. Both use this one relay.'
+                  : `Our other site, ${BRANDS.buddy.displayName}, uses the same relay. The same people run both sites.`}
+              </span>
               <span className="mt-2 block">
                 If you are signed in, the relay also keeps a copy of what you have on Nostr: your
                 favorites, your settings

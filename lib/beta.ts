@@ -14,7 +14,6 @@
 // off until the person turns them on, send the place and the queue to their other
 // devices, and so does "App settings" with this site's settings (docs/nostr.md).
 // A third switch, off too, makes a public record of each streamed payment (docs/value-playback.md).
-// Alpha also sends to and reads from the app's own relay (`OWN_RELAY` below).
 // One button of alpha does reach a recipient: "None" for the name on streamed sats, which
 // leaves the name out of the payment (docs/streaming.md). Every build obeys a stored one.
 //
@@ -60,12 +59,11 @@ export const SETTINGS_SITE: string | null = SYNCED_SITES.includes(SITE) ? SITE :
 /**
  * The app's own Nostr relay, or null on a site that does not use it: then nothing is sent there,
  * nothing is read from there, and the privacy page and /llms.txt do not name it (docs/nostr.md,
- * "The app's own relay"). THIS LIST IS THE ONE SWITCH. ALPHA ONLY for now: `'beta'` or `'www'`
- * here turns it on there, and Boost Me Buddy, which has no stage, is `'www'` too.
+ * "The app's own relay"). THIS LIST IS THE ONE SWITCH, and every site is on it (Chad, 2027-01-01):
+ * a name taken out turns it off there. Boost Me Buddy, which has no stage, is `'www'` too.
  *
- * Beta and www get the lists of a person only after the outage test passed on alpha (Chad,
- * 2026-12-31). NEVER in `DEFAULT_RELAYS`: it takes podcast posts of this app only, so it stands
- * beside that list (`lib/nostr/own-relay.ts`).
+ * NEVER in `DEFAULT_RELAYS`: it takes podcast posts of this app only, so it stands beside that
+ * list (`lib/nostr/own-relay.ts`).
  */
-const OWN_RELAY_SITES: readonly string[] = ['alpha'];
+const OWN_RELAY_SITES: readonly string[] = ['alpha', 'beta', 'www'];
 export const OWN_RELAY: string | null = OWN_RELAY_SITES.includes(SITE) ? 'wss://relay.boostmebitch.com' : null;

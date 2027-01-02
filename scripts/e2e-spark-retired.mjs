@@ -104,7 +104,7 @@ const VERDICT_MS = 25000;
 // page opened eleven public relays under it), so the block is in Chrome's own
 // resolver. A public relay that answered would make each read's outcome depend
 // on the internet. The guard at the end proves the block held.
-const RELAY_HOSTS = [...new Set([...(await readFile(new URL('../lib/nostr/relays.ts', import.meta.url), 'utf8'))
+const RELAY_HOSTS = [...new Set([...(await Promise.all(['nostr/relays', 'beta'].map((f) => readFile(new URL(`../lib/${f}.ts`, import.meta.url), 'utf8')))).join()
   .matchAll(/'wss:\/\/([a-z0-9.-]+)'/g)].map((m) => m[1]))];
 const { page } = await launchChrome({
   name: 'sparkretired',
