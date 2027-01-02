@@ -17,7 +17,8 @@ import type { Episode } from './types';
 // listener cannot say whether the episode ended or stopped, or what the screen
 // showed. This is that evidence, written where it happens.
 //
-// WHAT IT HOLDS: event codes, readyState, whole seconds of currentTime, paused,
+// WHAT IT HOLDS: event codes, readyState, whole seconds of currentTime and of a length,
+// the parts and the megabytes of a download that is opened (`dl.read`), paused,
 // visibility, play() outcomes and their DOMException names, the KIND of
 // source (stream / local / hls), and `item`, a hash of the episode key that
 // tells one item from the next without naming it. WHAT IT NEVER HOLDS: a URL,
@@ -50,6 +51,10 @@ import type { Episode } from './types';
 // `lib/nostr/signer-log.ts` only. The line format FORCES any value into its
 // character set, so it is not their safety: every value is a closed word or a
 // bounded number. They are rate-bounded so the ring keeps its playback lines.
+//
+// CHANNEL LINES too (`logChannel`, `lib/v4v/live-value.ts`): `chan.open`, `chan.lost`, `chan.fail` and
+// `chan.block` say when a live show's push channel connected, went and named its first block: a fixed
+// word, a number of tries, a time in ms. Never its address or what it sent. At most 30 in 10 minutes.
 //
 // Browser-only. Every write goes to disk at once, because the case this is for
 // is a page the OS froze or discarded with the screen off, and the lines

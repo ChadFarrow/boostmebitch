@@ -15,7 +15,7 @@ import { stopBookmarkSyncTest, stopNowSyncTest, stopQueueSyncTest, useBookmarkSy
 import { removeQueueFromNostr, switchQueueSyncOff } from '@/lib/queue-sync-run';
 import { bookmarkSyncTrouble, switchBookmarkSyncOff } from '@/lib/bookmark-sync-run';
 import { QueueSyncButton, queueSyncLine } from '../lists/queue-sync-bar';
-import { IS_ALPHA, SETTINGS_SITE } from '@/lib/beta';
+import { IS_ALPHA, PLACE_SYNC, SETTINGS_SITE } from '@/lib/beta';
 import { placeChosen, siteSigner, siteSwitched } from '@/lib/nostr/site-settings-run';
 import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
@@ -160,10 +160,11 @@ function CopiesOnNostr({ identity, now, queue, marks }: { identity: NostrIdentit
               <RemoveCopy
                 id="settings"
                 remove={() => removeSettingsFromNostr(identity)}
-                after={`${SETTINGS_SITE && siteSigner(npub) !== 'self' ? 'Turn My settings on again and press SYNC NOW to send a new copy.' : 'Turning My settings on again sends one new copy.'} Another device with this switch on can send one too.${SETTINGS_SITE ? ' Your choice about your favorites stays on Nostr, because every version of the app uses it.' : ''}`}
+                after={`${SETTINGS_SITE && siteSigner(npub) !== 'self' ? 'Turn My settings on again and press SYNC NOW to send a new copy.' : 'Turning My settings on again sends one new copy.'} Another device with this switch on can send one too.${SETTINGS_SITE ? ' Your choice about your favorites stays on Nostr, and so can the name of the wallet that you used last with an older version of the app.' : ''}`}
+                none={SETTINGS_SITE ? 'There is no copy of these settings on Nostr. Your choice about your favorites can still be there, with the name of the wallet that you used last with an older version of the app.' : undefined}
               />
             )}
-            {IS_ALPHA && now.state !== 'cannot' && (now.state === 'on' || now.said === 'testing' ? offFirst('My place in an episode') : (
+            {PLACE_SYNC && now.state !== 'cannot' && (now.state === 'on' || now.said === 'testing' ? offFirst('My place in an episode') : (
               <RemoveCopy id="now" remove={() => removeNowPlaying(identity)} after="Another device with this switch on sends a new one when you listen there." />
             ))}
             {IS_ALPHA && (queue.state === 'stopped' && queue.said !== 'testing' ? (
@@ -190,7 +191,7 @@ const COPY_NAME = { now: 'My place in an episode', queue: 'My queue', bookmarks:
  * REMOVE FROM NOSTR, for App settings, the now-playing note, the queue and the bookmarks, only while the switch is off: with it on, the next change sends a new
  * copy. The signer is asked by this press alone, and a no or a silence ends in a line here.
  */
-function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.' }: { id: 'settings' | 'now' | 'queue' | 'bookmarks'; remove: () => Promise<unknown>; after: string; before?: string }) {
+function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.', none = 'There is no copy on Nostr.' }: { id: 'settings' | 'now' | 'queue' | 'bookmarks'; remove: () => Promise<unknown>; after: string; before?: string; none?: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'removed' | 'none' | 'failed'>('idle');
   async function remove() {
     setState('busy');
@@ -204,7 +205,7 @@ function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy o
     idle: before,
     busy: 'Your signer may ask you to approve this.',
     removed: `Removed: the copy on Nostr is empty now. ${after}`,
-    none: 'There is no copy on Nostr.',
+    none,
     failed: 'Not removed: your signer or your relays did not accept it.',
   }[state];
   return (
@@ -227,7 +228,7 @@ type BookmarkSync = ReturnType<typeof useBookmarkSync>;
 /** Clip bookmarks sync on the alpha site only, where there are clips. */
 const BOOKMARKS = IS_ALPHA && CLIPS_ON;
 
-/** "My place in an episode", on all devices (alpha only, `lib/now-sync-run.ts`). */
+/** "My place in an episode", on all devices (`PLACE_SYNC`, `lib/now-sync-run.ts`). */
 function NowSyncRow({ npub, now }: { npub: string; now: NowSync }) {
   const { state, said, press, thisVisitOnly } = now;
   const label = 'My place in an episode';
@@ -488,15 +489,17 @@ function MoreAboutThis() {
         While a switch of “The same on all my devices” is on, that data and your lists go out by
         themselves, a moment after a change you make.{' '}
         {SETTINGS_SITE
-          ? 'On or off is for this device only, there and for My mutes.'
+          ? 'With some signers My settings wait for SYNC NOW. On or off is for this device only, there and for My mutes.'
           : 'Your choices on this page are for this account on this device: another device still sends.'}
       </p>
+      {(PLACE_SYNC || IS_ALPHA) && (
+        <p className={p}>
+          {PLACE_SYNC && 'My place is what you listen to, and where you are in it. Your other devices need the switch on too, and ask before they pick it up. '}
+          {IS_ALPHA && 'An episode that you add to your queue in another app comes in too.'}
+        </p>
+      )}
       {IS_ALPHA && (
         <>
-          <p className={p}>
-            My place is what you listen to, and where you are in it. Your other devices need the
-            switch on too. An episode that you add to your queue in another app comes in too.
-          </p>
           <p className={p}>
             With My feed or Anonymous for streamed sats, a public record goes out by itself after
             each streamed payment. It says what was paid, where you heard it (show, episode or
@@ -571,7 +574,7 @@ function DeviceRows({ identity }: { identity: NostrIdentity }) {
   const marks = useBookmarkSync(identity);
   return (
     <>
-      {IS_ALPHA && <NowSyncRow npub={identity.npub} now={now} />}
+      {PLACE_SYNC && <NowSyncRow npub={identity.npub} now={now} />}
       {IS_ALPHA && <QueueSyncRow queue={queue} />}
       {BOOKMARKS && <BookmarkSyncRow npub={identity.npub} marks={marks} />}
       <WalletBackupRows identity={identity} />
@@ -581,7 +584,7 @@ function DeviceRows({ identity }: { identity: NostrIdentity }) {
 }
 
 /** Is there a switch on this page whose default is off? The site decides. */
-const RESET_TURNS_OFF = IS_ALPHA || STREAM_RECEIPTS_OFFERED || NOSTR_SEND_TYPES.some((x) => x.offered);
+const RESET_TURNS_OFF = IS_ALPHA || PLACE_SYNC || STREAM_RECEIPTS_OFFERED || NOSTR_SEND_TYPES.some((x) => x.offered);
 
 /**
  * RESET TO DEFAULTS: the choices of this page only. It writes the values and starts nothing: no
@@ -601,7 +604,8 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
     ];
     // As a press on that switch: read first, then send what changed here.
     if (SETTINGS_SITE && wasOff) siteSwitched(npub);
-    if (IS_ALPHA) { storage.streamRecordAs.set(npub, null); stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); stopBookmarkSyncTest(); switchBookmarkSyncOff(npub); }
+    if (PLACE_SYNC) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); }
+    if (IS_ALPHA) { storage.streamRecordAs.set(npub, null); stopQueueSyncTest(); switchQueueSyncOff(npub); stopBookmarkSyncTest(); switchBookmarkSyncOff(npub); }
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the "My settings" row says what to do instead.
     const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));

@@ -58,7 +58,7 @@ const MAY = {
   'lib/nostr/favorites.ts': 'kind 10333, the favorites',
   'lib/nostr/favorites-hydrator.ts': 'the repair of older copies of the favorites',
   'lib/nostr/settings-backup.ts': "kind 30078, `boostmebitch:settings`, and the removal of the site's own",
-  'lib/nostr/site-settings-note.ts': 'kind 30078, `boostmebitch:settings:alpha`',
+  'lib/nostr/site-settings-note.ts': 'kind 30078, `boostmebitch:settings:<site>`',
   'lib/nostr/bookmark-list.ts': 'kind 30078, `boostmebitch:bookmarks`',
   'lib/nostr/now-playing.ts': 'kind 30078, `boostmebitch:now-playing`',
   'lib/nostr/queue-list.ts': 'kind 32334, Up Next',

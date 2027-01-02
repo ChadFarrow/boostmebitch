@@ -5,6 +5,7 @@ import { useApp, clipHolds, makerHolds, type ClipPlay } from '@/lib/store';
 import { forgetPosition, recordPosition } from '@/lib/resume-position';
 import type { Episode, Podcast } from '@/lib/types';
 import { epKey, mainFileIsVideo } from '@/lib/util';
+import { endsEarly, lengthOf } from './false-end';
 
 /** While playing, write again once the position has moved this far. */
 const WRITE_EVERY_SEC = 10;
@@ -85,8 +86,8 @@ export function useResumePosition({ audio, video, isVideoRef, sourced, placeWait
       if (clipHolds(clip, item.episode) || makerHolds(useApp.getState(), item.episode)) return;
       const el = media();
       const trailer = isVideoRef.current && isTrailer(item.episode, video.current);
-      const duration = trailer ? item.episode.duration : el?.duration;
-      const ended = !!el?.ended && !trailer;
+      const duration = trailer ? item.episode.duration : el ? lengthOf(el) : undefined;
+      const ended = !!el?.ended && !trailer && !endsEarly(el, item.episode.duration);
       if (ended) forgetPosition(item.episode, item.podcast);
       else recordPosition(item.episode, item.podcast, t, duration);
       lastWritten = t;

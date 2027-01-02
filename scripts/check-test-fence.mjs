@@ -152,6 +152,9 @@ function faults(name, src) {
     && !/(addInitScript\(PAGE_FENCE\)|source: PAGE_FENCE)/.test(c)) {
     out.push('starts a browser without PAGE_FENCE: use launchChrome (scripts/cdp.mjs), or put PAGE_FENCE in every page before it navigates');
   }
+  if (/['"]simctl['"]/.test(c) && !/source: \[pageFence\(\),/.test(c)) {
+    out.push('starts a simulated phone without pageFence() in front of every page (scripts/ios-sim.mjs)');
+  }
   if (/next\/dist\/bin\/next|\.bin\/next|spawn\w*\(\s*['"](npx|next)['"]/.test(c) && !/testServerEnv\(/.test(c)) {
     out.push('starts an app server without testServerEnv (scripts/test-server.mjs)');
   }
@@ -182,6 +185,7 @@ for (const [label, name, src, n] of [
   ['no fence at all, and an app server', 'e2e-x.mjs', "const APP = process.env.APP_URL;\nawait fetch(APP);", 2],
   ['a probe that signs', 'probe-x.mjs', "const e = finalizeEvent(t, sk);\nws.send(JSON.stringify(['EVENT', e]));", 1],
   ['a pool before the fence', 'e2e-x.mjs', "import { SimplePool } from 'nostr-tools';\nimport { wait } from './cdp.mjs';", 1],
+  ['a simulated phone', 'ios-x.mjs', "import { MINI_BAR } from './cdp.mjs';\nawait run('xcrun', ['simctl', 'launch', udid]);", 1],
   ['the usual script', 'e2e-x.mjs', "import { launchChrome } from './cdp.mjs';\nconst APP = process.env.APP_URL;\nawait launchChrome({});", 0],
 ]) same(`the scan on ${label}`, faults(name, src).length, n);
 

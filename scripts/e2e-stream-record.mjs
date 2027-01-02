@@ -22,6 +22,7 @@
 // clock that a skip moves, and the sound follows it (`SOUND` of e2e:streamboth).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createSocketServer } from 'node:net';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, verifyEvent } from 'nostr-tools';
 import { quietRecord, readSiteRecordAsk, siteRecordFacts } from '../lib/nostr/quiet-record.ts';
@@ -51,6 +52,16 @@ let offered = 0;
 const relay = createRelay({ port: 0, log: null, refuse: (e) => (typeof refusal === 'function' ? refusal(e) : refusal) });
 const second = createRelay({ port: 0, log: null, refuse: (e) => { if (e.kind !== 3369) return null; offered += 1; return secondSays; } });
 let secondSays = null;
+// The two that get boost notes, by their names: what came to each, and what the first one answers.
+const named = { onlyboosts: [], wavlake: [] };
+let obSays = null;
+const ob = createRelay({ port: 0, log: null, refuse: (e) => { named.onlyboosts.push(e); return typeof obSays === 'function' ? obSays(e) : obSays; } });
+const wavlake = createRelay({ port: 0, log: null, refuse: (e) => { named.wavlake.push(e); return null; } });
+const OB = `ws://127.0.0.1:${await ob.ready}`;
+const WAVLAKE = `ws://127.0.0.1:${await wavlake.ready}`;
+/** Takes the connection and never says a word. */
+const mute = createSocketServer(() => {}); await new Promise((r) => mute.listen(0, '127.0.0.1', r)); mute.unref();
+const MUTE = `ws://127.0.0.1:${mute.address().port}`;
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
 const SECOND = `ws://127.0.0.1:${await second.ready}`;
 
@@ -195,6 +206,10 @@ page.on(async (m) => {
     await json(answers[u.pathname] ?? {});
   } catch { /* the page went away under a paused request */ }
 });
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+  const Real = window.WebSocket; const to = (u) => (/^wss:\\/\\/relay\\.onlyboosts\\.social/.test(u) ? localStorage.getItem('e2e:ob') ?? '${OB}' : /^wss:\\/\\/relay\\.wavlake\\.com/.test(u) ? '${WAVLAKE}' : u);
+  window.WebSocket = class extends Real { constructor(u, p) { super(to(String(u)), p); } };
+}` });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   ${SEEN_WHATS_NEW}
   ${PICK_WEBLN}
@@ -272,11 +287,11 @@ async function fresh(seed, of = SHOW) {
   await send('Page.navigate', { url: `${APP}/llms.txt` });
   await until('location.pathname === "/llms.txt" && document.readyState === "complete"');
   legs.length = 0; asked.length = 0; signerOf = ME; signerSays = 'yes'; refusal = null; secondSays = null; offered = 0; siteAsked.length = 0; siteSays = 200;
-  relay.events.clear(); second.events.clear();
+  relay.events.clear(); second.events.clear(); ob.events.clear(); obSays = null; named.onlyboosts.length = 0; named.wavlake.length = 0;
   await js(`(() => { localStorage.clear(); sessionStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(seed)})) localStorage.setItem(k, v); return 1; })()`);
   await open(of);
 }
-const begin = async (seed, of, title) => { await fresh(seed, of); await row(title); if (!(await plays())) throw new Error(`${title} does not play`); await wait(400); };
+const begin = async (seed, of, title) => { await fresh(seed, of); await row(title); if (!(await plays())) throw new Error(`${title} does not play: ${await js(`JSON.stringify([${AU}?.paused, ${AU}?.currentTime, ${AU}?.src, document.hidden, [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alert"]')].map((d) => d.innerText.slice(0, 200))])`)}`); await wait(400); };
 
 // --- what came out ------------------------------------------------------------------------------
 const records = (at = relay) => [...at.events.values()].filter((e) => e.kind === 3369).sort((a, b) => a.created_at - b.created_at);
@@ -769,6 +784,56 @@ const SECTIONS = {
     await openRow();
     t.ok('...and the row says so', /your relays refused them.*1 record not sent yet/.test(await rowText()), await rowText());
     await shotRow('row-relays-phone');
+  },
+  /** relay.onlyboosts.social gets each record too, beside the relays of the list: its answer stops nothing. */
+  async onlyboosts(t) {
+    const seed = (o = {}) => { const s = signedIn(ME, o); if (!o['bmb:relays']) delete s['bmb:relays']; return s; };
+    const id = (list) => list.map((e) => e.id).sort();
+    await begin(seed({ [`bmb:wrelays:${ME.npub}`]: JSON.stringify(['wss://relay.onlyboosts.social/', 'wss://relay.wavlake.com']) }), SHOW, 'Record item 1');
+    await hearAndPay(); await hearAndPay();
+    same(t, 'My feed');
+    t.equal('...and the same records went to relay.onlyboosts.social, once each, also when the person lists it', [id(named.onlyboosts), records().length], [id(records()), 2]);
+    t.equal('...with no p tag, and no other kind went there', [named.onlyboosts.some((e) => e.tags.some((x) => x[0] === 'p')), named.onlyboosts.every((e) => e.kind === 3369)], [false, true]);
+    t.equal('relay.wavlake.com gets none', named.wavlake.length, 0);
+
+    // The site's key is one for all listeners, so its limit (120 an hour) is one for all of them.
+    await begin(seed({ [CHOICE_KEY(ME)]: 'site' }), SHOW, 'Record item 1');
+    obSays = 'rate-limited: try again later';
+    await hearAndPay(); await hearAndPay();
+    t.equal('Anonymous, and the limit is reached: each record is on the others, and none waits', [records().length, (await waits()).length, ob.events.size], [2, 0, 0]);
+    t.equal('...it was offered each one, signed by the site', [id(named.onlyboosts), named.onlyboosts.every((e) => e.pubkey === SITE.pk)], [id(records()), true]);
+    obSays = null;
+    await hearAndPay();
+    t.equal('...and it gets the next one after the limit', [records().length, ob.events.size], [3, 1]);
+
+  },
+  /** It says no, says nothing, or is the only one that answers. */
+  async onlyboostsno(t) {
+    const seed = (o = {}) => { const s = signedIn(ME, o); if (!o['bmb:relays']) delete s['bmb:relays']; return s; };
+    const id = (list) => list.map((e) => e.id).sort();
+    // "blocked" can be about ONE show there (its list of excluded ones), and not about the kind.
+    await begin(seed(), SHOW, 'Record item 1');
+    obSays = 'blocked: excluded from the OnlyBoosts index';
+    await hearAndPay();
+    obSays = null;
+    await hearAndPay();
+    t.equal('it blocks one record: that one is on the others, and the next one goes there again', [records().length, (await waits()).length, named.onlyboosts.length, ob.events.size], [2, 0, 2, 1]);
+
+    await begin(seed({ 'e2e:ob': MUTE }), SHOW, 'Record item 1');
+    await hearAndPay();
+    t.equal('it is silent: nobody waits for it', [records().length, (await waits()).length], [1, 0]);
+
+    await begin(seed(), SHOW, 'Record item 1');
+    refusal = 'error: try later';
+    await hearAndPay();
+    t.equal('it alone took the record: the record waits for the others, signed', [ob.events.size, records().length, (await waits()).map((w) => w.signed?.id)], [1, 0, [...ob.events.keys()]]);
+    refusal = null;
+    await hide(false); await rest(); await rest();
+    t.equal('...and the same event goes out to them later, with one question to the signer', [id(records()), (await waits()).length, asks()], [[...ob.events.keys()], 0, 1]);
+
+    await begin(seed({ 'bmb:relays': JSON.stringify([RELAY]) }), SHOW, 'Record item 1');
+    await hearAndPay();
+    t.equal('a list that the person wrote by hand is the whole list', [records().length, named.onlyboosts.length], [1, 0]);
   },
   /** The row on the settings page. */
   async row(t) {
