@@ -1,5 +1,6 @@
 import { isQuotaError, partsVerdict, type PartRow, type PartialEnd, type StoredPart } from './download-rules';
 import type { DownloadRecord } from './downloads-db';
+import { logPlayback } from '../playback-log';
 
 /**
  * The bytes of a download stored as PARTS: one Blob per part in IndexedDB,
@@ -166,6 +167,11 @@ function runRange(key: string, run: string): IDBKeyRange {
  * media element reads byte ranges from them (Chrome: about nothing to play;
  * WPE on Linux reads more — docs/downloads.md has both numbers).
  *
+ * **One byte of each part is read first**: a Blob states its size also when its file is gone, and
+ * a part that cannot be read would stop the sound in the middle. Then it throws too. A read that
+ * does not answer in a second says nothing. The log line is there for #1172, where an iPhone ended
+ * a whole download in its middle and nobody could say if its bytes were readable.
+ *
  * **The caller owns revoking the URL.**
  */
 export async function getPartsObjectUrl(key: string, run: string, sizeBytes: number, type: string): Promise<string | null> {
@@ -177,6 +183,12 @@ export async function getPartsObjectUrl(key: string, run: string, sizeBytes: num
     bytes: r.blob instanceof Blob && r.blob.size === r.bytes ? r.bytes : -1,
   }));
   if (partsVerdict(shape, sizeBytes) !== 'whole') return null;
+  const began = performance.now();
+  const reads = Promise.allSettled(rows.map((r) => r.blob.slice(0, 1).arrayBuffer()));
+  const got = await Promise.race([reads, new Promise<null>((r) => { setTimeout(() => r(null), 1000); })]);
+  const bad = got ? got.filter((r) => r.status === 'rejected' || r.value.byteLength !== 1).length : undefined;
+  logPlayback('dl.read', { parts: rows.length, bad: bad ?? 'late', mb: Math.round(sizeBytes / 1e6), ms: Math.round(performance.now() - began) });
+  if (bad) throw new Error('a part of the download cannot be read');
   return URL.createObjectURL(new Blob(rows.map((r) => r.blob), { type }));
 }
 

@@ -40,7 +40,8 @@
 //                 account, and goes out; so does a change while a relay does not answer
 //   settingsaccount  another account signs in, with no load of the page, while a change of the
 //                 first one waits: its own change goes out, with its own date
-//   clavesettings, ambersettings  a wallet change with a remote signer (NIP-46) and with Amber:
+//                 (the wallet is in the site's own note since 2027-01-01: `e2e:sitesettings`)
+//   clavesettings, ambersettings  a favorites choice with a remote signer (NIP-46) and with Amber:
 //                 the copy on Nostr is read before the send, how many requests that costs, and
 //                 what a "no" or a slow approval does
 //   reading       "Open my private lists by themselves": its default per signer, off = no decrypt,
@@ -455,12 +456,12 @@ async function startBunker() {
     localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=${RELAY}`, clientSk: hex(clientSk) }))});`;
   return { deny, setup, close: () => ws.close() };
 }
-/** The wallet window, from the header, and the WebLN stand-in as the new wallet. */
-async function newWallet() {
-  const WEBLN = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
-  await click(`document.querySelector('header [aria-label*="allet"]')`);
-  await waitFor(WEBLN, 10000); await wait(1000); await click(WEBLN);
-  return waitFor(`localStorage.getItem('bmb:rail_pref') === 'webln'`, 8000);
+/** A change of the one setting in the shared note: the favorites choice, from Settings › Nostr. The
+ *  list on the relay is empty, so only the settings go out. */
+async function newChoice(label = 'Private') {
+  await click(`document.querySelector('[data-menu-row="favorites"]')`);
+  await switchFavorites(label);
+  return waitFor(`localStorage.getItem('bmb:fav_privacy:${user.npub}') === ${JSON.stringify({ Private: 'private', Public: 'public' }[label])}`, 8000);
 }
 // The synced app settings of `user`, as another device of the same person sees them.
 const SETTINGS_TAG = 'boostmebitch:settings';
@@ -476,17 +477,17 @@ const sentSettings = () => arrived.filter((e) => tagOf(e, 'd') === SETTINGS_TAG)
 const here = (what) => js(`localStorage.getItem('bmb:${what}:${user.npub}')`);
 const anySent = async (tries = 60) => { for (let i = 0; i < tries && !sentSettings().length; i++) await wait(250); await quiet(2000); };
 
-/** A wallet change through a signer that a page load asks nothing: 'bunker' or 'amber'. */
+/** A favorites choice through a signer that a page load asks nothing: 'bunker' or 'amber'. */
 async function settingsThrough(signer) {
   const ROW = `document.querySelector('[data-nostr-sync="settings"]')`;
   const ASK = { open: 'nip44_decrypt', send: ['nip44_encrypt', 'sign:30078'] };
   newUser();
   const remote = signer === 'bunker' ? await startBunker() : null;
-  await boot({ signer, extra: `localStorage.setItem('e2e:webln', '1'); localStorage.setItem('bmb:rail_pref', 'nwc'); localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');
+  await boot({ signer, extra: `localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');
     ${remote?.setup ?? `localStorage.setItem('e2e:noext', '1'); localStorage.setItem('e2e:amber', '1');`}` });
-  // The page as after a restart, with the wallet of before. A load asks this signer nothing.
+  // The page as after a restart, with the choice of before. A load asks this signer nothing.
   const ready = async (extra = '') => {
-    await js(`(() => { localStorage.setItem('bmb:rail_pref', 'nwc'); localStorage.removeItem('bmb:webln_picked'); ${extra} return 1; })()`);
+    await js(`(() => { localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public'); localStorage.removeItem('bmb:settings_waiting:${user.npub}'); ${extra} return 1; })()`);
     forget(); await go('/listen'); await openPosting();
     await waitFor(`!!window.nostr || localStorage.getItem('bmb:signer') === 'amber'`, 20000); await quiet(2500);
     if (asked().length || arrived.length) t.ok(`${signer}: a page load asks nothing`, false, asked().join(' '));
@@ -495,46 +496,48 @@ async function settingsThrough(signer) {
 
   otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, -60);
   await ready();
-  t.ok(`${signer}: a newer copy from another device, then another wallet here`, await newWallet() && (await here('fav_privacy')) === 'public');
+  t.ok(`${signer}: a newer copy from another device, then a choice here`, await newChoice());
   await anySent();
-  note(`${signer}, wallet change over a copy of another device`);
-  t.equal(`${signer}: ...one event: that copy with the new wallet in it, and this device takes its choice`, [await here('fav_privacy'), sentSettings()], ['off', [{ railPref: 'webln', favPrivacy: 'off' }]]);
+  note(`${signer}, a choice over a copy of another device`);
+  t.equal(`${signer}: ...one event: that copy with the new choice in it, and the wallet that stood there`, [await here('fav_privacy'), sentSettings()], ['private', [{ railPref: 'nwc', favPrivacy: 'private' }]]);
   t.equal(`${signer}: ...three requests: open the copy, encrypt, sign`, asked(), [ASK.open, ...ASK.send]);
 
-  const known = otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, 1);
-  await ready(`localStorage.setItem('bmb:settings_copy:${user.npub}', ${JSON.stringify(JSON.stringify({ id: known.id, created_at: known.created_at, railPref: 'nwc', favPrivacy: 'off' }))});`);
-  await newWallet(); await anySent();
-  note(`${signer}, wallet change over a copy this device knows`);
-  t.equal(`${signer}: a copy this device knows is not opened again: two requests, as before`, [asked(), sentSettings()], [ASK.send, [{ railPref: 'webln', favPrivacy: 'off' }]]);
+  const known = otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 1);
+  await ready(`localStorage.setItem('bmb:settings_copy:${user.npub}', ${JSON.stringify(JSON.stringify({ id: known.id, created_at: known.created_at, railPref: 'nwc', favPrivacy: 'public' }))});`);
+  await newChoice(); await anySent();
+  note(`${signer}, a choice over a copy this device knows`);
+  t.equal(`${signer}: a copy this device knows is not opened again: two requests, as before`, [asked(), sentSettings()], [ASK.send, [{ railPref: 'nwc', favPrivacy: 'private' }]]);
 
   // First time with this signer: nothing says which of the two is older.
   otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 2);
-  await ready(`localStorage.removeItem('bmb:settings_copy:${user.npub}');`);
+  await ready(`localStorage.removeItem('bmb:settings_copy:${user.npub}'); localStorage.setItem('bmb:fav_privacy:${user.npub}', 'off');`);
   if (signer === 'amber') amber.ms = 12000;
-  await newWallet(); await anySent(signer === 'amber' ? 180 : 60);
+  await click(ROW); await quiet(1000); await click(ROW);
+  for (let i = 0; i < 180 && !(await here('settings_copy')); i++) await wait(250);
+  await quiet(2500);
   amber.ms = 0;
-  t.equal(`${signer}: ${signer === 'amber' ? 'each approval takes 12 s; ' : ''}the first copy this device opens, and a stricter choice here: each keeps its own`, [await here('fav_privacy'), sentSettings()], ['off', [{ railPref: 'webln', favPrivacy: 'public' }]]);
+  t.equal(`${signer}: ${signer === 'amber' ? 'each approval takes 12 s; ' : ''}the first copy this device opens, and a stricter choice here: each keeps its own`, [await here('fav_privacy'), asked(), sentSettings()], ['off', [ASK.open], []]);
 
   if (remote) {
-    otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, 1);
+    otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 1);
     await ready(); remote.deny.open = true;
-    await newWallet(); await quiet(8000);
+    await newChoice(); await quiet(8000);
     note(`${signer}, the copy is not opened`);
-    t.equal(`${signer}: it will not open the copy: asked once, nothing is sent, and the wallet waits`, [asked(), sentSettings(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[ASK.open], [], ['railPref']]);
+    t.equal(`${signer}: it will not open the copy: asked once, nothing is sent, and the choice waits`, [asked(), sentSettings(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[ASK.open], [], ['favPrivacy']]);
     await go('/listen'); await openPosting();
     t.ok(`${signer}: ...the app works on, and the row says so`, await js(`/not on Nostr yet/.test(${ROW}.textContent)`));
     remote.deny.open = false;
     await waitFor(`!!window.nostr`, 20000); await quiet(1500); forget();
     await click(ROW); await quiet(1000); await click(ROW); await anySent();
-    t.equal(`${signer}: ...off and on, and it says yes: sent, with the other device's choice`, [await here('fav_privacy'), sentSettings(), await here('settings_waiting')], ['private', [{ railPref: 'webln', favPrivacy: 'private' }], null]);
+    t.equal(`${signer}: ...off and on, and it says yes: sent, with what the other device had in it`, [await here('fav_privacy'), sentSettings(), await here('settings_waiting')], ['private', [{ railPref: 'nwc', favPrivacy: 'private' }], null]);
 
     // A second change while the signer holds the first one's "open". With `quietRead`, its own read
     // gets no answer, so it waits for the next read when the first one ends.
     for (const quietRead of [false, true]) {
-      otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, 1);
-      await ready(`localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public'); localStorage.removeItem('bmb:settings_waiting:${user.npub}');`);
+      otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 1);
+      await ready();
       let answer; remote.deny.hold = new Promise((res) => { answer = res; });
-      await newWallet();
+      await newChoice();
       for (let i = 0; i < 60 && !asked().includes(ASK.open); i++) await wait(250);
       const held = asked().join();
       state.silentSettings = quietRead; settingsReadAt.length = 0;
@@ -547,18 +550,18 @@ async function settingsThrough(signer) {
       state.silentSettings = false; answer(); remote.deny.hold = null;
       await anySent();
       t.equal(`${signer}: a second change while the first waits for the signer${quietRead ? ', and a relay is silent then' : ''}: one event with both`,
-        [held, sentSettings(), await here('settings_waiting')], [ASK.open, [{ railPref: 'webln', favPrivacy: 'off' }], null]);
+        [held, sentSettings(), await here('settings_waiting')], [ASK.open, [{ railPref: 'nwc', favPrivacy: 'off' }], null]);
     }
     remote.close();
   } else {
     // Amber's answer comes over the clipboard, which may hold something else.
     for (const [what, junk] of [['digits', '1000'], ['a signed event', JSON.stringify(finalizeEvent({ kind: 1, created_at: 1, tags: [], content: '' }, user.sk))]]) {
-      otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, 1);
-      await ready(`localStorage.removeItem('bmb:settings_copy:${user.npub}'); localStorage.removeItem('bmb:settings_waiting:${user.npub}');`);
+      otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 1);
+      await ready(`localStorage.removeItem('bmb:settings_copy:${user.npub}');`);
       amber.junk = junk;
-      await newWallet(); await quiet(6000);
-      t.equal(`amber: ${what} on the clipboard are not the settings: nothing is sent, the copy is not known, the wallet waits`,
-        [asked(), sentSettings(), await here('settings_copy'), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[ASK.open], [], null, ['railPref']]);
+      await newChoice(); await quiet(6000);
+      t.equal(`amber: ${what} on the clipboard are not the settings: nothing is sent, the copy is not known, the choice waits`,
+        [asked(), sentSettings(), await here('settings_copy'), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[ASK.open], [], null, ['favPrivacy']]);
       amber.junk = null;
     }
   }
@@ -787,11 +790,11 @@ const PARTS = {
     const RETRY = buttonWith('/retry note/i', DIALOG);
     t.ok('the boost note refused: RETRY NOTE shows', await waitFor(RETRY, 30000));
     await quiet(6000);
-    note('SEND, the note refused (a first boost, so the wallet choice is saved too)');
+    note('SEND, the note refused (a first boost: the wallet choice waits for SYNC NOW)');
     t.equal('...the note is asked once', signs().filter((k) => k === 1).length, 1);
     t.equal('...no note is on a relay, by any key', arrived.filter((e) => e.kind === 1).length, 0);
     t.ok('...the site key is not asked to post it', !siteSigned.some((p) => p.endsWith('/site-sign')));
-    t.equal('...what went out by itself: the app settings, encrypted', arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content.includes('rail')]), [[30078, 'boostmebitch:settings', false]]);
+    t.equal('...and nothing else is asked or sent: the settings wait for a press', [signs().filter((k) => k !== 1), arrived.length], [[], 0]);
     refuse = () => false; calls.length = 0;
     await click(RETRY);
     t.ok('RETRY NOTE posts it, with your key', await waitFor(`true`) && await (async () => { for (let i = 0; i < 60; i++) { if (onRelay(1, user.pk).length === 1) return true; await wait(250); } return false; })());
@@ -950,32 +953,29 @@ const PARTS = {
     await openPosting();
     t.ok('on: no REMOVE FROM NOSTR', !(await js(`!!${REMOVE}`)));
     await click(ROW); await quiet(1500); forget();
-    const GO = `${REMOVE}?.querySelector('button')`;
+    // REMOVE empties the note with the settings of this site. The favorites choice stays in the shared one.
+    const GO = `${REMOVE}?.querySelector('button')`; const SITE = `${SETTINGS_TAG}:www`;
+    const at = Math.floor(Date.now() / 1000) - 60; const key = nip44.v2.utils.getConversationKey(user.sk, user.pk);
+    const site = finalizeEvent({ kind: 30078, created_at: at, tags: [['d', SITE]], content: nip44.v2.encrypt(JSON.stringify({ v: 1, site: 'www', app: 'e2e', set: { zap: [500, at * 1000] } }), key) }, user.sk);
+    relay.events.set(site.id, site);
+    const shared = mine()[0].id;
+    const siteNote = () => onRelay(30078, user.pk).filter((e) => tagOf(e, 'd') === SITE).sort((x, y) => y.created_at - x.created_at)[0];
     refuse = () => true;
     await openCopies(); await click(GO);
     t.ok('REMOVE FROM NOSTR, and the signer says no: the row says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'failed'`, 20000));
-    t.equal('...asked once, and the copy is as it was', [signs(), !!mine()[0]?.content], [[30078], true]);
+    t.equal('...asked once, and the copy is as it was', [signs(), siteNote()?.id], [[30078], site.id]);
     refuse = () => false; forget();
     await openCopies(); await click(GO);
     t.ok('pressed again: removed', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000));
-    t.equal('...one event, empty, at the same address, and no other', [arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content]), signs()], [[[30078, 'boostmebitch:settings', '']], [30078]]);
-    t.equal('...this device keeps its own choice', await stored(), 'private');
+    t.equal('...one event, empty, at the same address, and no other', [arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content]), signs()], [[[30078, SITE, '']], [30078]]);
+    t.ok('...the row says that the favorites choice stays', await js(`/Your choice about your favorites stays on Nostr/.test(${REMOVE}?.innerText ?? '')`));
+    t.equal('...and it does, here and there', [await stored(), mine()[0].id], ['private', shared]);
     await go('/listen'); await openPosting(); forget();
     await openCopies(); await click(GO);
     t.ok('nothing there any more: it says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'none'`, 20000));
     t.equal('...and signs nothing', signs(), []);
-    await click(ROW);
-    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
-    await quiet(2500);
-    t.equal('ON after a removal: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
-    await click(ROW); await openCopies(); await click(GO);
-    await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000);
-    state.silentSettings = true; forget(); await click(ROW); await quiet(9000);
-    t.equal('the same while no relay answers the read: nothing is signed', [signs(), sentSettings()], [[], 0]);
-    state.silentSettings = false;
-    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
-    await quiet(2500);
-    t.equal('...it answers the next read: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
+    await click(ROW); await quiet(9000);
+    t.equal('ON after a removal: this signer was never tested, so nothing goes out before a press', [signs(), arrived.length], [[], 0]);
   },
 
   async settingsmerge() {
@@ -1038,24 +1038,21 @@ const PARTS = {
     slow.delay = 0;
 
     // Nothing waits, but this device read nothing while the switch was off: its view is old.
-    const OLD = `localStorage.setItem('e2e:webln', '1');`;
     const nothingWaits = () => js(`(() => { localStorage.removeItem('bmb:settings_waiting:${user.npub}'); return 1; })()`);
-    await start('public', 'private', 600, OLD); await nothingWaits();
+    await start('public', 'private', 600); await nothingWaits();
     other({ favPrivacy: 'off' }, -60);
     await click(`document.querySelector('[data-nostr-reset]')`); await quiet(3000);
     t.equal('RESET turns it on: nothing is read, asked or sent', [await js(`${ROW}.getAttribute('aria-checked')`), reads.filter((k) => k === `30078 ${SETTINGS_TAG}`).length, asked(), arrived.length], ['true', 0, [], 0]);
-    t.ok('...then another wallet', await newWallet());
-    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
-    await quiet(2500);
-    t.equal('...the copy is read first: the newer "Not on Nostr" stays, here and in the one event', [await here('fav_privacy'), sent()], ['off', [{ railPref: 'webln', favPrivacy: 'off' }]]);
+    await go('/listen'); await quiet(5000);
+    t.equal('...the next load reads the copy: the newer "Not on Nostr" comes in, and nothing is sent', [await here('fav_privacy'), sent()], ['off', []]);
 
-    await start('public', 'private', 600, OLD); await nothingWaits();
-    other({ favPrivacy: 'off' }, -60);
+    await start('public', 'private', 600); await nothingWaits();
+    other({ favPrivacy: 'public' }, -60);
     await js(`(() => { const n = window.nostr.nip44; n.decrypt = async () => { throw new Error('denied'); }; return 1; })()`);
     await click(ROW); await quiet(4000);
-    t.ok('on, and the signer will not open the copy; then another wallet', await newWallet());
+    t.ok('on, and the signer will not open the copy; then a choice here', await newChoice());
     await quiet(6000);
-    t.equal('...nothing is signed or sent, and the wallet waits', [signs(), sent(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[], [], ['railPref']]);
+    t.equal('...nothing is signed or sent, and the choice waits', [signs(), sent(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[], [], ['favPrivacy']]);
 
     // A favorites switch that is refused is put back. That is not a choice of this device.
     const listed = async () => {
@@ -1139,15 +1136,14 @@ const PARTS = {
     // The relay does not answer the read before a change.
     newUser();
     await boot({ extra: `localStorage.setItem('e2e:webln', '1'); localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');` });
-    otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, -60);
+    otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, -60);
     await go('/listen'); await openPosting(); await quiet(2500);
     state.silentSettings = true; forget();
-    t.ok('another wallet, and the relay does not answer the read', await newWallet());
-    await quiet(5000);
-    t.equal('...the signer is asked nothing, nothing is sent, and the wallet waits', [asked(), sentSettings(), !!(await here('settings_waiting'))], [[], [], true]);
+    t.ok('a choice, and the relay does not answer the read', await newChoice());
+    t.equal('...the signer is asked nothing, nothing is sent, and the choice waits', [asked(), sentSettings(), !!(await here('settings_waiting'))], [[], [], true]);
     state.silentSettings = false;
     await anySent();
-    t.equal('...it answers again: the app reads once more by itself, and sends the change in the copy', [asked(), sentSettings(), await here('settings_waiting')], [['nip44.encrypt', 'sign:30078'], [{ railPref: 'webln', favPrivacy: 'private' }], null]);
+    t.equal('...it answers again: the app reads once more by itself, and sends the change in the copy', [asked(), sentSettings(), await here('settings_waiting')], [['nip44.encrypt', 'sign:30078'], [{ railPref: 'nwc', favPrivacy: 'private' }], null]);
   },
 
   // One page, two accounts: the first one signs out while its change waits, the next one signs in.
@@ -1172,7 +1168,7 @@ const PARTS = {
     // Two accounts of this browser. The second one has a favorites choice that still waits.
     const start = async () => {
       const B = newUser(); const A = newUser();
-      await boot({ extra: `localStorage.setItem('e2e:webln', '1'); localStorage.setItem('bmb:fav_privacy:${A.npub}', 'public'); localStorage.setItem('bmb:fav_privacy:${B.npub}', 'private');
+      await boot({ extra: `localStorage.setItem('bmb:fav_privacy:${A.npub}', 'public'); localStorage.setItem('bmb:fav_privacy:${B.npub}', 'private');
         localStorage.setItem('bmb:settings_waiting:${B.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: now() - 600, was: 'public' } }))});` });
       return { A, B };
     };
@@ -1182,7 +1178,7 @@ const PARTS = {
     const one = await start();
     await go('/listen'); await openPosting(); await quiet(2500);
     state.silentSettings = true; forget(); settingsReadAt.length = 0;
-    t.ok('the first account takes another wallet, and the relay does not answer', await newWallet());
+    t.ok('the first account makes a choice, and the relay does not answer', await newChoice());
     // One read asks more than one relay at the same moment.
     const readsAt = () => settingsReadAt.filter((at, i) => !i || at - settingsReadAt[i - 1] > 1500);
     for (let i = 0; i < 100 && readsAt().length < 2; i++) await wait(250);
@@ -1195,13 +1191,13 @@ const PARTS = {
     await wait(Math.max(0, timerBy - Date.now())); const inTime = settingsReadAt[0] < timerBy - 1500;
     await wait(1500); state.settingsDelay = 0; await anySent();
     t.equal('the timer of the first one runs out while the second one reads: the change of the second one goes out', [inTime, sentSettings().map((s) => s.favPrivacy), await here('settings_waiting')], [true, ['private'], null]);
-    t.ok('...and the wallet of the first one still waits for its next sign-in', !!(await js(`localStorage.getItem('bmb:settings_waiting:${one.A.npub}')`)));
+    t.ok('...and the choice of the first one still waits for its next sign-in', !!(await js(`localStorage.getItem('bmb:settings_waiting:${one.A.npub}')`)));
 
     // A copy of the first one from a device whose clock is an hour ahead.
     const two = await start();
     otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 3600);
     await go('/listen'); await openPosting(); await quiet(2500); forget();
-    t.ok('the first account takes another wallet, over a copy with a date in the future', await newWallet());
+    t.ok('the first account makes a choice, over a copy with a date in the future', await newChoice());
     await anySent();
     t.ok('...its own copy goes out with a later date than that one', arrived.length === 1 && arrived[0].created_at > now() + 3000);
     t.equal('it signs out', await signOut(), { asks: false, out: true }); forget();
@@ -1254,7 +1250,7 @@ const PARTS = {
     t.equal('...and the reading switch of the other page stays as it is', await js(`localStorage.getItem('${key}')`), '0');
     t.equal('...boosts on My feed again, playlists on None, and nothing is picked', [await js(POSTS_SAY), await js(`${POSTING}.querySelector('[data-posts]').dataset.posts`)], [{ top: '', boosts: 'My feed', playlists: 'None' }, 'not-picked']);
     t.equal('...and the press reads, asks and sends nothing', [reads.filter((k) => /^(10000|30078)/.test(k)), asked(), arrived.length], [[], [], 0]);
-    t.ok('...and says so', await js(`/Nothing was sent/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
+    t.ok('...and says what sends them', await js(`/also change on your other devices\\. Press SYNC NOW to send them/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
     t.equal('...the favorites choice stays', await js(`localStorage.getItem('bmb:fav_privacy:${user.npub}')`), 'public');
 
     // Amber: no switch, and the truth.

@@ -149,8 +149,39 @@ export function dropHolds(droppedMs: number, nowMs: number, feedKey: string, pla
   return nowMs - droppedMs < LIVE_DROP_HOLD_MS && feedKey !== playsKey;
 }
 
+/** How long the first tries to connect may take, and the longest wait between two. At 20 s each, three that hung were over a minute without a payee. */
+const OPEN_MS = 5_000;
+/** How long try `n` may take (0 is the first). It grows, because a slow link can need more than 5 s, and then no number of short tries is enough. */
+export const openMs = (n: number) => (n < 4 ? OPEN_MS : n < 8 ? 10_000 : 20_000);
+/** After so many tries the server is down, and not the phone: then up to 30 s between two. */
+const QUICK_TRIES = 12;
+/** Split Kit says the block again about every 5 s. Two of them can be lost on the way. */
+const HEARD_MS = 12_000;
+
+/** What the channel did, for the playback log: fixed words and numbers, never the address or a payload. */
+export type LiveChannelEvent =
+  | { what: 'open'; why: 'start' | 'play' | 'back' | 'again'; tries: number; ms: number }
+  | { what: 'lost' }
+  | { what: 'fail'; why: 'timeout' | 'error' }
+  | { what: 'block'; ms: number; named: boolean };
+
+export interface LiveChannel {
+  close(): void;
+  /**
+   * The listener pressed PLAY, or the app is on the screen again: connect again now, unless the channel is surely alive.
+   * `asleepSince`: the page was away from then on, and a phone can take the connection of a page that is away without a
+   * word to it. So only what was heard after that moment counts.
+   */
+  wake(why: 'play' | 'back', asleepSince: number): void;
+}
+
+/** Was the channel heard so lately that it is surely alive? */
+export function surelyAlive(heardMs: number, asleepSince: number, nowMs: number): boolean {
+  return heardMs > asleepSince && nowMs - heardMs <= HEARD_MS;
+}
+
 /**
- * Connect to a show's live-value channel. Returns a disposer.
+ * Connect to a show's live-value channel.
  *
  * socket.io-client is DYNAMICALLY imported — most shows publish no liveValue
  * tag, and this keeps ~40 kB out of the initial bundle for everyone who never
@@ -160,9 +191,10 @@ export function dropHolds(droppedMs: number, nowMs: number, feedKey: string, pla
  * redirect" and falls back to the show's own block. Connecting to a third-party
  * socket must never be able to strand a payment target.
  */
-export function connectLiveValue(uri: string, onBlock: Handler): () => void {
+export function connectLiveValue(uri: string, onBlock: Handler, onEvent: (e: LiveChannelEvent) => void = () => {}): LiveChannel {
   let disposed = false;
-  let socket: { disconnect: () => void } | null = null;
+  let disconnect = () => {};
+  let wake: LiveChannel['wake'] = () => {};
 
   void (async () => {
     try {
@@ -173,25 +205,96 @@ export function connectLiveValue(uri: string, onBlock: Handler): () => void {
       // which is how the server knows which show this is.
       const s = io(uri, {
         transports: ['websocket', 'polling'],
-        reconnectionDelayMax: 30_000,
+        timeout: OPEN_MS,
+        reconnectionDelayMax: OPEN_MS,
       });
-      socket = s;
-      if (process.env.NODE_ENV !== 'production') {
-        s.on('connect', () => console.debug('[live-value] socket connected:', uri));
-        s.on('disconnect', (r: string) => console.debug('[live-value] socket disconnected:', r));
-      }
+      /** When the last attempt began, and the first since the channel was last open. */
+      let triedMs = Date.now();
+      let trying = true;
+      let sinceMs = triedMs;
+      let tries = 1;
+      let failed = false;
+      let named = false;
+      let heardMs = 0;
+      let why: Extract<LiveChannelEvent, { what: 'open' }>['why'] = 'start';
+
+      const heard = () => { heardMs = Date.now(); };
+      /** The times of try `n`. They stay on the library until somebody sets them again. */
+      const times = (n: number) => { s.io.timeout(openMs(n)); s.io.reconnectionDelayMax(n > QUICK_TRIES ? 30_000 : OPEN_MS); };
+      let later: ReturnType<typeof setTimeout> | undefined;
+      disconnect = () => { clearTimeout(later); s.disconnect(); };
+      const look = (reason: 'play' | 'back', asleepSince: number, again: boolean) => {
+        const now = Date.now();
+        clearTimeout(later);
+        if (s.connected && surelyAlive(heardMs, asleepSince, now)) {
+          // Look one more time: a page that wakes can get what came while it slept, over a channel that is dead by now.
+          if (!again) later = setTimeout(() => look(reason, now + 1_000, true), HEARD_MS);
+          return;
+        }
+        // One is on its way. It ends by itself, and the next one follows.
+        if (trying && now - triedMs < OPEN_MS) return;
+        // One in 5 s, however often the app comes and goes. When that one failed, one in a second: the library's
+        // own next one can be 30 s away. Too early is later, and not never: a page can leave right after it connected.
+        const early = triedMs + (s.connected ? OPEN_MS : 1_000) - now;
+        if (early > 0) { later = setTimeout(() => look(reason, asleepSince, again), early); return; }
+        why = reason;
+        triedMs = sinceMs = now;
+        trying = true;
+        tries = 1;
+        failed = false;
+        times(0);
+        // One connection: the old one is let go before the new one is asked for.
+        s.disconnect().connect();
+      };
+      wake = (reason, asleepSince) => look(reason, asleepSince, false);
+
+      s.io.on('reconnect_attempt', (n: number) => {
+        triedMs = Date.now();
+        trying = true;
+        tries += 1;
+        times(n);
+      });
+      s.io.on('ping', heard);
+      s.io.on('packet', heard);
+      s.on('connect', () => {
+        if (process.env.NODE_ENV !== 'production') console.debug('[live-value] socket connected:', uri);
+        trying = named = false;
+        times(0); // for the next time that it is lost
+        onEvent({ what: 'open', why, tries, ms: Date.now() - sinceMs });
+        sinceMs = Date.now();
+      });
+      s.on('disconnect', (r: string) => {
+        if (process.env.NODE_ENV !== 'production') console.debug('[live-value] socket disconnected:', r);
+        // Our own doing (`wake`, `close`) is no loss.
+        if (disposed || r === 'io client disconnect') return;
+        onEvent({ what: 'lost' });
+        why = 'again';
+        sinceMs = Date.now();
+        tries = 0;
+        failed = false;
+      });
       s.on('remoteValue', (data: unknown) => {
         if (disposed) return;
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] remoteValue payload:', data);
         }
-        onBlock(parseLiveBlock(data), noPayee(data));
+        const block = parseLiveBlock(data);
+        if (!named) {
+          named = true;
+          onEvent({ what: 'block', ms: Date.now() - sinceMs, named: !!block });
+        }
+        onBlock(block, noPayee(data));
       });
       s.on('connect_error', (e: Error) => {
         if (process.env.NODE_ENV !== 'production') {
           console.debug('[live-value] socket connect_error:', e?.message ?? e);
         }
-        if (!disposed) onBlock(null, 'silent');
+        trying = false;
+        if (disposed) return;
+        // The first of a row: the log is short, and `open` says how many there were.
+        if (!failed) onEvent({ what: 'fail', why: e?.message === 'timeout' ? 'timeout' : 'error' });
+        failed = true;
+        onBlock(null, 'silent');
       });
     } catch {
       // Import or connect failed — the RSS fallback owns it from here.
@@ -199,8 +302,13 @@ export function connectLiveValue(uri: string, onBlock: Handler): () => void {
     }
   })();
 
-  return () => {
-    disposed = true;
-    try { socket?.disconnect(); } catch { /* already gone */ }
+  return {
+    close() {
+      disposed = true;
+      try { disconnect(); } catch { /* already gone */ }
+    },
+    wake(reason, asleepSince) {
+      if (!disposed) wake(reason, asleepSince);
+    },
   };
 }

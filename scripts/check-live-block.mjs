@@ -23,7 +23,10 @@
 // importable by plain Node because its only import is `import type` — keep it
 // that way.
 
-import { LIVE_DROP_HOLD_MS, dropHolds, noPayee, parseLiveBlock } from '../lib/v4v/live-block.ts';
+import { EventEmitter } from 'node:events';
+import { registerHooks } from 'node:module';
+import { mock } from 'node:test';
+import { LIVE_DROP_HOLD_MS, connectLiveValue, dropHolds, noPayee, openMs, parseLiveBlock, surelyAlive } from '../lib/v4v/live-block.ts';
 
 let failures = 0;
 
@@ -207,6 +210,97 @@ check('…also 59 seconds after it, and in a song', dropHolds(1_000, 60_000, 'tr
 check('the block that plays is the one that the feed names: it is taken', dropHolds(1_000, 6_000, 'track:now', 'track:now'), false);
 check('a minute later the feed is all there is', dropHolds(1_000, 1_000 + LIVE_DROP_HOLD_MS, 'track:old', ''), false);
 check('a channel that never said a word holds nothing', dropHolds(0, Date.now(), 'track:old', ''), false);
+
+console.log('surelyAlive — PLAY and a return to the app connect again, unless the channel was heard just now');
+// `heard, left the screen, now`. A phone can take the connection of a page that is away, and say nothing.
+check('heard 4 s ago, and the page never left', surelyAlive(100_000, 0, 104_000), true);
+check('heard 12 s ago: two of its words can be late', surelyAlive(100_000, 0, 112_000), true);
+check('heard longer ago: nobody knows', surelyAlive(100_000, 0, 112_001), false);
+check('heard 2 s ago, and then the page left: nobody knows', surelyAlive(100_000, 101_000, 102_000), false);
+check('the page is away with its sound on, and heard it there', surelyAlive(100_000, 40_000, 104_000), true);
+check('never heard', surelyAlive(0, 0, 104_000), false);
+
+console.log('connectLiveValue — when it connects again, and how long a try may take');
+{
+  // A stand-in for socket.io-client, and for the clock. `e2e:livechannel` drives the real library.
+  const src = 'export const io = (uri, o) => globalThis.__io(uri, o);';
+  registerHooks({ resolve: (name, ctx, next) => (name === 'socket.io-client' ? { url: `data:text/javascript,${encodeURIComponent(src)}`, shortCircuit: true } : next(name, ctx)) });
+  let s;
+  globalThis.__io = (uri, o) => {
+    s = Object.assign(new EventEmitter(), { connected: false, made: 1, io: new EventEmitter() });
+    let [open, gap] = [o.timeout, o.reconnectionDelayMax];
+    s.io.timeout = (v) => { open = v; };
+    s.io.reconnectionDelayMax = (v) => { gap = v; };
+    s.times = () => [open / 1000, gap / 1000];
+    s.disconnect = () => { if (s.connected) { s.connected = false; s.emit('disconnect', 'io client disconnect'); } return s; };
+    s.connect = () => { s.made += 1; return s; };
+    s.up = () => { s.connected = true; s.emit('connect'); };
+    return s;
+  };
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const { debug } = console;
+  console.debug = () => {};
+  const pass = (sec) => mock.timers.tick(sec * 1000);
+  const hear = () => { s.io.emit('packet'); s.emit('remoteValue', BLOCK); };
+  const log = [];
+  const named = [];
+  const channel = connectLiveValue('https://show.example.invalid/e', (b, why) => named.push(b?.title ?? why), (e) => log.push(Object.values(e).join(' ')));
+  await new Promise((r) => { setImmediate(() => setImmediate(r)); });
+  check('a try may take 5 s, then 10 s, then 20 s: a slow link gets there too', [0, 3, 4, 7, 8, 40].map(openMs), [5000, 5000, 10_000, 10_000, 20_000, 20_000]);
+  const first = s.times();
+  const row = [1, 4, 8, 12, 13].map((n) => { s.emit('connect_error', new Error('timeout')); s.io.emit('reconnect_attempt', n); return s.times(); });
+  check('the library gets the times of each try', [first, ...row], [[5, 5], [5, 5], [10, 5], [20, 5], [20, 5], [20, 30]]);
+  pass(3);
+  s.up();
+  check('open again: the next loss begins with the short times', s.times(), [5, 5]);
+  hear();
+  check('the log: one failure of a row, how many tries it took, and the first block', log, ['fail timeout', 'open start 6 3000', 'block 0 true']);
+  check('who is paid: silence at each failure, then the block', named, [...Array(5).fill('silent'), BLOCK.title]);
+
+  pass(6); hear(); pass(1);
+  channel.wake('play', 0);
+  pass(4); hear(); pass(9);
+  check('PLAY on a channel that speaks: no new connection, also 12 s later', s.made, 1);
+  hear();
+  const left = Date.now();
+  pass(60);
+  channel.wake('back', left); channel.wake('play', left);
+  check('away for a minute and nothing heard: one new connection for the return and PLAY', [s.made, s.connected], [2, false]);
+  pass(4);
+  channel.wake('play', left);
+  check('...and PLAY again while it is on its way: none', s.made, 2);
+  s.up(); hear();
+  const leftAgain = Date.now();
+  pass(1);
+  channel.wake('back', leftAgain);
+  check('away for a second, right after it connected', s.made, 3);
+  s.up(); hear(); pass(1);
+  channel.wake('back', Date.now() - 500);
+  const early = s.made;
+  pass(3); const still = s.made; pass(1);
+  check('a return that is too early for a new one: looked at again when its 5 s are over', [early, still, s.made], [3, 3, 4]);
+  s.up(); pass(6);
+  const gone = Date.now();
+  pass(60); hear(); // what came while the page slept
+  channel.wake('back', gone);
+  pass(0.5); hear(); // and the last of it
+  const fooled = s.made;
+  pass(12);
+  check('the page wakes with old words of a dead channel: it is found out 12 s later', [fooled, s.made], [4, 5]);
+  s.emit('connect_error', new Error('refused')); pass(0.3);
+  for (let i = 0; i < 12; i++) { channel.wake('back', gone); pass(0.1); s.emit('connect_error', new Error('refused')); }
+  check('a server that refuses, and 12 returns in 1.2 s: one try in a second', s.made, 6);
+  s.up();
+  pass(20);
+  channel.wake('play', 0);
+  channel.wake('play', 0);
+  channel.close();
+  pass(60);
+  channel.wake('play', 0);
+  check('closed: nothing more, also not what was to come later', s.made, 7);
+  mock.timers.reset();
+  console.debug = debug;
+}
 
 if (failures) {
   console.error(`\n${failures} live-block check(s) FAILED.`);

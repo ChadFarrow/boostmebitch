@@ -24,18 +24,25 @@
 // fetch, and the route answers `{ dryRun: true }` after every check and files
 // nothing, token or not. The keys here are generated per run and never used.
 //
-// WHO SENT IT (2026-12-04). The report has an optional one-line name or npub
-// that the listener types or fills with "Use my Nostr profile". It reaches a
-// public issue under the owner's name, so part 1 replays the hostile shapes (a
+// ONE BOX (2027-01-01). The window asks what happened, and nothing else is typed.
+// Part 1 also pins the issue: only the parts that are there, the text of an
+// older tab's `expected` and `steps` kept, and bug.yml's labels the same words.
+//
+// WHO SENT IT (2026-12-04). Signed in, a checkbox that is OFF at open sends the
+// profile name and npub. They reach a public issue under the owner's name, and
+// the route takes any text there, so part 1 replays the hostile shapes (a
 // leading @, a fence break, HTML, bidi, an nsec in place of an npub) against
 // the shipping parse and body, and checks every one stays inside a fence.
-// Part 2 checks the box signed out (no profile button). PART 3 signs in with
-// throwaway keys against a relay on this machine (Chrome resolves no other
-// host): the box opens EMPTY, the button fills it from the profile the app
-// already holds, and the press starts no relay read. Every Send in parts 2
-// and 3 goes to a fetch stub in the page, so it spends none of the route's
-// 3-a-minute limit and files nothing.
+// Part 2 checks the window signed out (no such checkbox), and its look: phone
+// and desktop, light and dark, text at 200%, and a phone with the keyboard up
+// (a faked `visualViewport`, as in e2e-keyboard.mjs: Chrome has no keyboard to
+// raise). PART 3 signs in with throwaway keys against a relay on this machine
+// (Chrome resolves no other host): nothing is sent until the box is ticked,
+// and the tick starts no relay read. Every Send in parts 2 and 3 goes to a
+// fetch stub in the page, so it spends none of the route's 3-a-minute limit
+// and files nothing. SHOTS=<folder> saves a picture of each look.
 
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { register } from 'node:module';
 register('./e2e-resolve-hook.mjs', import.meta.url);
 
@@ -172,17 +179,29 @@ for (const [label, sender] of [
   t.equal('...and nothing of it is outside a fence in the issue',
     /[@<\[]|octocat|evil|org\/repo/.test(outside), false);
   t.equal('...and it is in the issue, under "Who sent it", marked not verified',
-    body.includes(`### Who sent it\n`) && body.includes(p.sender) && body.includes('_Typed by the reporter. Not verified._'), true);
+    body.includes(`### Who sent it\n`) && body.includes(p.sender) && body.includes('_Given by the reporter. Not verified._'), true);
   t.equal('...and never in the title', /octocat|evil|<img/.test(bugReportTitle(p.answers)), false);
 }
 {
   const p = parseBugReport({ answers: { happened: 'it broke' } });
   const body = p.ok ? bugReportBody(p.answers, p.info, p.log, p.sender) : '';
   t.equal('no name: the report is taken, as before', p.ok && p.sender, '');
-  t.equal('...and the issue says "Not given"', body.includes('### Who sent it\n_Not given._\n'), true);
-  t.equal('the four headings bug.yml mirrors stay first, and the name comes before the log',
-    headings(bugReportBody(p.answers, { site: 'x' }, ['00:00:00 m.play'], NPUB)),
-    ['What happened', 'What they expected', 'Steps to reproduce', 'App snapshot', 'Who sent it', 'Playback and payment log (UTC, oldest first)']);
+  t.equal('...and the issue has only the part that is there', headings(body), ['What happened']);
+  t.equal('...with no "not given" anywhere', /not given|chose not/i.test(body), false);
+  const full = bugReportBody(p.answers, { site: 'x' }, ['00:00:00 m.play'], NPUB);
+  t.equal('a full report: the snapshot, then the name, then the log', headings(full),
+    ['What happened', 'App snapshot', 'Who sent it', 'Playback and payment log (UTC, oldest first)']);
+  const old = parseBugReport({ answers: { happened: 'it broke', expected: 'the boost to send', steps: '1. open\n2. press' }, info: {}, log: [], sender: '' });
+  const oldBody = old.ok ? bugReportBody(old.answers, old.info, old.log, old.sender) : '';
+  t.equal('a tab from before the one box: both its answers are in the issue, under their old headings',
+    { h: headings(oldBody), text: oldBody.includes('the boost to send') && oldBody.includes('2. press') },
+    { h: ['What happened', 'What they expected', 'Steps to reproduce'], text: true });
+  t.equal('...and a key in one of them is refused still',
+    ['expected', 'steps'].map((k) => parseBugReport({ answers: { happened: 'x', [k]: NSEC } }).ok), [false, false]);
+  const yml = readFileSync(new URL('../.github/ISSUE_TEMPLATE/bug.yml', import.meta.url), 'utf8');
+  const labels = [...yml.matchAll(/^ {6}label: (.+)$/gm)].map((m) => m[1]);
+  t.equal('bug.yml asks the same two things in the same words', labels, headings(full).slice(0, 2));
+  t.equal('...and only the first is required', [...yml.matchAll(/required: (\w+)/g)].map((m) => m[1]), ['true', 'false']);
 }
 const parsedSender = (sender) => {
   const p = parseBugReport({ answers: { happened: 'it broke' }, sender });
@@ -205,9 +224,10 @@ t.equal('...and by a word joiner or a BOM', [`nse\u2060c1${NSEC.slice(5)}`, `\uF
 t.equal('Unicode tag characters are deleted', parsedSender('Ann\u{E0041}\u{E0042}').sender, 'Ann');
 t.equal('an emoji built with a zero-width joiner keeps it', parsedSender('👨\u200D👩').sender, '👨\u200D👩');
 
-// "Use my Nostr profile": the npub is never cut, the name is.
+// "Include my Nostr name": the npub is never cut, the name is.
 t.equal('no profile name: the npub alone', senderFromProfile(NPUB, undefined), NPUB);
 t.equal('a blank profile name: the npub alone', senderFromProfile(NPUB, ' \n '), NPUB);
+t.equal('a profile name that is a key: the npub alone', [NSEC, HEX, NWC, SEED].map((x) => senderFromProfile(NPUB, x)), [NPUB, NPUB, NPUB, NPUB]);
 t.equal('a short name: "Name (npub)"', senderFromProfile(NPUB, 'Ann'), `Ann (${NPUB})`);
 for (const [label, name] of [
   ['a long name', 'Ann the very long listener name '.repeat(10)],
@@ -267,7 +287,7 @@ const typed = async (text) => js(`(async () => {
   setter.call(ta, ${JSON.stringify(text)}); ta.dispatchEvent(new Event('input', { bubbles: true }));
   await new Promise((r) => setTimeout(r, 300));
   const alert = dlg.querySelector('[role="alert"]')?.textContent ?? null;
-  const btn = [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent));
+  const btn = [...dlg.querySelectorAll('button')].find((b) => /^Send$/.test(b.textContent.trim()));
   return { alert, disabled: !!btn?.disabled };
 })()`);
 for (const [label, text, word] of [
@@ -282,35 +302,19 @@ for (const [label, text, word] of [
 const clean = await typed('The stream page froze when I pressed play.');
 t.equal('ordinary text clears the refusal', clean, { alert: null, disabled: false });
 
-// The name box. Signed out there is no profile to use, so no button.
-const nameBoxJs = (dialog) => `(() => {
+// One box to type in, app info on, its fold closed, and no name checkbox.
+const windowJs = (dialog) => `(() => {
   const dlg = ${dialog};
-  const input = dlg?.querySelector('input[type="text"]');
-  const note = dlg?.querySelector('#bug-report-sender-note')?.textContent ?? '';
-  const use = [...(dlg?.querySelectorAll('button') ?? [])].find((b) => /Use my Nostr profile/.test(b.textContent));
-  return { box: !!input, value: input?.value ?? null, max: input?.maxLength ?? null,
-    saysPublic: /public/i.test(note) && /GitHub/.test(note), button: !!use };
+  const name = dlg.querySelector('[data-include-name]');
+  return {
+    typed: dlg.querySelectorAll('textarea, input:not([type="checkbox"])').length,
+    checks: [...dlg.querySelectorAll('input[type="checkbox"]')].map((c) => c.checked),
+    name: name ? name.checked : null,
+    saysPublic: /public/i.test(dlg.querySelector('#bug-report-public')?.textContent ?? ''),
+  };
 })()`;
-t.equal('signed out: an empty name box, capped, that says it is public, and no profile button',
-  await js(nameBoxJs(DIALOG)), { box: true, value: '', max: MAX_SENDER_CHARS, saysPublic: true, button: false });
-const named = async (dialog, text) => js(`(async () => {
-  const dlg = ${dialog};
-  const input = dlg.querySelector('input[type="text"]');
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-  setter.call(input, ${JSON.stringify(text)}); input.dispatchEvent(new Event('input', { bubbles: true }));
-  await new Promise((r) => setTimeout(r, 300));
-  const alert = dlg.querySelector('[role="alert"]')?.textContent ?? null;
-  const btn = [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent));
-  return { alert, disabled: !!btn?.disabled };
-})()`);
-{
-  const r = await named(DIALOG, `me ${NSEC}`);
-  t.equal('an nsec typed in the NAME box is refused, and the modal says why', r.alert?.includes('Nostr secret key'), true);
-  t.equal('...and SEND is disabled', r.disabled, true);
-  const hidden = await named(DIALOG, `n\u200Bsec1${NSEC.slice(5)}`);
-  t.equal('an nsec split by a zero-width space in the name box is refused too', hidden.alert?.includes('Nostr secret key') && hidden.disabled, true);
-  t.equal('an npub in the name box is fine', await named(DIALOG, NPUB), { alert: null, disabled: false });
-}
+t.equal('signed out: one box, app info ticked, no name checkbox, and it says reports are public',
+  await js(windowJs(DIALOG)), { typed: 1, checks: [true], name: null, saysPublic: true });
 
 // The route on its own: the modal is not the only client of an unauthed POST.
 // The route takes 3 reports a minute per IP (`rateLimit(req, 'bug-report', 3)`),
@@ -346,7 +350,7 @@ const STUB = `(() => {
 })()`;
 const pressSend = (dialog) => js(`(async () => {
   const dlg = ${dialog};
-  [...dlg.querySelectorAll('button')].find((b) => /Send report/.test(b.textContent)).click();
+  [...dlg.querySelectorAll('button')].find((b) => /^Send$/.test(b.textContent.trim())).click();
   for (let i = 0; i < 40 && !window.__bmbSent.length; i++) await new Promise((r) => setTimeout(r, 100));
   await new Promise((r) => setTimeout(r, 400));
   const thanks = [...document.querySelectorAll('[role="dialog"] h2')].some((h) => /Thank you/.test(h.textContent));
@@ -359,18 +363,116 @@ const filed = (raw) => {
 };
 await js(STUB);
 {
-  const hostile = '@octocat ```x``` <b>hi</b>';
-  t.equal('a hostile name can be typed', await named(DIALOG, hostile), { alert: null, disabled: false });
   const r = await pressSend(DIALOG);
   t.equal('SEND posts one report, and the modal thanks the sender', { n: r.sent.length, thanks: r.thanks }, { n: 1, thanks: true });
-  const f = r.sent[0] ? filed(r.sent[0]) : { error: 'nothing sent' };
-  t.equal('...with the name the person typed', f.sender, hostile);
-  t.equal('...which the issue keeps inside a fence', !!f.body && /octocat|<b>/.test(outsideFences(f.body)), false);
+  const sent = JSON.parse(r.sent[0] ?? '{}');
+  t.equal('...with the one answer, the app info, and no name', {
+    answers: sent.answers, info: Object.keys(sent.info ?? {}).length > 5, sender: sent.sender,
+  }, { answers: { happened: 'The stream page froze when I pressed play.' }, info: true, sender: '' });
+}
+
+// App info off, and the looks. `/settings/help` has the same window.
+const SHOTS = process.env.SHOTS;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+const shoot = async (p, name) => {
+  if (!SHOTS) return;
+  const { data } = (await p.send('Page.captureScreenshot', { format: 'png' })).result;
+  writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data, 'base64'));
+};
+// The keyboard is faked at its source only, before the app's own code runs.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+  const on = new Set();
+  const real = window.visualViewport;
+  const box = { h: null, top: 0 };
+  const fake = {
+    get height() { return box.h ?? document.documentElement.clientHeight; }, get offsetTop() { return box.top; },
+    get width() { return real.width; }, offsetLeft: 0, scale: 1,
+    addEventListener: (_t, f) => on.add(f), removeEventListener: (_t, f) => on.delete(f),
+  };
+  Object.defineProperty(window, 'visualViewport', { value: fake, configurable: true });
+  window.__keyboard = (h, top = 0) => { box.h = h; box.top = top; [...on].forEach((f) => f()); };
+})()` });
+await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+const openFresh = async ({ width, height, mobile, theme = 'dark', text = 1 }) => {
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: mobile });
+  await js(`localStorage.setItem('bmb:theme', ${JSON.stringify(theme)})`);
+  await send('Page.navigate', { url: `${APP}/settings/help` });
+  await page.until(`!!document.querySelector('[data-menu-row="bug"]')`, 30000);
+  await wait(1500);
+  await js(STUB);
+  await js(`document.documentElement.style.fontSize = '${16 * text}px'; document.querySelector('[data-menu-row="bug"]').click()`);
+  await page.until(`!!(${DIALOG})`);
+  await wait(500);
+};
+const lookJs = `(() => {
+  const dlg = ${DIALOG};
+  const d = dlg.getBoundingClientRect();
+  const small = [...dlg.querySelectorAll('button, summary, label, textarea')].filter((e) => {
+    const r = e.getBoundingClientRect();
+    return r.width < 24 || r.height < 24;
+  }).map((e) => e.textContent.trim().slice(0, 30));
+  const vv = window.visualViewport;
+  const foot = dlg.querySelector('[data-report-foot]').getBoundingClientRect();
+  // Seen whole: on the screen above the keyboard, in the card, and not behind the sticky foot.
+  const see = (e, end = foot.top) => { const r = e.getBoundingClientRect(); return r.top >= Math.max(vv.offsetTop, d.top) && r.bottom <= Math.min(end, vv.offsetTop + vv.height) + 0.5; };
+  const x = dlg.querySelector('[data-modal-close-glyph]').getBoundingClientRect();
+  const words = document.createRange(); words.selectNodeContents(dlg.querySelector('h2'));
+  const send = [...dlg.querySelectorAll('button')].find((b) => /^Send$/.test(b.textContent.trim()));
+  return {
+    small,
+    sideways: Math.max(dlg.scrollWidth - dlg.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    title: see(dlg.querySelector('h2')), box: see(dlg.querySelector('textarea')), send: see(send, d.bottom),
+    clearOfX: [...words.getClientRects()].every((r) => r.right <= x.left || r.top >= x.bottom || r.bottom <= x.top),
+    caret: document.activeElement === dlg.querySelector('textarea'),
+  };
+})()`;
+const PHONE = { width: 390, height: 844, mobile: true };
+const fine = { small: [], sideways: 0, title: true, box: true, send: true, clearOfX: true };
+for (const [name, where, caret] of [
+  ['phone', PHONE, false],
+  ['phone-light', { ...PHONE, theme: 'light' }, false],
+  ['phone-text200', { ...PHONE, text: 2 }, false],
+  ['desktop', { width: 1280, height: 800, mobile: false }, true],
+  ['desktop-light', { width: 1280, height: 800, mobile: false, theme: 'light' }, true],
+]) {
+  await openFresh(where);
+  await shoot(page, name);
+  const look = await js(lookJs);
+  t.equal(`${name}: title, box and SEND on the screen, 24x24 targets, nothing sideways, caret ${caret ? 'in the box' : 'waits for a tap'}`,
+    look, { ...fine, caret });
+}
+for (const [name, where, height, top] of [
+  ['keyboard', PHONE, 430, 0],
+  ['keyboard-scrolled', PHONE, 430, 120],
+  ['keyboard-small-phone', { width: 375, height: 667, mobile: true }, 340, 0],
+  ['keyboard-text200', { ...PHONE, text: 2 }, 430, 0],
+]) {
+  await openFresh(where);
+  await js(`(${DIALOG}).querySelector('textarea').focus(); window.__keyboard(${height}, ${top})`);
+  await wait(400);
+  await shoot(page, name);
+  // At 200% text the window is taller than that: the box is scrolled to, and the title goes.
+  t.equal(`${name}: with the keyboard up, ${where.text ? '' : 'the title, '}the whole box and SEND are above it`,
+    await js(lookJs), { ...fine, title: !where.text, caret: true });
+  await js(`(${DIALOG}).querySelector('textarea').blur(); window.__keyboard(null)`);
+  await wait(400);
+  t.equal(`...and the window has the whole screen again when it goes`,
+    await js(`getComputedStyle((${DIALOG}).parentElement).paddingBottom`), where.text ? '32px' : '16px');
+}
+await openFresh(PHONE);
+await js(`(${DIALOG}).querySelector('input[type="checkbox"]').click()`);
+t.equal('app info off: SEND can be pressed', await typed('no app info, please'), { alert: null, disabled: false });
+{
+  const r = await pressSend(DIALOG);
+  const sent = JSON.parse(r.sent[0] ?? '{}');
+  t.equal('...and neither the snapshot nor the log leaves the browser', { info: sent.info, log: sent.log }, { info: {}, log: [] });
+  t.equal('...so the issue is what happened, and nothing else', headings(filed(r.sent[0]).body), ['What happened']);
 }
 await browser2.close();
 
 // ---------------------------------------------------------------------------
-section('3. Signed in: "Use my Nostr profile", phone and desktop');
+section('3. Signed in: "Include my Nostr name", phone and desktop');
 // ---------------------------------------------------------------------------
 // Two throwaway accounts behind one `window.nostr`, a relay on this machine,
 // and Chrome resolving no other host, as e2e-account-switch does. A is a
@@ -468,56 +570,61 @@ for (const [who, phone, label] of [[A, true, 'A (profile name), phone'], [B, fal
     await wait(3000);
   }
   t.equal(`${label}: the report opens from the account menu`, await openReport(pjs), true);
-  t.equal(`${label}: the name box is EMPTY at open, and the profile button is there`,
-    await pjs(nameBoxJs(DIALOG3)), { box: true, value: '', max: MAX_SENDER_CHARS, saysPublic: true, button: true });
+  t.equal(`${label}: one box, app info on, and the name checkbox is there and OFF`,
+    await pjs(windowJs(DIALOG3)), { typed: 1, checks: [true, false], name: false, saysPublic: true });
+  await shoot(p, `signed-in-${phone ? 'phone' : 'desktop'}`);
+
+  const sendNow = () => pjs(`(async () => {
+    window.__bmbSent.length = 0;
+    const dlg = ${DIALOG3};
+    const ta = dlg.querySelector('textarea');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, 'e2e: signed-in report'); ta.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    [...dlg.querySelectorAll('button')].find((x) => /^Send$/.test(x.textContent.trim())).click();
+    for (let i = 0; i < 40 && !window.__bmbSent.length; i++) await new Promise((res) => setTimeout(res, 100));
+    await new Promise((r) => setTimeout(r, 400));
+    [...document.querySelectorAll('[role="dialog"] button')].find((x) => x.textContent.trim() === 'Done')?.click();
+    await new Promise((r) => setTimeout(r, 600));
+    return window.__bmbSent[0] ?? null;
+  })()`);
+  await pjs(STUB);
+  const unnamed = await sendNow();
+  t.equal(`${label}: not ticked, no name and no npub leave the browser`,
+    { sent: !!unnamed, named: /npub1|octocat/.test(unnamed ?? '') }, { sent: true, named: false });
+  t.equal(`${label}: the report opens again`, await openReport(pjs), true);
 
   const before = reqs.length;
   const opened0 = ws.opened.length;
   const sent0 = ws.sent.length;
-  const pressed = await pjs(`(async () => {
+  const ticked = await pjs(`(async () => {
     const dlg = ${DIALOG3};
-    const btn = [...dlg.querySelectorAll('button')].find((x) => /Use my Nostr profile/.test(x.textContent));
-    const r = btn.getBoundingClientRect();
-    btn.click();
+    const box = dlg.querySelector('[data-include-name]');
+    const startedOff = !box.checked;
+    const row = box.closest('label');
+    const r = row.getBoundingClientRect();
+    row.click();
     await new Promise((res) => setTimeout(res, 1500));
-    const input = dlg.querySelector('input[type="text"]');
-    const ir = input.getBoundingClientRect();
     const dr = dlg.getBoundingClientRect();
-    return { value: input.value, w: Math.round(r.width), h: Math.round(r.height),
-      inDialog: ir.left >= dr.left - 0.5 && ir.right <= dr.right + 0.5,
+    return { startedOff, on: box.checked, says: row.textContent, tall: r.height >= 44,
+      inDialog: r.left >= dr.left - 0.5 && r.right <= dr.right + 0.5 && dlg.scrollWidth <= dlg.clientWidth,
       pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
   })()`);
   const kind0After = reqs.slice(before).filter((f) => (f.kinds ?? []).includes(0) && (f.authors ?? []).includes(who.pk));
   const kind0Frames = ws.sent.slice(sent0).filter((f) => /"REQ"/.test(f) && /"kinds":\[[^\]]*\b0\b/.test(f) && f.includes(who.pk));
-  t.equal(`${label}: the button fills the box with ${who.profile ? '"Name (npub)", the name cleaned and cut' : 'the npub alone'}`,
-    pressed.value, senderFromProfile(who.npub, who.profile?.display_name));
-  t.equal(`${label}: ...and the press reads no profile from a relay (no kind:0 REQ sent, no socket opened)`,
+  const { says, ...rest } = ticked;
+  t.equal(`${label}: off again in a new window; a press anywhere on the line ticks it; 44 px tall, inside the card`,
+    rest, { startedOff: true, on: true, tall: true, inDialog: true, pageOverflow: 0 });
+  t.equal(`${label}: it says what becomes public, and beside what`, /public too, next to the app info/i.test(says) && says.includes(who.npub.slice(0, 8)) && (!who.profile || says.includes('octocat')), true);
+  t.equal(`${label}: ...and the tick reads no profile from a relay (no kind:0 REQ sent, no socket opened)`,
     { relay: kind0After.length, frames: kind0Frames.length, sockets: ws.opened.length - opened0 },
     { relay: 0, frames: 0, sockets: 0 });
-  t.equal(`${label}: (the frame watch works: the page sent frames before the press)`, sent0 > 0, true);
-  t.equal(`${label}: the button is at least 24×24, the box stays in the card, and the page does not scroll sideways`,
-    { target: pressed.w >= 24 && pressed.h >= 24, inDialog: pressed.inDialog, overflow: pressed.pageOverflow },
-    { target: true, inDialog: true, overflow: 0 });
+  t.equal(`${label}: (the frame watch works: the page sent frames before the tick)`, sent0 > 0, true);
 
-  await pjs(STUB);
-  await pjs(`(async () => {
-    const ta = (${DIALOG3}).querySelector('textarea');
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-    setter.call(ta, 'e2e: signed-in report'); ta.dispatchEvent(new Event('input', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 300));
-    return 1;
-  })()`);
-  const r = await (async () => {
-    const out = await pjs(`(async () => {
-      const dlg = ${DIALOG3};
-      [...dlg.querySelectorAll('button')].find((x) => /Send report/.test(x.textContent)).click();
-      for (let i = 0; i < 40 && !window.__bmbSent.length; i++) await new Promise((res) => setTimeout(res, 100));
-      return window.__bmbSent;
-    })()`);
-    return out;
-  })();
-  const f = r[0] ? filed(r[0]) : { error: 'nothing sent' };
-  t.equal(`${label}: the issue names the sender by npub`, !!f.sender && f.sender.includes(who.npub), true);
+  const named = await sendNow();
+  const f = named ? filed(named) : { error: 'nothing sent' };
+  t.equal(`${label}: the issue gets ${who.profile ? '"Name (npub)", the name cleaned and cut' : 'the npub alone'}`,
+    f.sender, senderFromProfile(who.npub, who.profile?.display_name));
   t.equal(`${label}: ...inside a fence`, !!f.body && /npub1|octocat|<img/.test(outsideFences(f.body)), false);
   await b.close();
 }
