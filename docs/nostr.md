@@ -13,7 +13,7 @@ Core rules live in [`../CLAUDE.md`](../CLAUDE.md); this file holds the reasoning
 - **Favorites (kind:10333, no `d` tag)** — shared cross-app list, one plain replaceable event per pubkey; see Favorites and [the spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites.md). The three addresses it replaced (kind:30078 `d:podcast:favorites` and `d:podcast:favorites:items`, kind:30003 `d:boostmebitch:favorites`) are read-only, for the one-time migration.
 - **NIP-51 mutes (kind:10000)** — public p-tags, plus a private half in `content` that is **NIP-04 *or* NIP-44 *or* plaintext**, decided per event by `classifyMuteContent`. See Mutes.
 - **Spark backup (kind:30078, `d:boostmebitch:wallet:spark`)** — NIP-44 v2 encrypted-to-self mnemonic; best-effort silent restore, failures swallowed.
-- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON: `railPref` and `favPrivacy`. Read before each send ("Nostr settings" below). `lib/nostr/settings-backup.ts`.
+- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON: `favPrivacy`, and a `railPref` from before 2027-01-01 that is carried as it stands. Read before each send ("Nostr settings" below). `lib/nostr/settings-backup.ts`.
 - **NWC backup (kind:30078, `d:boostmebitch:wallet:nwc`)** — NIP-44 encrypted-to-self `{ uri }`, **opt-in only**. Restored into the sealed store (`saveNwcUri`: the string in IndexedDB `bmb-keys`, its SHA-256 in `bmb:nwc_id`) when this device has none, and not while the account owes the backup's delete (`bmb:nwc_backup_owed:<npub>`, docs/wallets.md). `lib/nostr/wallet-backup.ts`.
 
 NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` and `nip44.{en,de}crypt` (private mutes use whichever the event is written in; wallet backup is always NIP-44). No DMs, no reactions. **kind:3 contacts** are read + written, but only for Follows — on demand when a follow button renders, never in `loadProfile`; `signEvent` already covers it. **Past 849 follows, no REMOTE signer can sign one at all** — a kind:3 is the user's whole list in one event, and nostr-tools hits NIP-44's 65535-byte plaintext ceiling before any relay is contacted, so the fault is on this side of the wire and no signer can change it. `sizedBy` (`lib/nostr/bunker.ts`) refuses the request up front and `<FollowButton>` says so with the count; see the follow-list section in [`signers.md`](signers.md).
@@ -34,7 +34,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 **`resolvePublishRelays(identity)`** (`lib/nostr/relays.ts`) is the single source of truth for publish targets: `bmb:relays` override, else NIP-65 write relays **unioned with `DEFAULT_RELAYS`**, capped at 20. The union (not write-relays-*instead-of*) is deliberate — a user whose write relays are all dead/AUTH-gated was getting "published to 0/N relays" on a boost that paid. A manual override is used as-is.
 
-**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and it is read for the add notes 8334 too; "The queue on your other devices"), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for the queue, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
+**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and it is read for the add notes 8334 too; "The queue on your other devices"), and the quiet records of streamed sats (3369, since 2027-01-01; [`value-playback.md`](value-playback.md)), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for the queue, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
 
 - **Never put it in `DEFAULT_RELAYS`.** Its policy (ReedBTC/onlyboosts, `relay/policy/policy.py`) refuses ordinary notes, reposts, clips, playlists and our zap receipts, and it would take a reply to a podcast note and keep it as a boost. Favorites (10333) do not go there either, until Reed has looked at the new format.
 - **It gets the note FIRST, and every other relay after it** (Chad, 2026-12-21: "can we send it to that relay first and then the others are sent after"; `sendBoostNote`, boost-relay.ts). "After" is: it took the note, refused it, could not be reached, or `BOOST_FIRST_WAIT_MS` (500 ms) went by. So it can delay the others and never stop them. Boost notes only: no other event has an order.
@@ -61,7 +61,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 - **A post that it missed while it was down is not sent there later.** The other relays have it.
 - Pins: `check:ownrelay`, `e2e:ownrelay` (against a stand-in, or against its real rules in Docker), and `e2e:sitestamp` with `ALPHA=1` for the two modals. **No test may reach the real relay.**
 
-**A person's lists on the app's own relay** (`lib/nostr/own-list.ts`; Chad, 2026-12-31: "But shouldn't we be saving all of the users data?"): the favorites (10333), the settings (30078 `boostmebitch:settings`, and the site's own on alpha), and on alpha the place in an episode, the bookmarks and the queue. `readList` is the ONE read of all of them. Two groups that do not wait for each other: the relays of the list, and this one.
+**A person's lists on the app's own relay** (`lib/nostr/own-list.ts`; Chad, 2026-12-31: "But shouldn't we be saving all of the users data?"): the favorites (10333), the settings (30078 `boostmebitch:settings`, and the site's own), and on alpha the place in an episode, the bookmarks and the queue. `readList` is the ONE read of all of them. Two groups that do not wait for each other: the relays of the list, and this one.
 
 - **The newest version of both groups wins, in each read.** A save goes to both at once and counts as saved when one relay took it, this one included: in an outage it is the only one.
 - **"There is no list" from this relay alone is no answer.** It is never counted in `answered`, so it never starts a new list. On 2026-11-18 a sign-in put 2 favorites in the place of 81, because one relay said "none".
@@ -2626,7 +2626,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
-| ✓ The first boost with a wallet (not with "Don't post"), a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
+| ✓ A favorites privacy choice (the wallet too until 2027-01-01; now it is in the site's note, below) | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
 | A page load that finds an older copy of the favorites list on a relay (alpha) | nothing: the newest signed event goes to that relay again ("An older copy on a relay") | — | no; the relays of the list hold it already | nothing sent; a console line says why |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
@@ -2643,7 +2643,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
-| ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
+| ✓ A changed setting, while "My settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:<site>` (`alpha`, `beta` or `www`), NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A clip bookmark made or removed, while the switch "Sync my bookmarks" is on (off until the person turns it on) | the bookmarks, kind 30078 `boostmebitch:bookmarks`, NIP-44 encrypted ("Clip bookmarks on your other devices" below) | no: only a signer that answers by itself can turn it on. Two requests 10 s after the last change, one for each list that another device wrote | the switch, with one line that says what goes out | the change waits on the device and My clips says so; two in a row stop the switch |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR, under "Copies on Nostr", offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
@@ -2713,8 +2713,8 @@ settings page"). Two switches stop what the app sends AND reads by itself, each 
   Else the change waits. **The row says "not on Nostr yet" from the change until a relay has it**,
   so its text must be true while a send is on its way too. A
   load with nothing to send keeps the fast read, because a new device's favorites wait for it.
-- **A boost with "Don't post" starts no send** (`boostWrites`, `stays`): the wallet that it paid from is
-  marked and kept, and goes out in the note of the next change that is no such boost, or when the switch
+- **A boost with "Don't post" starts no send** (`boostWrites`, `stays`; on a site with a note of its own, so
+  everywhere since 2027-01-01, `held` of that note does this): the wallet that it paid from is marked and kept, and goes out in the note of the next change that is no such boost, or when the switch
   comes on. The row says "not on Nostr yet" for it too. Without the mark a page load would put the old
   wallet back; with a mark that sends, "Don't post" would post an event.
 - **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes
@@ -2730,7 +2730,7 @@ settings page"). Two switches stop what the app sends AND reads by itself, each 
   answers through the clipboard and a decrypt has no shape to check, so digits or a signed event from
   before can be read as the answer. The change then waits, as after a no.
 - **The signer opens each copy once** (`storage.settingsCopy`: the id, the date and the content of the
-  newest one this device sent or opened). So a wallet change costs a remote signer or Amber two
+  newest one this device sent or opened). So a favorites choice costs a remote signer or Amber two
   requests, encrypt and sign, and a third one first, the decrypt, only when another device wrote the
   copy since. A page load still asks these two nothing (`unattendedDecryptOk`). Amber gets its own 60 s
   for that decrypt (`amberTrip`), a remote signer 30 s (`bunkerApproval`).
@@ -2769,13 +2769,14 @@ a refused boost note). A refusal is asked once: the remote signer's "approval pe
 (`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
 banner, and a refusal it reads as final ends at once.
 
-### The settings of a site (ALPHA ONLY)
+### The settings of a site
 
 Chad, 2026-12-25: *"all the alpha settings to sync across devices, beta to sync across devices, and then www
 to sync across devices. So that way if I'm testing something, it doesn't affect the main version of the app."*
-**One note per site**: kind 30078, d `boostmebitch:settings:alpha` at the user's pubkey. `beta` and `www` (Boost
-Me Buddy is `www` too) follow by a name more in `SYNCED_SITES` (`lib/beta.ts`). Off that list nothing of this
-runs: no listener, no read, no text on the screen. Which key syncs is the table in
+**One note per site**: kind 30078, d `boostmebitch:settings:<site>` at the user's pubkey: `alpha`, `beta` or `www`.
+Boost Me Buddy is `www` too, so a person who uses both has one note for the two. Alpha has it since 2026-12-25, beta
+and www since 2027-01-01, after Chad tested it on alpha. `SYNCED_SITES` (`lib/beta.ts`) is the one switch: off that
+list nothing of this runs, no listener, no read, no text on the screen. Which key syncs is the table in
 [`storage.md`](storage.md). The switch is "App settings"; there is no second one.
 
 `lib/nostr/site-settings.ts` holds the rules (pure, `check:sitesettings`), `site-settings-note.ts` the note and
@@ -2859,7 +2860,7 @@ together; with "Sync my queue" on, and ten changes of the queue beside four sitt
 `day` and `queue`).
 
 **The shared note on such a site.** `boostmebitch:settings` still carries the favorites choice, with every rule of
-the section above. Its `railPref` is the one of the other sites: not applied, not changed, and carried as it stands
+the section above. Its `railPref` is the last wallet from before the site's own note: not applied, not changed, and carried as it stands
 (`SETTINGS_SITE` in `settings-backup.ts`). REMOVE FROM NOSTR beside "App settings" empties the site's note and leaves
 the shared one, and says so. Another device that finds it empty, also one that is new here, sends nothing for that: the note fills again with
 the next change of a setting, or when the switch comes on.
@@ -2874,13 +2875,20 @@ its text says so.
 Chad, 2026-12-25: *"I was listening to Homegrown Hits on my phone in the car, and I hit pause, and now
 I'm at my Mac Mini, and it would be cool to go to boostmebitch.com and pick back up on that. Not sync
 across all episodes or whatever, just sync what you're currently listening to."* Part of #471. One item
-and its place, no list, no history, no PLAYED marks. No button and no "Continue" window: the player bar
-holds the item, PAUSED, as after a reload. The switch is "Keep my place on my other devices" on "Nostr
-settings", per account and per device, **off until it is turned on**. Everything is behind `IS_ALPHA`
-(`lib/beta.ts`): on beta and the main site nothing shows, reads, writes or signs.
+and its place, no list, no history, no PLAYED marks. The switch is "Keep my place on my other devices" on
+"Nostr settings", per account and per device, **off until it is turned on**. **`PLACE_SYNC_SITES` in `lib/beta.ts` is the one
+switch: alpha only.** On beta and the main site nothing shows, reads, writes or signs.
+
+**The app ASKS before it takes the other device's item.** Chad, 2027-01-01: *"since we're saving that like
+current playback position, when I switch devices, could we have a pop-up show up saying you were listening
+to this on a different device, and do you want to pick back up with that episode?"* Until then the item
+came into the player by itself, paused. **Never after a plain reload or reopen on the same device**: there
+the bar holds the item, PAUSED, with no question (Chad, 2026-12-22, of a Continue button: *"I hate that.
+Can't the user just hit play?"*). "The pop-up" below has the rules.
 
 `lib/now-sync.ts` holds the rules (pure, `check:nowsync`), `lib/nostr/now-playing.ts` the note and the
-signer, `lib/now-sync-run.ts` the part beside the player. `e2e:nowsync` runs two devices of one account.
+signer, `lib/now-sync-run.ts` the part beside the player, `components/other-device-card.tsx` the pop-up.
+`e2e:nowsync` runs two devices of one account.
 
 **The note.** Kind 30078, d `boostmebitch:now-playing` at the user's pubkey (not per brand, as the
 settings backup), content NIP-44 to the person's own key:
@@ -2894,11 +2902,11 @@ app knows, so they can move to a shared kind once PC20-Nostr has a spec for it.
 
 **Which device is newer: the time of the last LISTENING.**
 - `bmb:heard` is what this device played last (5 s of real playback, a clip does not count). Opening the
-  app, a restore and a take-over write no listening and send nothing. After a take-over the record is the
-  other device's, with ITS time.
+  app, a restore, the pop-up and a PICK UP write no listening and send nothing. After a PICK UP the record is
+  the other device's, with ITS time, until 5 s have played here.
 - **Never "further on wins".** A person who went back on purpose listened later, so the earlier place
-  wins, and `takePosition` writes it past the rewind guard of `lib/resume-position.ts`: that guard is
-  about a playhead that nobody moved.
+  is the one asked about, and `takePosition` writes it past the rewind guard of `lib/resume-position.ts`:
+  that guard is about a playhead that nobody moved.
 - **The event's `created_at` IS the time of the listening**, so a relay refuses an older place by itself
   (NIP-01), also from a device that was offline for a day.
 - A time more than 10 minutes ahead is a wrong clock: it is ignored, and nothing is sent over it, because
@@ -2913,13 +2921,46 @@ that hides, and an item 30 s after the last note write at once. A note that fail
 is in front again, if nothing newer is there.
 
 **When it reads.** At the start, after the device's own item is on screen, and when the app comes to
-the front. It takes the item over only while nothing plays, no window is open, and the person has not
-moved the playhead or picked something since the read began. **The full-screen player is not a window
-here**: it is the player, and while it blocked the take-over, a ▶ there made the old place the newest
-one. A window over it (a boost) still blocks, until the next return to the front, and so does the
-full-screen player of a live show, whose chat can hold a message that is not sent. The same item on both devices moves only its place. The old
-item keeps its own place in `bmb:resume`. A note that this device sent or opened (`bmb:now_copy`), or that is
+the front. It asks only while nothing plays and the person has not moved the playhead or picked
+something since the read began. A note that this device sent or opened (`bmb:now_copy`), or that is
 older than its own listening, is not opened: a return with nothing new costs the signer nothing.
+
+**The pop-up.** A small dark window in the middle of the screen with a yellow line around it, over a dimmed
+page: the art (88 px) beside the episode, the show and "Left off at 27:25 on another device", and under them
+PICK BACK UP, the one yellow fill, and CANCEL. It is a `<ModalShell>`. Chad chose its weight on 2027-01-01 in
+two steps. A card on the player bar was too quiet: *"it needs to be a little more obvious because … it blends
+in with the site"*. A full yellow pop-up with large art was too loud: *"i like that but its a bit large and in
+your face"*. The middle of the screen, the dimmed page and the line make it stand out, not its size.
+With 200% text on a phone of 375 x 667 the art goes, so the place stays in sight. On a smaller screen and in
+landscape the words scroll at 200%; up to 150% all fits. The buttons are always in sight.
+- **It opens by itself, so it must take no tap that was meant for the page.** It waits for 0.7 s with no
+  touch, key or wheel (5 s while a text field has the focus), and until no window and no menu is open and no text stands unsent in a box (a chat message). The
+  full-screen player is no reason to wait, it opens over it (Chad: *"it should just be like right in the middle
+  of the screen"*). It does not open on the settings and admin pages. Its buttons, Esc and the press beside it
+  answer only after 0.6 s, and the focus is on the card, not on a button (`focusCard`), so an Enter or a Space
+  that was on its way answers nothing.
+- **It can come late.** Mostly 2 to 4 s after the app opened; up to half a minute when the signer must wake
+  up first or no relay answers the first time. When it opens it looks again (`openOffer`): somebody who
+  plays, or moved the playhead, since the read began is not asked.
+- **Before an answer nothing changes**: not the player, not `bmb:resume` or `bmb:heard`, and no event goes
+  out, also not the copy of the note to a relay that is behind (`repairNowPlaying`). Only the opened note
+  is kept (`bmb:now_copy`), so the signer is not asked again.
+- **PICK UP plays at once** (`pickUp`). The item is read from its feed BEFORE the pop-up opens, because an
+  iPhone gives sound only to a `play()` in the task of the tap. An item that cannot be read gets no pop-up.
+  The same item on both devices moves only its place, and that is rendered BEFORE the play (`flushSync`), as a
+  jump that waits for it (`requestSeek(t, true)`). **Nothing is heard until the jump has worked** (ui.md, "A jump
+  is done when the element says `seeked`").
+  Another item leaves the old one its place in `bmb:resume`. For streaming sats the tap is a press on ▶.
+- **CANCEL marks that one note, and so do Esc and a press beside the pop-up** (`kept` in `bmb:now_copy`): it is not asked about again, also not
+  after a reload. The next note has no mark, so a later listening over there asks again.
+- **▶ on the lock screen is a no too**, once the pop-up is open. Before that it is only a person who is busy:
+  the question is dropped with no mark. A sign-out, another account and the switch turned off take it away with
+  no mark.
+- **No pop-up when there is nothing to choose** (`worthAsking`): the item ended there with nothing after
+  it, or this device holds the same item less than 15 s away. The same song is never a choice: it starts
+  at 0:00 on each device.
+- **Known limit:** the note does not say which device wrote it. A sign-out takes this device's own
+  record away, so after a new sign-in on the same device the pop-up can ask about what was heard here.
 
 **Which signer.** The switch is the person's yes for this one event, so `testSigner` runs when it is
 pressed: the three requests two times, the first with time for a person to approve, the second faster
@@ -2941,11 +2982,10 @@ waits for it (`signerReady`), and gives up with no strike when it does not come.
 **What is not synced:** a live show, and a feed that Podcast Index does not know by its guid, whose address can be
 private. Such an item still counts as this device's listening, so an older note does not push it out. A
 song comes back alone and at 0:00 (docs/ui.md, "A resume keeps the list"), and this device's own list
-for it stays. A list that does not hold the taken item goes, as when a person picks another item: a
-shuffle that waited here is lost when the other device listened to something else later.
+for it stays. A list that does not hold the item goes at PICK UP, as when a person picks another item.
 
-**Streaming sats stay on the device where the listening was.** A take-over changes a paused item, as a
-reload does, and the payment code is not touched (`check:nowsync` refuses an import of it here).
+**Streaming sats stay on the device where the listening was.** The pop-up changes nothing, PICK UP is a
+press on ▶, and the payment code is not touched (`check:nowsync` refuses an import of it here).
 
 **Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
 the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
@@ -3091,7 +3131,7 @@ under the account's own at sign-in while the switch is on; without it, only an e
 **Relays:** the person's publish relays, with nos.lol, relay.primal.net and relay.ditto.pub. They are the same on each device, so the devices always
 meet on them. Never a relay of coinos.io.
 
-**relay.onlyboosts.social is one of them too, for kinds 32334 and 8334 only** (Chad, 2026-12-25, 20:19, to
+**relay.onlyboosts.social is one of them too, of the queue's kinds for 32334 and 8334 only** (Chad, 2026-12-25, 20:19, to
 "Do you want to let the queue use Reed's relay?": *"Yes"*). Its policy refuses a kind that it does not know,
 until Reed allows it, and on a read it only answers "none".
 

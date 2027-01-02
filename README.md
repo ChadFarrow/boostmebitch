@@ -264,7 +264,7 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 
 **Where the control lives.** The `≋ STREAM` button on the show header, the episode detail page and the fullscreen player all open the *same* show-scoped setting (`useStreamPanel`); the wallet modal renders the same component at **global** scope, above the streamed log. There is no per-episode setting.
 
-**Rate resolution: per-show override → global → off.** At show scope "no opinion" and "explicitly off" are different states — off means *never stream this show* and outranks a global rate raised later. Both halves are made visible: a pinned-off show says so and offers "Follow my default instead", and the global switch's off-state copy degrades to *"Off by default — but N show(s) you turned on individually still stream."*
+**Rate resolution: what the show has → global → off.** A show's switch, pick and two numbers are four settings, each by itself, and only a switch turns streaming on or off. "Use default amounts" fills both numbers in. At show scope "no opinion" and "explicitly off" are different states — off means *never stream this show* and outranks a global rate raised later. Both halves are made visible: a show with its own ON or OFF says so and offers the switch in Settings again, and the global switch's off-state copy degrades to *"Off by default — but N show(s) you turned on individually still stream."*
 
 **How it charges.**
 
@@ -405,7 +405,7 @@ We emit the boostagram in TLV `7629169` only — never a separate `696969` sende
 wss://relay.damus.io · wss://relay.primal.net · wss://nos.lol · wss://relay.fountain.fm
 ```
 
-Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts (and, on alpha, for the synced queue), and to `wss://chadf.nostr1.com`, the owner's relay, which takes whitelisted keys only. The first one gets the note before all the others, which follow when it answers or after 500 ms. Both are beside that set: they are not counted. A `bmb:relays` override leaves them out for a note signed with your own key.
+Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts (and, on alpha, for the synced queue and the records of streamed sats), and to `wss://chadf.nostr1.com`, the owner's relay, which takes whitelisted keys only. The first one gets the note before all the others, which follow when it answers or after 500 ms. Both are beside that set: they are not counted. A `bmb:relays` override leaves them out for a note signed with your own key.
 
 ### The note's picture (`/api/og/boost.png`)
 

@@ -19,7 +19,7 @@
 // types). The parts between them (the engine, the disk, the signer, the relays) are `e2e:streamrecord`.
 import { readFileSync } from 'node:fs';
 import {
-  maySignNow, NOT_THESE_RELAYS, quietRecord, readSiteRecordAsk, readWaitingRecord, relayRefused, relayRefusesKind, SITE_RECORD_MAX_MSAT,
+  maySignNow, NOT_IN_THE_LIST, quietRecord, readSiteRecordAsk, readWaitingRecord, relayRefused, relayRefusesKind, SITE_RECORD_MAX_MSAT,
   siteRecordAsk, siteRecordFacts, stricterRecord, tooMany, WAITING_MAX, WAITING_MAX_AGE_SEC,
 } from '../lib/nostr/quiet-record.ts';
 import { boostSentence, landingUrl, paidPlaces, streamSentence } from '../lib/util.ts';
@@ -157,7 +157,7 @@ for (const [said, no] of [['blocked: kinds not supported', true], ['kinds not su
   check(`"${said}": ${no ? 'not asked again in this session' : 'no refusal'}`, relayRefused(said), no);
 }
 check('one bad event is no refusal of the kind', ['invalid: bad event id', 'invalid: created_at is too old', 'invalid: unknown kind', 'blocked: kinds not supported', 'kinds not supported', 'rate-limited: slow down', ''].map(relayRefusesKind), [false, false, true, true, true, false, false]);
-check('two relays never get one', NOT_THESE_RELAYS, ['relay.onlyboosts.social', 'relay.wavlake.com']);
+check('two relays are never in the list of a record', NOT_IN_THE_LIST, ['relay.onlyboosts.social', 'relay.wavlake.com']);
 const many = Array.from({ length: WAITING_MAX + 2 }, (_, i) => ({ id: `r${i}`, at: 1000 + i }));
 check('too many wait: the oldest go', tooMany(many, 1200), ['r1', 'r0']);
 check('one waits too long', tooMany([{ id: 'old', at: 0 }, { id: 'new', at: 10 }], WAITING_MAX_AGE_SEC + 5), ['old']);

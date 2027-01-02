@@ -23,15 +23,16 @@ import { fetchRemoteItemParent } from '../live-played';
 import { episodeAnsweredMissing, guidAnsweredMissing, resolveEpisodeByGuid, resolvePodcastByGuid } from '../podcast-meta';
 import { randomId, streamSentence } from '../util';
 import { siteLandingUrl } from './boost-notes';
+import { bare, BOOST_NOTE_RELAY } from './boost-relay';
 import { askSignerOnce, isRemoteSignerError } from './bunker';
 import { ownSend } from './own-relay';
-import { publishSignedEvent, signAndPublish, SignStoppedError, WrongSignerError, type PublishedNote } from './publish';
+import { publishSignedEvent, signAndPublish, SignStoppedError, WrongSignerError, type PublishedNote, type PublishSend } from './publish';
 import { signerIsThere, signerKind } from './quiet-signer';
 import { DEFAULT_RELAYS, resolvePublishRelays } from './relays';
 import { activeNostr, waitForListSigner } from './signer';
 import type { NostrIdentity } from './auth';
 import {
-  maySignNow, NOT_THESE_RELAYS, PERSON_MS, QUIET_RECORD_KIND, quietRecord, relayRefused, relayRefusesKind, siteRecordAsk,
+  maySignNow, NOT_IN_THE_LIST, PERSON_MS, QUIET_RECORD_KIND, quietRecord, relayRefused, relayRefusesKind, siteRecordAsk,
   stricterRecord, tooMany, type QuietFacts, type QuietPayment, type RecordAs, type SignedRecord, type WaitingRecord,
 } from './quiet-record';
 
@@ -120,9 +121,29 @@ function run(): void {
 /** Null: the app's own relays, for a record of the site. Any list of the listener would point to them. */
 function relaysFor(identity: NostrIdentity | null): string[] {
   return (identity ? resolvePublishRelays(identity) : DEFAULT_RELAYS).filter((r) => {
-    try { return !refusing.has(r) && !NOT_THESE_RELAYS.includes(new URL(r).hostname); } catch { return false; }
+    try { return !refusing.has(r) && !NOT_IN_THE_LIST.includes(new URL(r).hostname); } catch { return false; }
   });
 }
+
+/**
+ * To `relays`, and to `relay.onlyboosts.social` BESIDE them (Chad, 2027-01-01: that relay takes this kind
+ * since then, and nothing on onlyboosts.social shows one as a boost).
+ *
+ * Nobody waits for it and its answer counts nowhere, so a limit there (120 an hour for one key, and the
+ * site's key signs for all listeners), a "no" or a silence stops no record. It is never in `refusing`:
+ * its "blocked" can be about one show. A record that it alone took still waits for the others.
+ *
+ * A list that the person wrote by hand (`bmb:relays`) is the whole list, as with a boost note, and
+ * that is what keeps a test on its local relay. A record of the site never reads that list.
+ */
+const sendRecord = (relays: string[], as: 'self' | 'site'): PublishSend => (pool, signed) => {
+  const results = pool.publish(relays, signed);
+  const exact = as === 'self' ? storage.relays.get() : null;
+  if (!exact || exact.some((r) => bare(r) === BOOST_NOTE_RELAY)) {
+    pool.publish([BOOST_NOTE_RELAY], signed)[0]?.catch((e: unknown) => console.info(`[3369] ${BOOST_NOTE_RELAY} did not take the record:`, e instanceof Error ? e.message : e));
+  }
+  return results;
+};
 
 async function flush(): Promise<void> {
   // The limits are for the device, so also for what waits for an account that signed out.
@@ -138,7 +159,7 @@ async function flush(): Promise<void> {
     if (record.as !== as) { storage.streamRecords.take(id); continue; }
     const relays = relaysFor(as === 'self' ? identity : null);
     if (!relays.length) return;
-    const go = record.signed ? sent(id, await publishSignedEvent(record.signed, relays, 'all', undefined, ownSend()))
+    const go = record.signed ? sent(id, await publishSignedEvent(record.signed, relays, 'all', sendRecord(relays, record.as), ownSend()))
       : await (as === 'self' ? signOne : signBySite)(id, record, relays);
     if (!go) return;
   }
@@ -217,7 +238,7 @@ async function signBySite(id: string, record: WaitingRecord, relays: string[]): 
   if (!storage.streamRecords.take(id) || !event || event.kind !== QUIET_RECORD_KIND) return true;
   if (account() !== record.npub || recordAs(record.npub) !== 'site') return true;
   storage.streamRecords.set(id, { ...record, signed: event });
-  return sent(id, await publishSignedEvent(event, relays, 'all', undefined, ownSend()));
+  return sent(id, await publishSignedEvent(event, relays, 'all', sendRecord(relays, 'site'), ownSend()));
 }
 
 /** Sign one and send it. False: stop here, the rest waits. */
@@ -251,7 +272,7 @@ async function signOne(id: string, record: WaitingRecord, relays: string[]): Pro
     storage.streamRecords.set(id, { ...record, signed });
   };
   try {
-    return sent(id, await askSignerOnce(() => signAndPublish(template, relays, { owner: pubkey, signal: AbortSignal.timeout(SIGN_MS), beforePublish, own: ownSend() })));
+    return sent(id, await askSignerOnce(() => signAndPublish(template, relays, { owner: pubkey, signal: AbortSignal.timeout(SIGN_MS), beforePublish, send: sendRecord(relays, 'self'), own: ownSend() })));
   } catch (e) {
     if (signature) return false;
     // A remote signer's own words are a bare string; every other failure there is the line's.

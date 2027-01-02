@@ -58,7 +58,7 @@ const MAY = {
   'lib/nostr/favorites.ts': 'kind 10333, the favorites',
   'lib/nostr/favorites-hydrator.ts': 'the repair of older copies of the favorites',
   'lib/nostr/settings-backup.ts': "kind 30078, `boostmebitch:settings`, and the removal of the site's own",
-  'lib/nostr/site-settings-note.ts': 'kind 30078, `boostmebitch:settings:alpha`',
+  'lib/nostr/site-settings-note.ts': 'kind 30078, `boostmebitch:settings:<site>`',
   'lib/nostr/bookmark-list.ts': 'kind 30078, `boostmebitch:bookmarks`',
   'lib/nostr/now-playing.ts': 'kind 30078, `boostmebitch:now-playing`',
   'lib/nostr/queue-list.ts': 'kind 32334, Up Next',
@@ -70,6 +70,7 @@ const MAY = {
   'lib/nostr/profile.ts': 'the names in an outage come from the read index',
   'app/privacy/page.tsx': 'says it',
   'app/llms.txt/route.ts': 'says it',
+  'lib/site-features.ts': 'says whether a site has it, not its address',
 };
 const files = {};
 for (const dir of ['app', 'components', 'lib', 'services/nostr-index/src']) {
