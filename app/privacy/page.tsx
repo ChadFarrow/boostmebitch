@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { IS_ALPHA, OWN_RELAY, SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
+import { IS_ALPHA, OWN_RELAY, PLACE_SYNC, SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
 import { BRAND, BRANDS } from '@/lib/brand';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '@/lib/nostr-playlists-flag';
 
@@ -172,6 +172,15 @@ export default function PrivacyPage() {
           For My settings, REMOVE FROM NOSTR under “Copies on Nostr” replaces the copy with an
           empty one.{SETTINGS_SITE && ' Your choice about your favorites stays there, and so can the name of the wallet that you used last with an older version of the app.'}
         </p>
+        {PLACE_SYNC && (
+          <p>
+            “My place in an episode”, also there, is off until you turn it on. Then the app saves
+            what you listen to, and where you are in it, about every two minutes while you listen.
+            Your other devices with the switch on ask you before they pick it up, also on another
+            site of ours with the same account. Others cannot read it, but they can see when you
+            listen. With the switch off, REMOVE FROM NOSTR replaces the last one with an empty one.
+          </p>
+        )}
         <p>
           The Spark wallet backup has a switch there too. Off: this device sends no backup. A
           backup that is on Nostr already stays, and still opens your wallet. After the app has

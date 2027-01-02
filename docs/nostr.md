@@ -2642,9 +2642,9 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
 
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
-| ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
+| ✓ Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ A changed setting, while "My settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:<site>` (`alpha`, `beta` or `www`), NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
-| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A clip bookmark made or removed, while the switch "Sync my bookmarks" is on (off until the person turns it on) | the bookmarks, kind 30078 `boostmebitch:bookmarks`, NIP-44 encrypted ("Clip bookmarks on your other devices" below) | no: only a signer that answers by itself can turn it on. Two requests 10 s after the last change, one for each list that another device wrote | the switch, with one line that says what goes out | the change waits on the device and My clips says so; two in a row stop the switch |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR, under "Copies on Nostr", offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A change of Up Next, while the switch "My queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
@@ -2870,14 +2870,15 @@ the next change of a setting, or when the switch comes on.
 a microtask later: at once, it found nobody signed in and left the last person's settings. RESET TO DEFAULTS is a change like any other here, so it reaches the other devices, and
 its text says so.
 
-### Now playing on another device (ALPHA ONLY)
+### Now playing on another device
 
 Chad, 2026-12-25: *"I was listening to Homegrown Hits on my phone in the car, and I hit pause, and now
 I'm at my Mac Mini, and it would be cool to go to boostmebitch.com and pick back up on that. Not sync
 across all episodes or whatever, just sync what you're currently listening to."* Part of #471. One item
 and its place, no list, no history, no PLAYED marks. The switch is "Keep my place on my other devices" on
 "Nostr settings", per account and per device, **off until it is turned on**. **`PLACE_SYNC_SITES` in `lib/beta.ts` is the one
-switch: alpha only.** On beta and the main site nothing shows, reads, writes or signs.
+switch: every site since 2027-01-02**, after Chad's test on his iPhone and his Mac on alpha. Off that list nothing
+shows, reads, writes or signs. All sites share the one note, so alpha and the main site are two devices too.
 
 **The app ASKS before it takes the other device's item.** Chad, 2027-01-01: *"since we're saving that like
 current playback position, when I switch devices, could we have a pop-up show up saying you were listening

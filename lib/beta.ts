@@ -60,11 +60,11 @@ export const SETTINGS_SITE: string | null = SYNCED_SITES.includes(SITE) ? SITE :
 
 /**
  * "Keep my place on my other devices": the note, its switch on Settings › Nostr and the card that
- * asks (docs/nostr.md, "Now playing on another device"). THIS LIST IS THE ONE SWITCH. ALPHA ONLY
- * for now: `'beta'` or `'www'` here turns it on there, and Boost Me Buddy, which has no stage, is
- * `'www'` too. Off the list nothing of it shows, reads, writes or signs.
+ * asks (docs/nostr.md, "Now playing on another device"): every site. THIS LIST IS THE ONE SWITCH: a
+ * name taken out turns it off there, and then nothing of it shows, reads, writes or signs. Boost Me
+ * Buddy, which has no stage, is `'www'` too. The person's own switch is off until they turn it on.
  */
-const PLACE_SYNC_SITES: readonly string[] = ['alpha'];
+const PLACE_SYNC_SITES: readonly string[] = ['alpha', 'beta', 'www'];
 export const PLACE_SYNC: boolean = PLACE_SYNC_SITES.includes(SITE);
 
 /**

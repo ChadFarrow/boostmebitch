@@ -403,7 +403,7 @@ interface AppState {
    *  `takePosition` just saved. Nothing happens while something plays. */
   revealTaken: (item: QueueItem) => void;
   /**
-   * An account signs out, or another one signs in, on alpha: with "Keep my place on my other
+   * An account signs out, or another one signs in: with "Keep my place on my other
    * devices" on, its item leaves the player and the disk (while it plays, the disk only).
    * What still plays is not the next person's listening (`heardForeign`).
    */

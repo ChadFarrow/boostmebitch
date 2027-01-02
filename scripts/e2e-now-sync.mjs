@@ -1,12 +1,12 @@
-// "Keep my place on my other devices" (alpha only): two devices of one person, a phone (390 px)
+// "Keep my place on my other devices": two devices of one person, a phone (390 px)
 // and a computer (1280 px), with one throwaway key behind a NIP-46 signer on this machine
 // (docs/nostr.md, "Now playing on another device").
 //
 // Usage:
-//   NEXT_PUBLIC_ALPHA=1 npm run build && npm run e2e:server -- start -p 4010 -H 127.0.0.1
+//   npm run build && npm run e2e:server -- start -p 4010 -H 127.0.0.1
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:nowsync
 //   ONLY=pause,back runs those sections, so parts can run beside each other; SHOTS=<dir> also
-//   writes the pictures. ONLY=notalpha wants a build WITHOUT the flag.
+//   writes the pictures. Any build will do, every site has it.
 //
 // `sats` has a stand-in wallet that pays nobody.
 // It counts what each device asks of the signer: a page that finds nothing new asks nothing.
@@ -650,15 +650,6 @@ async function world(section) {
         t.equal('the first play() is in the task of the tap, with its file', [first?.press, first?.active, first?.src], [true, true, true]);
         t.ok('nothing of it was refused', (await js('window.__plays')).every((p) => p.said !== 'NotAllowedError'), JSON.stringify(await js('window.__plays')));
       } finally { await kit.close(); }
-    },
-    async notalpha() {
-      console.log('\nnotalpha: a build without the flag');
-      const me = person(); await phone.setup(me); plant(me, 2, 640, now()); reads = 0; arrived = [];
-      await phone.play(1, 700); await phone.listen(); await phone.pause(); await phone.front(); await wait(3000);
-      t.equal('no read, no request, no note, and no record on disk', [reads, phone.s.calls.length, arrived.length, await phone.k(), await phone.heard()], [0, 0, 0, 1, null]);
-      t.equal('no card, and no place for one', [await phone.asks(), await phone.js(`document.querySelectorAll('[data-other-device-said]').length`)], [-1, 0]);
-      await phone.settings();
-      t.equal('no switch', await phone.row(), null);
     },
   };
   const from = Date.now();

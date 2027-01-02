@@ -144,7 +144,7 @@ eq('the start and the tail are those of lib/resume-position.ts',
   [Number(/RESUME_MIN_SEC = (\d+)/.exec(resume)?.[1]), Number(/TAIL_SEC = (\d+)/.exec(resume)?.[1])], [START_SEC, TAIL_SEC]);
 const run = src('lib/now-sync-run.ts');
 const fn = (name) => run.slice(run.indexOf(`function ${name}(`)).split('\n}\n')[0];
-eq('on alpha only, by one list', /PLACE_SYNC_SITES: readonly string\[\] = \['alpha'\];\nexport const PLACE_SYNC: boolean = PLACE_SYNC_SITES\.includes\(SITE\);/.test(src('lib/beta.ts')), true);
+eq('on every site, by one list', /PLACE_SYNC_SITES: readonly string\[\] = \['alpha', 'beta', 'www'\];\nexport const PLACE_SYNC: boolean = PLACE_SYNC_SITES\.includes\(SITE\);/.test(src('lib/beta.ts')), true);
 eq('off that list the player is not watched', /if \(!PLACE_SYNC\) return;/.test(fn('startNowSync')), true);
 eq('...and nothing is written', /if \(!PLACE_SYNC \|\| !listening\) return;/.test(fn('noteHeard')), true);
 eq('off it no switch reads as on', /if \(!PLACE_SYNC \|\| kind === 'amber'\) return 'cannot';/.test(src('lib/nostr/now-playing.ts')), true);
