@@ -2923,13 +2923,11 @@ an hour, 60 requests to the signer. Two minutes is then the most that a person h
 that hides, and an item 30 s after the last note write at once. A note that failed goes out when the app
 is in front again, if nothing newer is there.
 
-**How much that is** (measured 2027-01-02): 30 notes in an hour of one episode, 36 with a pause every 5 minutes, 51 with
-songs of 3.5 minutes, 60 at the most. A note is 0.7 to 0.8 KB. The app's own relay takes 120 an hour from one person. Its
-software, with its real rules in a container with the memory and the CPU of the server, took the notes of 1,000 listeners
-with an answer in 60 ms; at about 4,000 its CPU was full and an answer took 0.5 to 2 s. **Three limits come before that:**
-400 open pages at the same time (each page holds one socket, with the switch on or off), 600 events an hour from one
-internet address (20 listeners behind one), and 300 new people a day. Past each one that relay says no or is not there.
-The note goes to the other relays, the place still moves, and the person sees nothing.
+**How much that is** (measured 2027-01-02, usual listening): 30 notes in an hour of one episode, 36 with a pause every 5
+minutes, 51 with songs of 3.5 minutes. That is no limit of the code: a person who pauses or skips every half minute sends
+more. A note is 0.7 to 0.8 KB. The app's own relay takes 120 an hour from one person, and counts all events of one internet
+address too (`server/relay/policy.py` in the repo of that server). Past a limit, or with that relay full, it says no or is not
+there: the note goes to the other relays, the place still moves, and the person sees nothing.
 
 **When it reads.** At the start, after the device's own item is on screen, and when the app comes to
 the front. It asks only while nothing plays and the person has not moved the playhead or picked
