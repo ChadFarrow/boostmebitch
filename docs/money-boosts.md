@@ -29,6 +29,33 @@ A Podcasting 2.0 PLAYLIST is that case. Its rows are `<podcast:remoteItem>` refe
 
 Where a playlist row's real block comes from is the other half, and it is server-side: see *Whose value block pays a playlist row* in [`feeds.md`](feeds.md).
 
+## A BoostBox record has two addresses: `url` is the feed, `boost_link` is our page
+
+bLIP-10 names both: `url` is the "RSS feed URL of podcast", and `boost_link` the "App specific URL
+containing route to podcast, episode, and timestamp at time of boost". Until 2027-01-02 the record held
+the feed address in `boost_link` and had no `url`.
+
+- **Never the page alone: with no `url` there is no `boost_link`** (`buildPayload`). Because of the old
+  form, BoostBox's reader takes `boost_link` for the FEED when a record has no `url`, and remembers it under
+  the show's guid. With neither field it finds the feed by that guid. This is the case for a song of a
+  playlist that waited in the queue (`ownShowOf` has no address) and for a Nostr-only playlist. They can have
+  a link when that reader no longer falls back.
+- **`url` is the boostagram's own** (`boostagramFeedUrl`, below). `boost_link` is `boostPageUrl`
+  (`lib/util.ts`), which builds the address with the SHARE button's `showShareUrl`, at `BRAND.origin`: the
+  site that took the boost, never the preview or the home-network address that the page was opened at.
+- **The link is the item of `feed_guid` and `item_guid`, at the boostagram's `ts`.** For a song inside a
+  show that is the show's episode at that second, where the listener was; the song is in `remote_*`. A song
+  from a playlist links to its own album, because the playlist's feed does not hold the item.
+- **No good page, no `boost_link`.** A guid is missing, Podcast Index does not hold the item, the stream is
+  on Nostr only, or the feed was opened by its own address, which can be private. A copy with feed id 0 (a
+  download, a favorite) no longer knows, so it gets none either. The refusals are those of `paidPlaces`.
+- **No second** for a live item (as the SHARE button has it), for BOOST ALL (`ts: 0`), and for streamed
+  sats that are sent from a record on the disk, which does not say if the item was live.
+- **The keysend TLV has no `boost_link`**: about 140 bytes in an onion that every hop shares
+  (`BOOSTAGRAM_MAX`). So it is `sendBoost`'s required `boostLink`, beside `feedGuid` (redirect invariant 9).
+
+`check:boostlink` pins the record and the page, `e2e:valuetotal` sections 3 to 7 the real presses.
+
 ## A boostagram's `url` is an RSS address (`boostagramFeedUrl`)
 
 Every boostagram builder writes `url` through `boostagramFeedUrl(podcast)` (`lib/util.ts`): the

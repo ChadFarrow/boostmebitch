@@ -7120,24 +7120,28 @@ export function feeNote(
  * always wins. A caller that passes only `{ podcastGuid }` (the boost notes,
  * `/live`) never reaches this branch, so no feed URL goes into a signed note.
  * Pinned by `check:playlistrss`.
+ *
+ * `origin` is for a link that leaves with a payment (`boostPageUrl`): it names
+ * the site, and not the preview or the home-network address of this page.
  */
 export function showShareUrl(
   show: Pick<Podcast, 'podcastGuid' | 'medium' | 'url'> | undefined,
   episodeGuid?: string,
   startSec?: number,
+  origin: string | undefined = typeof window === 'undefined' ? undefined : window.location.origin,
 ): string | null {
-  if (typeof window === 'undefined') return null;
+  if (!origin) return null;
   const podcastGuid = show?.podcastGuid;
   if (!podcastGuid) {
     // A Nostr-only playlist is shared by its naddr, which is its `url`.
     const naddr = show && !episodeGuid && isPlaylistMedium(show) && isNostrPlaylistRef(show.url) ? show.url!.trim() : null;
     const feedUrl = naddr ?? (show && !episodeGuid && isPlaylistMedium(show) ? httpUrl(show.url) : null);
     if (!feedUrl) return null;
-    const url = new URL('/', window.location.origin);
+    const url = new URL('/', origin);
     url.searchParams.set('playlist', feedUrl);
     return url.toString();
   }
-  const url = new URL('/', window.location.origin);
+  const url = new URL('/', origin);
   url.searchParams.set(showLinkParam(show), podcastGuid);
   if (episodeGuid) url.searchParams.set('episode', episodeGuid);
   if (episodeGuid && startSec !== undefined && Number.isFinite(startSec) && startSec > 0) {
@@ -7407,9 +7411,41 @@ export function syncPairOf(item: QueueItem): { feedGuid: string; itemGuid: strin
 }
 
 /** Was the feed that holds this item opened by its own address (a negative id)? It can be private. */
-function openedByAddress({ episode, podcast }: QueueItem): boolean {
+function openedByAddress({ episode, podcast }: {
+  episode: Pick<Episode, 'feedId' | 'podcastGuid'>;
+  podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'medium' | 'isPreview'>;
+}): boolean {
   const { containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
   return episode.feedId < 0 || (containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
+}
+
+/**
+ * This app's own page of what was boosted: `boost_link` of a BoostBox record (bLIP-10: "App specific
+ * URL containing route to podcast, episode, and timestamp at time of boost"). Undefined: no good page,
+ * and the record then has no such field. `origin` is `BRAND.origin`; `atSec` is the boostagram's `ts`.
+ *
+ * **The record is public, so this refuses what `paidPlaces` refuses:** a feed that was opened by its
+ * own address can be private, and a copy (feed id 0) no longer knows. A row that `/api/playlist` built
+ * has no feed id either, but its guids came from a public list. No feed `url` is ever handed on,
+ * because `showShareUrl` links a playlist without a guid by it.
+ *
+ * A song on a playlist links to its own feed: the playlist's feed does not hold the item. A song
+ * INSIDE an episode is not known here, on purpose: the link is the episode that was played, the same
+ * pair as the record's `feed_guid` and `item_guid`. Pinned by `check:boostlink`.
+ */
+export function boostPageUrl(
+  origin: string,
+  podcast: Pick<Podcast, 'id' | 'podcastGuid' | 'medium' | 'isPreview'>,
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid' | 'unresolved' | 'liveStatus'> | null | undefined,
+  atSec: number,
+): string | undefined {
+  const link = (feedGuid: string | undefined, medium: string | undefined, itemGuid?: string, sec?: number) =>
+    (feedGuid && showShareUrl({ podcastGuid: feedGuid, medium }, itemGuid, sec, origin)) || undefined;
+  if (!episode) return podcast.id > 0 && !podcast.isPreview ? link(podcast.podcastGuid, podcast.medium) : undefined;
+  const { feedGuid, containerIsParent } = downloadParentFeed({ podcastGuid: episode.podcastGuid || undefined }, podcast);
+  const indexed = episode.feedId > 0 || (builtByPlaylistRoute(episode) && !episode.unresolved);
+  if (!episode.guid || !indexed || openedByAddress({ episode, podcast })) return undefined;
+  return link(feedGuid, containerIsParent ? podcast.medium : undefined, episode.guid, episode.liveStatus ? undefined : atSec);
 }
 
 /** What one streamed payment was for, and where it was heard, by guid and by name. */
