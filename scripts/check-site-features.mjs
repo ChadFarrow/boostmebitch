@@ -55,6 +55,7 @@ const SITE_VALUES = {
 
 /** A file that asks which site this is, and for which features (ids of the list) or what else. */
 const FILES = {
+  'app/api/community-playlists/collect/route.ts': { for: ['found-playlists'] },
   'app/api/nostr/stream-record-sign/route.ts': { for: ['streamed-record'] },
   'components/clips/clip-bookmarks.tsx': { for: ['bookmark-sync'] },
   'components/nostr-auth/nostr-settings.tsx': { for: ['queue-sync', 'bookmark-sync', 'streamed-record'] },
@@ -62,6 +63,7 @@ const FILES = {
   'components/settings/settings-page.tsx': { for: ['streamed-record'] },
   'components/settings/wallet-group.tsx': { for: ['did-not-arrive'] },
   'components/streaming-settings.tsx': { for: ['stream-no-name'] },
+  'lib/admin-gate.ts': { for: ['found-playlists'] },
   'lib/bookmark-sync-run.ts': { for: ['bookmark-sync'] },
   'lib/clip-bookmarks.ts': { for: ['bookmark-sync'] },
   'lib/nostr-send.ts': { for: ['nostr-choice'] },
