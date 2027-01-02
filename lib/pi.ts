@@ -33,7 +33,7 @@ import { resolveRemoteItemFromRss } from './musicl-resolver';
 import { safeFetch } from './safe-fetch';
 import { readCappedText, readPrefixThenScan, MAX_BODY_BYTES } from './capped-body';
 import { escapeHtmlAttr, safeUrlAttr } from './safe-url-attr';
-import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace, windowsKey } from './util';
+import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace, untitledFeedName, windowsKey } from './util';
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, isRenumberedAlbum, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, renumberedAlbum, type RedirectHop } from './moved-feeds';
@@ -3135,7 +3135,7 @@ function previewPodcastFromChannel(rssUrl: string, channelXml: string): Podcast 
   const channelImage = channelRssImage ?? channelItunesImage;
   return {
     id: -fnvHash(rssUrl),
-    title: extractText(channelXml, 'title') || rssUrl,
+    title: extractText(channelXml, 'title') || untitledFeedName(rssUrl),
     author: extractText(channelXml, 'itunes:author') ?? extractText(channelXml, 'managingEditor'),
     description: extractText(channelXml, 'description'),
     image: channelImage,

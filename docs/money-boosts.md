@@ -40,7 +40,7 @@ the feed address in `boost_link` and had no `url`.
   the show's guid. With neither field it finds the feed by that guid. This is the case for a song of a
   playlist that waited in the queue (`ownShowOf` has no address) and for a Nostr-only playlist. They can have
   a link when that reader no longer falls back.
-- **`url` is the boostagram's own** (`boostagramFeedUrl`, below). `boost_link` is `boostPageUrl`
+- **`url` is the boostagram's own** (`boostagramFeedUrl`, below), so a feed that can be private has neither field. `boost_link` is `boostPageUrl`
   (`lib/util.ts`), which builds the address with the SHARE button's `showShareUrl`, at `BRAND.origin`: the
   site that took the boost, never the preview or the home-network address that the page was opened at.
 - **The link is the item of `feed_guid` and `item_guid`, at the boostagram's `ts`.** For a song inside a
@@ -56,14 +56,33 @@ the feed address in `boost_link` and had no `url`.
 
 `check:boostlink` pins the record and the page, `e2e:valuetotal` sections 3 to 7 the real presses.
 
-## A boostagram's `url` is an RSS address (`boostagramFeedUrl`)
+## A boostagram's `url` is a PUBLIC RSS address, or absent (`boostagramFeedUrl`)
 
-Every boostagram builder writes `url` through `boostagramFeedUrl(podcast)` (`lib/util.ts`): the
-container's feed URL, or nothing for a Nostr-only playlist, whose `url` is an `naddr1…` (docs/feeds.md,
-"Nostr-only playlists"). Receivers (Helipad, the aggregators) read the field as a feed to open, so an
-naddr there is a string no feed reader can use. Five builders: the boost modal, the three in
-`boost-all-modal.tsx`, and the streaming payer. Nothing else about the payment changes: the row pays
+Every boostagram builder writes `url` through `boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX)`
+(`lib/util.ts`): the container's feed URL, or nothing in two cases. Five builders: the boost modal, the
+three in `boost-all-modal.tsx`, and the streaming payer.
+
+- **A feed that was opened by its own address sends none** (Chad, 2027-01-02: "leave it out"). It can be a
+  members' feed, and that address is the listener's key (docs/security.md, `looksPrivate`). Until then it
+  went to every payee in the TLV and in the BoostBox record, which others keep and pass on. The address
+  goes out only when Podcast Index lists the feed: a positive id and no `isPreview`. Podcast Index matches
+  the whole address, so a public feed with a key behind it (`?auth=…`) is a different feed there.
+- **The cost: a public feed that Podcast Index does not list sends none either**, because nothing here tells
+  the two apart. So does a copy with feed id 0. The show's title and the guids that are known still go out.
+- **A playlist that this app serves keeps its address** (`COMMUNITY_FEED_PREFIX`): its id is negative too,
+  and the address is public.
+- **A feed with no title is called by its host** (`untitledFeedName`), never by its address: the title is in
+  both records (`podcast`, `feed_title`) and in a boost note.
+- **A Nostr-only playlist sends none**: its `url` is an `naddr1…` (docs/feeds.md, "Nostr-only playlists").
+  Receivers (Helipad, the aggregators) read the field as a feed to open.
+
+`check:boostlink` section 4 pins the address, `e2e:valuetotal` section 11 a real press, and `e2e:streamrecord`
+(`closed`) streamed sats. Nothing else about the payment changes: the row pays
 its own value block (`payableValue`), and the container has no value block to fall back to.
+
+**`feedID` and `itemID` are ids of Podcast Index, or absent** (`boostFeedId`, `boostItemId`). This app
+makes an id itself for a feed or an episode that it read from RSS, for a song on a playlist (all below 0)
+and for a live stream that is on Nostr only (above 0). Such an id names nothing at a receiver. Inside the app that id stays what it was. `check:boostlink` section 5.
 
 ## A `fee` is inside the split, not on top of it — and why 45 renders as 44.6%
 
@@ -113,7 +132,7 @@ The `⚡ BOOST N TRACKS` button on each episode row (`components/lists.tsx`) ope
 **Per-track payment loop (`BoostAllModal.go()`):**
 
 1. **Two legs per track, both through `payableSplit`.** Each track sends `floor(sats × remotePercentage / 100)` to its own recipients (the artists) — a DERIVED share, so the typed amount's 100-sat minimum says nothing about whether it reaches every payee. The remainder fires as a SEPARATE host-share leg to `episode.value` (or `podcast.value`) immediately after, **per-track, not aggregated**. Both legs carry the same `remote_feed_guid`/`remote_item_guid` so the host's Helipad can correlate which track triggered each share. Default `remotePercentage` = 100 (no host leg).
-2. **Boostagram shape.** Primary fields (`podcast`, `feedID`, `episode`, `episode_guid`) = HOST episode; `remote_feed_guid`/`remote_item_guid` = the TRACK. Mirrors `BoostModal` so recipient artists see the listener's host context, not mangled track-as-podcast metadata. **`feedID` is `boostFeedId(podcast, episode)` in every builder** (both modals, streaming): absent when the show's id is not known (0 — a `/downloads` row or a queued playlist track), and absent for a show rebuilt from a legacy playlist row under the PLAYLIST's id (a queue or history entry saved before 2026-12-10). On a playlist page the show IS the playlist on purpose, and `feedID` names it (`check:downloads`, `e2e:playlisttrackids` section 5).
+2. **Boostagram shape.** Primary fields (`podcast`, `feedID`, `episode`, `episode_guid`) = HOST episode; `remote_feed_guid`/`remote_item_guid` = the TRACK. Mirrors `BoostModal` so recipient artists see the listener's host context, not mangled track-as-podcast metadata. **`feedID` is `boostFeedId(podcast, episode)` in every builder** (both modals, streaming): absent when the show's id is not known (0 — a `/downloads` row or a queued playlist track) or is made in this app (below 0), and absent for a show rebuilt from a legacy playlist row under the PLAYLIST's id (a queue or history entry saved before 2026-12-10). On a playlist page the show IS the playlist on purpose, and `feedID` names it when Podcast Index holds the playlist (`check:downloads`, `e2e:playlisttrackids` section 5).
 3. **Each successful leg logs its own `StoredBoost`** to `bmb:boosts:<npub>`.
 4. **StrictMode guard.** `cancelled.current` is **reset to `false` on mount AND set to `true` on unmount**. Without the mount-side reset, dev StrictMode's mount → unmount → mount leaves it stuck at `true` and the loop bails on the first iteration with no Lightning traffic at all.
 5. **Confetti when at least half of the sats were paid** (`boostCelebrates`), and a track is ✓ only when ALL its legs paid: "A boost that did not pay everyone", below.

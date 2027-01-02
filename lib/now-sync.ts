@@ -1,4 +1,4 @@
-// "Keep my place on my other devices" (alpha only): which device listened last, what goes
+// "Keep my place on my other devices": which device listened last, what goes
 // out, and when. Pure and import-free, so `npm run check:nowsync` runs these functions and
 // not a copy. The reads, the signer and the player are in `lib/nostr/now-playing.ts` and
 // `lib/now-sync-run.ts`. The whole design: docs/nostr.md, "Now playing on another device".

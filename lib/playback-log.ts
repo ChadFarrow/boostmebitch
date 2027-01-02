@@ -30,6 +30,8 @@ import type { Episode } from './types';
 // of item and of list, whole seconds (its place, the age of that place), seconds from the
 // load and from the press, the number of presses, and `held` (a live show stayed out).
 //
+// `sync.again`: the look for a newer place of another device tries again, and why, in one word.
+//
 // PAYMENT LINES share the ring (Chad, 2026-11-20: two reports of failed boosts
 // that carried no payment trace, when the cause was a node that had stopped
 // answering). `pay.run` per `sendBoost` run, `pay.leg` per leg that did NOT

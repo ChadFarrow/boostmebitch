@@ -50,7 +50,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 **The app's own relay is `OWN_RELAY` (`lib/beta.ts`), `wss://relay.boostmebitch.com`** (Chad, 2026-12-31: "I want a relay so I do t have to rely on primal and others."). The app still sends everything to the relays above. This one is there so that the app goes on working when Primal, Damus, nos.lol and Fountain are all down. Its code is `lib/nostr/own-relay.ts`; its rules are in the repo chadf-server (`server/relay/policy.py`).
 
-- **`OWN_RELAY_SITES` in `lib/beta.ts` is the one switch, and every site is on it** (Chad, 2027-01-01, after days of tests on alpha: "can we set up WWW to start sending stuff to this relay"). Boost Me Buddy counts as `'www'`, so its privacy page names an address of the other brand, and says why. The privacy page and `/llms.txt` name the relay only where the switch is on, and a kind or a list only where that site has it: clips, records of streamed sats, bookmarks, the queue and the place are on alpha only, and a playlist goes to Nostr only with its own switch.
+- **`OWN_RELAY_SITES` in `lib/beta.ts` is the one switch, and every site is on it** (Chad, 2027-01-01, after days of tests on alpha: "can we set up WWW to start sending stuff to this relay"). Boost Me Buddy counts as `'www'`, so its privacy page names an address of the other brand, and says why. The privacy page and `/llms.txt` name the relay only where the switch is on, and a kind or a list only where that site has it: clips, records of streamed sats, bookmarks and the queue are on alpha only, and a playlist goes to Nostr only with its own switch.
 - **Its socket is the first one that a page opens, and a connect to it may take 7 s** (`openOwnFirst`, `pool.ts`). Chrome holds each new socket of a tab back by up to 5 s when many of its sockets failed: after 16 failed ones the next opened after 1.7 to 4.8 s (2026-12-31). In an outage the other relays fail at each read, and nostr-tools gives up after 4.4 s. So the one relay that worked was late: a page showed no boost and no like, and a like was not sent. Against the real rules of the relay all 4 full runs of `e2e:outage` were red, and none before had shown it, because the clock of that test ran ten times too fast for Chrome's own. **The socket of a remote signer is held back in the same way**: in an outage it can take 8 s after a page load until the signer is there. A press before that waits for it (`lateSigner`, [`signers.md`](signers.md), "A press waits for a signer that is on its way").
 - **It stands BESIDE the list of relays, never in it.** It takes podcast events of this app only, so in `DEFAULT_RELAYS` it would refuse most of what the app sends, and each refusal would count as a relay that failed. A caller that names its relays and a `bmb:relays` override send it nothing and ask it nothing (`ownRelay`). A NIP-65 list or a link that names it adds no second copy, and its "none" is no answer there either (`besideOwn`, relays.ts).
 - **What goes there: boost notes and their receipts, a person's lists, and what a person posts about a podcast** (the next two sections). Each kind comes by a line of its own at its publish, and `check:ownrelay` holds the list of the files that may do it. **No wallet backup goes there** (Chad, 2026-12-31: "Yes exclude the wallets for now"); the relay refuses them too.
@@ -61,7 +61,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 - **A post that it missed while it was down is not sent there later.** The other relays have it.
 - Pins: `check:ownrelay`, `e2e:ownrelay` (against a stand-in, or against its real rules in Docker), and `e2e:sitestamp` for the two modals. **No test may reach the real relay.**
 
-**A person's lists on the app's own relay** (`lib/nostr/own-list.ts`; Chad, 2026-12-31: "But shouldn't we be saving all of the users data?"): the favorites (10333), the settings (30078 `boostmebitch:settings`, and the site's own), and on alpha the place in an episode, the bookmarks and the queue. `readList` is the ONE read of all of them. Two groups that do not wait for each other: the relays of the list, and this one.
+**A person's lists on the app's own relay** (`lib/nostr/own-list.ts`; Chad, 2026-12-31: "But shouldn't we be saving all of the users data?"): the favorites (10333), the settings (30078 `boostmebitch:settings`, and the site's own), the place in an episode, and on alpha the bookmarks and the queue. `readList` is the ONE read of all of them. Two groups that do not wait for each other: the relays of the list, and this one.
 
 - **The newest version of both groups wins, in each read.** A save goes to both at once and counts as saved when one relay took it, this one included: in an outage it is the only one.
 - **"There is no list" from this relay alone is no answer.** It is never counted in `answered`, so it never starts a new list. On 2026-11-18 a sign-in put 2 favorites in the place of 81, because one relay said "none".
@@ -2642,9 +2642,9 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
 
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
-| ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
+| ✓ Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ A changed setting, while "My settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:<site>` (`alpha`, `beta` or `www`), NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
-| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A clip bookmark made or removed, while the switch "Sync my bookmarks" is on (off until the person turns it on) | the bookmarks, kind 30078 `boostmebitch:bookmarks`, NIP-44 encrypted ("Clip bookmarks on your other devices" below) | no: only a signer that answers by itself can turn it on. Two requests 10 s after the last change, one for each list that another device wrote | the switch, with one line that says what goes out | the change waits on the device and My clips says so; two in a row stop the switch |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR, under "Copies on Nostr", offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A change of Up Next, while the switch "My queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
@@ -2870,14 +2870,17 @@ the next change of a setting, or when the switch comes on.
 a microtask later: at once, it found nobody signed in and left the last person's settings. RESET TO DEFAULTS is a change like any other here, so it reaches the other devices, and
 its text says so.
 
-### Now playing on another device (ALPHA ONLY)
+### Now playing on another device
 
 Chad, 2026-12-25: *"I was listening to Homegrown Hits on my phone in the car, and I hit pause, and now
 I'm at my Mac Mini, and it would be cool to go to boostmebitch.com and pick back up on that. Not sync
 across all episodes or whatever, just sync what you're currently listening to."* Part of #471. One item
 and its place, no list, no history, no PLAYED marks. The switch is "Keep my place on my other devices" on
-"Nostr settings", per account and per device, **off until it is turned on**. **`PLACE_SYNC_SITES` in `lib/beta.ts` is the one
-switch: alpha only.** On beta and the main site nothing shows, reads, writes or signs.
+"Nostr settings" (the row says "My place in an episode"), **off until it is turned on**. It is a field of the site's
+settings note too: with "My settings" on, it comes on by itself on the person's other devices of that site whose signer
+answers by itself. **`PLACE_SYNC_SITES` in `lib/beta.ts` is the one
+switch: every site since 2027-01-02**, after Chad's test on his iPhone and his Mac on alpha. Off that list nothing
+shows, reads, writes or signs. All sites share the one note, so alpha and the main site are two devices too.
 
 **The app ASKS before it takes the other device's item.** Chad, 2027-01-01: *"since we're saving that like
 current playback position, when I switch devices, could we have a pop-up show up saying you were listening
@@ -2920,10 +2923,21 @@ an hour, 60 requests to the signer. Two minutes is then the most that a person h
 that hides, and an item 30 s after the last note write at once. A note that failed goes out when the app
 is in front again, if nothing newer is there.
 
+**How much that is** (measured 2027-01-02, usual listening): 30 notes in an hour of one episode, 36 with a pause every 5
+minutes, 51 with songs of 3.5 minutes. That is no limit of the code: a person who pauses or skips every half minute sends
+more. A note is 0.7 to 0.8 KB. The app's own relay takes 120 an hour from one person, and counts all events of one internet
+address too (`server/relay/policy.py` in the repo of that server). Past a limit, or with that relay full, it says no or is not
+there: the note goes to the other relays, the place still moves, and the person sees nothing.
+
 **When it reads.** At the start, after the device's own item is on screen, and when the app comes to
 the front. It asks only while nothing plays and the person has not moved the playhead or picked
 something since the read began. A note that this device sent or opened (`bmb:now_copy`), or that is
 older than its own listening, is not opened: a return with nothing new costs the signer nothing.
+One look for each return. **A phone that was locked has a dead link to a remote signer** (Chad, 2027-01-02:
+"when I unlocked it, it didn't sync back up"), and a request before that link is built again has no way back. So the
+look waits for `checkSignerLink({ join: true })` before it asks the signer, also when the rebuild is already at its
+`connect`. With no link, or no answer of a relay, the same look tries again after 4 s and 15 s. After a no, or a silence of
+a signer that is there, it does not. A request that went to a link which was replaced meanwhile is no strike.
 
 **The pop-up.** A small dark window in the middle of the screen with a yellow line around it, over a dimmed
 page: the art (88 px) beside the episode, the show and "Left off at 27:25 on another device", and under them

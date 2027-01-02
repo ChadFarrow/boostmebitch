@@ -104,6 +104,10 @@ function faults(src) {
   says.push(['app/privacy/page.tsx', /the relay itself asks a few other Nostr relays for newer versions\s+of the lists it keeps, and for deletions\./]);
   says.push(['app/privacy/page.tsx', /When too few relays answer, your browser asks our server for the public\s+profiles/]);
   if (/this app's own relay(?:(?!` : ''\}\n)[\s\S])*On this test site only/.test(src['app/llms.txt/route.ts'])) out.push('/llms.txt says that only a test site uses it');
+  // The place goes there on every site that has it (`PLACE_SYNC`), so no page may keep that for alpha.
+  for (const f of ['app/privacy/page.tsx', 'app/llms.txt/route.ts']) {
+    if (/IS_ALPHA (?:&&|\?) '[^']*place in an episode/.test(src[f]) || !/PLACE_SYNC (?:&&|\?) '[^']*place in an episode/.test(src[f])) out.push(`${f} does not say that the place goes there, by PLACE_SYNC`);
+  }
   for (const [f, words] of says) if (!words.test(src[f])) out.push(`${f} does not say it, or says it on every site`);
   // In an outage a name comes from the read index, so its key goes to our server. A mute can be private.
   if (!/fetchProfilesFor\(unresolved, undefined, \{ index: false \}\)/.test(src['components/nostr-auth/muted-accounts.tsx'])) out.push('the names of muted people are asked of the read index');
@@ -139,6 +143,8 @@ for (const [what, src] of [
   ['the bookmarks go over what is there', edit('lib/nostr/bookmark-list.ts', 'sendOverOwn(', 'ownSend(')],
   ['"removed" with the own relay alone', edit('lib/nostr/bookmark-list.ts', 'return assertRemoved(', 'return assertPublished(')],
   ['the privacy page says it on every site', edit('app/privacy/page.tsx', '{OWN_RELAY && (\n            <li>', '{true && (\n            <li>')],
+  ['the privacy page names the place on alpha only', edit('app/privacy/page.tsx', "{PLACE_SYNC && ', and, if you turned it on, your place", "{IS_ALPHA && ', and, if you turned it on, your place")],
+  ['...and /llms.txt too', edit('app/llms.txt/route.ts', "PLACE_SYNC ? ' and place", "IS_ALPHA ? ' and place")],
   ['the privacy page says "None of it is sent to us" beside it', edit('app/privacy/page.tsx', "{!OWN_RELAY && 'None", "{'None")],
   ['the short version says "no database of users" beside it', edit('app/privacy/page.tsx', "{!OWN_RELAY && 'There is no database", "{'There is no database")],
   ['Boost Me Buddy does not say why the address has another name', edit('app/privacy/page.tsx', "BRAND.id === 'buddy'", "BRAND.id === 'bmb'")],

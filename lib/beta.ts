@@ -12,8 +12,8 @@
 // the bug report. Each stage also keeps its own note of the person's settings
 // (`SETTINGS_SITE` below). Alpha does more: a page load sends the person's own favorites
 // list, unchanged, to relays with an older copy (`resendList`), and two switches,
-// off until the person turns them on, send the place and the queue to their other
-// devices (docs/nostr.md).
+// off until the person turns them on, send the queue and the clip bookmarks to their
+// other devices (docs/nostr.md).
 // A third switch, off too, makes a public record of each streamed payment (docs/value-playback.md).
 // One button of alpha does reach a recipient: "None" for the name on streamed sats, which
 // leaves the name out of the payment (docs/streaming.md). Every build obeys a stored one.
@@ -60,11 +60,11 @@ export const SETTINGS_SITE: string | null = SYNCED_SITES.includes(SITE) ? SITE :
 
 /**
  * "Keep my place on my other devices": the note, its switch on Settings › Nostr and the card that
- * asks (docs/nostr.md, "Now playing on another device"). THIS LIST IS THE ONE SWITCH. ALPHA ONLY
- * for now: `'beta'` or `'www'` here turns it on there, and Boost Me Buddy, which has no stage, is
- * `'www'` too. Off the list nothing of it shows, reads, writes or signs.
+ * asks (docs/nostr.md, "Now playing on another device"): every site. THIS LIST IS THE ONE SWITCH: a
+ * name taken out turns it off there, and then nothing of it shows, reads, writes or signs. Boost Me
+ * Buddy, which has no stage, is `'www'` too. The person's own switch is off until they turn it on.
  */
-const PLACE_SYNC_SITES: readonly string[] = ['alpha'];
+const PLACE_SYNC_SITES: readonly string[] = ['alpha', 'beta', 'www'];
 export const PLACE_SYNC: boolean = PLACE_SYNC_SITES.includes(SITE);
 
 /**

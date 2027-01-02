@@ -364,8 +364,8 @@ Podcasting 2.0 fields, plus Nostr-aware additions — drops into Helipad / Fount
 | `app_name` | `BRAND.wireName` | `"BoostMeBitch"` or `"BoostMeBuddy"` — the two deploys identify themselves separately on purpose |
 | `app_version` | hard-coded | `"0.1.0"` |
 | `podcast`, `episode` | feed / stream | `episode` omitted on show-level boosts |
-| `feedID`, `itemID` | Podcast Index | omitted on show-level boosts |
-| `url` | feed metadata | RSS feed URL (Helipad reads this) |
+| `feedID`, `itemID` | Podcast Index | its ids, or omitted when the app does not know them (a feed or an episode that it read from RSS, a song on a playlist, a Nostr-only live stream). `itemID` is also omitted on show-level boosts |
+| `url` | feed metadata | RSS feed URL (Helipad reads this). Omitted for a feed that was opened by its own address, which can be private |
 | `ts` | playback position | `0` on show-level / live boosts |
 | `value_msat`, `value_msat_total` | per-leg / total | both in millisats |
 | `message` | user input | optional |
@@ -405,7 +405,7 @@ We emit the boostagram in TLV `7629169` only — never a separate `696969` sende
 wss://relay.damus.io · wss://relay.primal.net · wss://nos.lol · wss://relay.fountain.fm
 ```
 
-Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts (and, on alpha, for the synced queue and the records of streamed sats), and to `wss://chadf.nostr1.com`, the owner's relay, which takes whitelisted keys only. The first one gets the note before all the others, which follow when it answers or after 500 ms. Your podcast posts, favorites and settings also go to `wss://relay.boostmebitch.com`, the app's own relay, which keeps the app at work when the big ones are down. All three are beside that set: they are not counted. A `bmb:relays` override leaves them out for what you sign with your own key.
+Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts (and, on alpha, for the synced queue and the records of streamed sats), and to `wss://chadf.nostr1.com`, the owner's relay, which takes whitelisted keys only. The first one gets the note before all the others, which follow when it answers or after 500 ms. Your podcast posts, favorites, settings and, if you turned it on, your place in an episode also go to `wss://relay.boostmebitch.com`, the app's own relay, which keeps the app at work when the big ones are down. All three are beside that set: they are not counted. A `bmb:relays` override leaves them out for what you sign with your own key.
 
 ### The note's picture (`/api/og/boost.png`)
 
