@@ -1,8 +1,8 @@
 'use client';
 
 // The now-playing note: one private event that says what this account listened to last, and
-// where in it, so the player of another device of the same person can hold it too. ALPHA ONLY
-// (`PLACE_SYNC`), and off until the person turns "Keep my place on my other devices" on.
+// where in it, so the player of another device of the same person can hold it too. On every
+// site (`PLACE_SYNC`), and off until the person turns "Keep my place on my other devices" on.
 // docs/nostr.md, "Now playing on another device".
 //
 //   - kind 30078 (NIP-78), d `boostmebitch:now-playing`, at the USER's pubkey. Not per brand,

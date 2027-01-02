@@ -1,6 +1,6 @@
 /**
- * A person's lists on the app's own relay (`OWN_RELAY`, own-relay.ts): the settings and the
- * favorites, and on alpha the bookmarks, the queue and the place in an episode.
+ * A person's lists on the app's own relay (`OWN_RELAY`, own-relay.ts): the settings, the
+ * favorites and the place in an episode, and on alpha the bookmarks and the queue.
  * docs/nostr.md, "The app's own relay".
  *
  * TWO GROUPS THAT DO NOT WAIT FOR EACH OTHER: the relays of the list, and this one. The newest

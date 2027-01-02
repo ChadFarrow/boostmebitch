@@ -74,11 +74,11 @@ function refuse(name, raw, kind) {
   process.exit(2);
 }
 
-/** `APP_URL`, else `fallback`, with no trailing slash; ends the process when it is not this machine. */
-export function localAppUrl(fallback) {
-  const raw = process.env.APP_URL || fallback;
+/** `APP_URL`, or the variable `name`, else `fallback`, with no trailing slash; ends the process when it is not this machine. */
+export function localAppUrl(fallback, name = 'APP_URL') {
+  const raw = process.env[name] || fallback;
   const url = localTarget(raw, 'app');
-  if (url === null) refuse('APP_URL', raw, 'app');
+  if (url === null) refuse(name, raw, 'app');
   return url;
 }
 

@@ -611,7 +611,7 @@ page has no recipients and cannot be boosted correctly. This app stores `value` 
 
 **The record keeps the id the episode was LISTED under (`episodeId`), because `id`
 is a money key, not a React key.** `/api/value-splits` and the streaming split cache
-look an episode up by it, and every boostagram carries it as `itemID`. The first
+look an episode up by it, and a boostagram carries it as `itemID` when Podcast Index gave it. The first
 version rebuilt `id` from the FEED id on the belief that only React read it.
 Measured on Homegrown Hits 149, which has twelve value time splits: the route
 answered all twelve for the real id and 404 for the feed id — and the 404 is cached

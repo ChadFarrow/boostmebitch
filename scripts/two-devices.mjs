@@ -87,7 +87,8 @@ export const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
 export const AU = `document.querySelector('${MINI_BAR} audio')`;
 export const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 
-/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. `wake`:
+/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending, deaf (dead
+ *  until the app connects again, as the link of a phone that slept). `wake`:
  *  awaited before the answer to `connect`, as a phone that must wake up. `refuse`: that answer is no. */
 export async function makeSigner(RELAY, p, time = REAL) {
   const sk = generateSecretKey(); const pk = getPublicKey(sk);
@@ -102,8 +103,10 @@ export async function makeSigner(RELAY, p, time = REAL) {
     if (msg[0] !== 'EVENT') return;
     let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
     const work = /^(sign_event|nip44_)/.test(q.method);
+    if (q.method === 'connect') s.connects = (s.connects ?? 0) + 1;
+    if (s.mode === 'deaf' && q.method === 'connect') s.mode = 'ok';
     if (work) s.calls.push(q.method);
-    if (s.mode === 'dead' || (work && s.mode === 'silent')) return;
+    if (s.mode === 'dead' || s.mode === 'deaf' || (work && s.mode === 'silent')) return;
     const a = { id: q.id };
     if (work && s.mode === 'no') a.error = 'user rejected';
     else if (work && s.mode === 'pending') a.error = 'permission denied';
@@ -123,9 +126,9 @@ export async function makeSigner(RELAY, p, time = REAL) {
 /**
  * One device. `answer(path, query, d, request)` answers an /api/ request: a value, null for a 404, a
  * number for that status, undefined for `{}` (a 503 under /api/nostr and /api/lightning). `source` runs first on each page. `time`: the
- * `worldTime()` that this device shares with the others of its world.
+ * `worldTime()` that this device shares with the others of its world. `app`: the site that it opens.
  */
-export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '', time = REAL }) {
+export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '', time = REAL, app = APP }) {
   const space = await browser.openSpace({ clock: time.clock });
   const page = await space.openTab();
   const { send, js, until, on, tap } = page;
@@ -145,7 +148,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
   await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
   await send('Emulation.setDeviceMetricsOverride', { width, height: width < 500 ? 844 : 800, deviceScaleFactor: 1, mobile: width < 500 });
   if (time.tabs) { // the first page of a tab has no clock yet
-    await send('Page.navigate', { url: `${APP}/llms.txt` });
+    await send('Page.navigate', { url: `${app}/llms.txt` });
     await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
     time.tabs.add(page);
   }
@@ -153,7 +156,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
     /** A device that `p` is signed in on, with nothing else in its storage but `extra`. */
     async setup(p, { kind = 'bunker', extra = {} } = {}) {
       d.p = p; d.s = await makeSigner(signerRelay, p, time); d.errors.length = 0;
-      await send('Page.navigate', { url: `${APP}/llms.txt` });
+      await send('Page.navigate', { url: `${app}/llms.txt` });
       await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
       const set = {
         'bmb:relays': JSON.stringify(relays), 'bmb:npub': p.npub, 'bmb:signer': kind, 'bmb:bunker': d.s.session,
@@ -164,7 +167,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
         for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);
       return d;
     },
-    async open(path = '/') { d.at = path; if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${APP}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
+    async open(path = '/') { d.at = path; if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${app}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
     hide: (hidden) => js(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${hidden ? 'hidden' : 'visible'}' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} }); document.dispatchEvent(new Event('visibilitychange')); return 1; })()`),
     /** The app was behind another one, and comes back. */
     async front() { await d.hide(true); await time.wait(5200); d.s.calls.length = 0; await d.hide(false); },

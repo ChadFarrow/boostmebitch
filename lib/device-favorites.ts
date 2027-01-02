@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { storage } from './storage';
 import type { DeviceFavorite, Podcast } from './types';
-import { feedUrlKey, fnvHash, httpUrl, isPlaylistMedium } from './util';
+import { feedUrlKey, fnvHash, httpUrl, isPlaylistMedium, untitledFeedName } from './util';
 
 /**
  * Playlists favorited ON THIS DEVICE until Podcast Index lists them — the favorite a playlist gets when
@@ -126,7 +126,7 @@ export function dropDeviceFavorite(npub: string | null, key: string): boolean {
 export function deviceFavoritePodcast(f: DeviceFavorite): Podcast {
   return {
     id: -fnvHash(f.feedUrl),
-    title: f.title || f.feedUrl,
+    title: f.title || untitledFeedName(f.feedUrl),
     url: f.feedUrl,
     isPreview: true,
     ...(f.author ? { author: f.author } : {}),
