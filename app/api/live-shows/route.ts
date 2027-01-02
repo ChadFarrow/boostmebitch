@@ -11,6 +11,7 @@ import {
   readLiveFeedRecord,
 } from '@/lib/pi';
 import { createBoundedCache } from '@/lib/bounded-cache';
+import { LIVE_ON_AIR_MS, LIVE_RECORD_MS } from '@/lib/live-feed-record';
 import { fetchPodpingLiveFeeds, podpingConfigured } from '@/lib/podping-live';
 import { HAND_LIVE_FEEDS, readKnownLiveFeeds } from '@/lib/live-feeds';
 import { piCouldNotAskStatus } from '@/lib/pi-error';
@@ -540,6 +541,8 @@ export async function GET(req: Request) {
     const needsPi = feedIds.filter((id) => !knownUrl.has(id));
     const { records: piByFeed, missing, failure } = await getLiveFeedRecords(
       needsPi, (ids, one) => mapLimit(ids, PI_FANOUT, one),
+      // A station of the hand-made list pays who its show's feed names (`ownRead`).
+      (id) => (ownFeeds.has(id) ? LIVE_ON_AIR_MS : LIVE_RECORD_MS),
     );
     // A PI 429/408 means we could not ask, not that there is nothing. What is known is served,
     // and when that is every show the answer is a whole one.

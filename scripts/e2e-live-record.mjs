@@ -70,7 +70,7 @@ globalThis.fetch = async (input) => {
   await new Promise((r) => setTimeout(r, 30)); // so that requests can meet
   if (w.refuse) return json({}, 429, { 'retry-after': w.refuse });
   if (at === '/episodes/live') return json({ items: [] });
-  if (at === '/podcasts/byfeedid' && id >= 990000) return json({ feed: {
+  if (at === '/podcasts/byfeedid' && (id >= 990000 || w.moved[id])) return json({ feed: {
     id, podcastGuid: '', title: 'Show ' + id, author: 'E2E', medium: 'podcast', url: w.moved[id] ?? 'https://old.e2e.example/' + id + '.xml', image: '', artwork: '',
     value: { model: { type: 'lightning', method: 'keysend' }, destinations: [{ name: 'Stale', type: 'node', address: ${JSON.stringify(STALE_PAYEE)}, split: 100 }] },
   } });
@@ -149,6 +149,15 @@ if (runs('api')) {
   t.equal('...for one call', await world({ later: MIN }), [P]);
   await mine(P);
   t.equal('...and none a minute later', await world(), []);
+  // A station of the hand-made list is no live item: its payee is the show's own block.
+  const O = 150842;
+  const channel = (to) => rss(O).replace('<item>', `${block('Host', to)}<item>`);
+  const station = async () => payee(await (await fetch(`${APP}/api/live-shows`)).json(), O);
+  await world({ moved: { [O]: urlOf(O) }, docs: { [urlOf(O)]: channel(node('b')) } });
+  const before = await station();
+  await world({ later: 16 * MIN, moved: { [O]: urlOf(O, 'new') }, docs: { [urlOf(O, 'new')]: channel(node('e')) } });
+  t.equal('a station of the shared list, whose show moved: after 15 minutes too', [before, await station()], [node('b'), node('e')]);
+  await world();
 
   console.log('\n3. Podcast Index refuses');
   const N = 990020;

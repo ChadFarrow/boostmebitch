@@ -166,6 +166,21 @@ console.log('\nA show that moved');
   await w.memory.get(7, LIVE_RECHECK_MS);
   equal('...only each 5 minutes', [w.asked.length, LIVE_RECHECK_MS], [3, 5 * MIN]);
 }
+{
+  const w = world();
+  await w.many([7, 8]);
+  w.now += LIVE_ON_AIR_MS + 1;
+  await w.memory.many([7, 8], (list, one) => mapLimit(list, PI_FANOUT, one), (id) => (id === 8 ? LIVE_ON_AIR_MS : LIVE_RECORD_MS));
+  equal('a caller may want a younger record for some', w.asked, [7, 8, 8]);
+  w.now += LIVE_ON_AIR_MS + 1;
+  w.answer = down;
+  for (let i = 0; i < 4; i++) { equal(`Podcast Index is down, minute ${i}: the old record serves`, (await w.memory.get(8, LIVE_ON_AIR_MS)).title, 'Show 8'); w.now += MIN; }
+  equal('...and that show is not asked about with every poll', w.asked.length, 4);
+  w.now += MIN;
+  w.answer = show;
+  await w.memory.get(8, LIVE_ON_AIR_MS);
+  equal('...only each 5 minutes', w.asked.length, 5);
+}
 
 console.log('\nHow long a refusal lasts');
 {
