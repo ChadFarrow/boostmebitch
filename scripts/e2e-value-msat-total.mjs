@@ -49,6 +49,9 @@
 //      listener PLAYED in `feed_guid` — the feed that holds its `item_guid` —
 //      and the song only in `remote_*`. And the TLV carries no key beyond the
 //      ones listed: its bytes ride in the keysend onion (BOOSTAGRAM_MAX).
+//      Every record of sections 3 to 7 has the show's feed in `url`, and in
+//      `boost_link` the page of the episode at the SITE of this build, never
+//      at APP_URL: with the second of the press, and with none in BOOST ALL.
 //   6. A STREAMING settle in the same window: its BoostBox record names the
 //      show's feed in `feed_guid` too. Its `value_msat_total` stays the
 //      settle's own sats — streaming's total is a separate decision (redirect
@@ -89,6 +92,7 @@ const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr
 const ITEM = 'f7cb78c5-c90b-4ace-a6a3-4b6ef01f9d9b'; // Open Range
 const FIRST_TRACK_FEED = '93007b6c-2093-5ddb-9b5f-7226c93d67e0'; // the 33–353 s window's remote feed
 const INSIDE_FIRST_WINDOW = 45;
+const SITES = { BoostMeBitch: 'https://www.boostmebitch.com', BoostMeBuddy: 'https://www.boostmebuddy.com' };
 const TYPED_MSAT = 100 * 1000;
 const LNADDR = 'e2e@pay.example.invalid';
 
@@ -117,6 +121,21 @@ function silentWav(seconds) {
 }
 const AUDIO = silentWav(7740);
 const MAX_CHUNK = 2 * 1024 * 1024;
+
+/** The two addresses of a BoostBox record: the feed of the show, and the app's page of its episode
+ *  at a second between `from` and `to` (none: no second in the link). */
+function addresses(records, { feed, item, feedUrl, from, to }) {
+  const isFeed = (u) => (feedUrl ? u === feedUrl : /^https?:\/\//.test(u ?? '') && !u.includes('/?'));
+  t.ok('...url is the show\'s feed', records.length > 0 && records.every((r) => isFeed(r.url)), JSON.stringify(records.map((r) => r.url)));
+  t.ok(`...boost_link is the episode's page on this build's site${from === undefined ? ', with no second' : `, at a second from ${from} to ${to}`}`,
+    records.length > 0 && records.every((r) => {
+      if (!URL.canParse(r.boost_link ?? '')) return false;
+      const { origin, pathname, searchParams: q } = new URL(r.boost_link);
+      const sec = q.get('t');
+      return origin === SITES[r.app_name] && pathname === '/' && q.get('podcast') === feed && q.get('episode') === item
+        && (from === undefined ? sec === null : /^\d+$/.test(sec ?? '') && +sec >= from && +sec < to);
+    }), JSON.stringify(records.map((r) => r.boost_link)));
+}
 
 // ---- the browser --------------------------------------------------------------
 const { page } = await launchChrome({
@@ -453,6 +472,7 @@ if (section(3, 'BOOST ALL: every leg of every track says the per-track amount'))
   t.ok('some tracks paid a Lightning address, so BoostBox records exist', lnurl.length > 0);
   t.equal('every BoostBox record names the episode\'s own feed in feed_guid, never a track\'s',
     [...new Set(lnurl.map((l) => l.b.feed_guid))], [SHOW]);
+  addresses(lnurl.map((l) => l.b), { feed: SHOW, item: ITEM });
   t.equal('EVERY leg says value_msat_total 100000 — never a share, never the album total', totals(legs), [TYPED_MSAT]);
   const byTrack = new Map();
   for (const g of groupsOf(legs)) {
@@ -490,6 +510,7 @@ if (section(4, 'An LNURL leg\'s BoostBox record says the typed amount too')) {
   const r = records[0] ?? {};
   t.equal('...its value_msat_total is 100000', r.value_msat_total, TYPED_MSAT);
   t.equal('...its feed_guid is the show\'s feed, while remote_feed_guid names the track', [r.feed_guid, r.remote_feed_guid], [SHOW, FIRST_TRACK_FEED]);
+  addresses(records, { feed: SHOW, item: ITEM, from: 33, to: 353 });
   t.ok('...while its own leg is a share of the show\'s 10 sats', r.value_msat > 0 && r.value_msat < 10000, `value_msat ${r.value_msat}`);
   t.equal('the keysend legs say 100000 as well', totals(legs), [TYPED_MSAT]);
 }
@@ -504,7 +525,8 @@ const SONG_ITEM = 'ae81976d-a05e-4ff9-9adf-cdb11a33fff9'; // Porkchops Fried
 const IN_SONG = 7525;
 const FROM = 'ChadF and 33 others'; // Chad's kind:0 name, the From field's default
 const MSG = 'e2e leg check';
-const WIRE_NAMES = ['BoostMeBitch', 'BoostMeBuddy'];
+const WIRE_NAMES = Object.keys(SITES);
+const IN_014 = { feed: CANDR, item: CANDR_014, feedUrl: CANDR_FEED_URL, from: 7520, to: 7733 };
 // Every key a keysend TLV of this boost may carry, signed out. A new key is
 // bytes in the onion every hop shares, so it is a decision, not a side effect.
 const TLV_KEYS = ['action', 'app_name', 'app_version', 'episode', 'episode_guid', 'feedID', 'itemID',
@@ -591,7 +613,7 @@ if (section(5, 'Chad and Reeds 014 at 7525 s, 100 sats: every field on every leg
   t.equal('item_title is episode 014', one(records.map((r) => r.item_title)), [CANDR_014_TITLE]);
   t.equal('remote_feed_guid is the song\'s feed', one(records.map((r) => r.remote_feed_guid)), [SONG_FEED]);
   t.equal('remote_item_guid is the song', one(records.map((r) => r.remote_item_guid)), [SONG_ITEM]);
-  t.equal('boost_link is the show\'s feed', one(records.map((r) => r.boost_link)), [CANDR_FEED_URL]);
+  addresses(records, IN_014);
   t.equal('sender_name is what From says', one(records.map((r) => r.sender_name)), [FROM]);
   t.equal('message is what was typed', one(records.map((r) => r.message)), [MSG]);
   t.equal('action is boost', one(records.map((r) => r.action)), ['boost']);
@@ -663,6 +685,7 @@ if (section(6, 'A streaming settle in the same song window: its BoostBox record 
   const r = records[0] ?? {};
   t.equal('...feed_guid is the show\'s feed — never the song\'s', r.feed_guid, CANDR);
   t.equal('...remote_feed_guid and remote_item_guid name the song', [r.remote_feed_guid, r.remote_item_guid], [SONG_FEED, SONG_ITEM]);
+  addresses(records, IN_014);
   t.equal('...item_guid and feed_title name the episode and the show', [r.item_guid, r.feed_title], [CANDR_014, 'Chad and Reeds Podcast']);
   t.equal('...action is stream (a music leg\'s auto, which BoostBox does not take)', r.action, 'stream');
   const settled = sumMsat(keysent) + (r.value_msat ?? 0);
@@ -722,6 +745,7 @@ if (section(7, 'The same boost from a wallet that cannot keysend (the 2026-11-17
   t.equal('value_msat_total is the typed 100000 — not the 4 sats that moved, nor a group\'s share',
     one(records.map((r) => r.value_msat_total)), [TYPED_MSAT]);
   t.equal('feed_guid is the show\'s feed', one(records.map((r) => r.feed_guid)), [CANDR]);
+  addresses(records, IN_014);
   t.equal('remote_feed_guid and remote_item_guid name the song',
     [one(records.map((r) => r.remote_feed_guid)), one(records.map((r) => r.remote_item_guid))], [[SONG_FEED], [SONG_ITEM]]);
   const msp = records.find((r) => r.recipient_name === 'MSP 2.0');
