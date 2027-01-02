@@ -81,6 +81,11 @@
 //  10. A STREAMING settle whose wallet LOST its answer is not sent again
 //      (2026-12-20): every leg fails with a timeout, and the sats stay debited.
 //      The control fails every leg with a refusal, and the sats go back. ~40 s.
+//  11. A feed that was OPENED BY ITS OWN ADDRESS (Chad, 2027-01-02: "leave it
+//      out"). It can be a members' feed, whose address is the listener's key. A
+//      boost on its episode pays the same legs, and the address is nowhere in
+//      the keysend TLV or the BoostBox record, nor is a link to our page. The
+//      feed is made up here: `/api/by-guid` and `/api/feed` answer with it.
 //
 // APP_URL may also be a deployed site (a Vercel deployment URL, or production):
 // its host is the one Chrome may resolve then, and every rule above still holds.
@@ -176,6 +181,20 @@ const feedRewrites = [];
 // Section 8: every /api/value-splits request before this time is answered 503.
 let splitsFailUntil = 0;
 const splitsAsked = [];
+// Section 11: a members' feed, as the two routes answer for an address that Podcast Index does not hold.
+const MEMBERS_KEY = 'e2e-members-key';
+const MEMBERS = {
+  id: -4242, isPreview: true, podcastGuid: 'bada5500-0000-4000-8000-000000000011', title: 'Members Only', medium: 'podcast',
+  url: `https://members.example.invalid/${MEMBERS_KEY}.xml`,
+  value: { type: 'lightning', method: 'keysend', recipients: [
+    { name: 'Members node', type: 'node', address: `02${'42'.padStart(64, '0')}`, split: 50 },
+    { name: 'Members lnaddress', type: 'lnaddress', address: LNADDR, split: 50 },
+  ] },
+};
+const MEMBERS_ITEM = {
+  id: -4243, guid: 'members-item-1', podcastGuid: MEMBERS.podcastGuid, feedId: MEMBERS.id, title: 'Members item 1', duration: 600,
+  enclosureUrl: 'https://media.example.invalid/members.wav', enclosureType: 'audio/wav', value: MEMBERS.value,
+};
 const json = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 const PATTERNS = [
   { resourceType: 'Media', requestStage: 'Request' },
@@ -185,6 +204,7 @@ const PATTERNS = [
   { urlPattern: '*/api/lightning/boostbox*', requestStage: 'Request' },
   { urlPattern: '*/api/feed*', requestStage: 'Response' },
   { urlPattern: '*/api/value-splits*', requestStage: 'Request' },
+  { urlPattern: `*/api/*${MEMBERS_KEY}*`, requestStage: 'Request' },
 ];
 await send('Fetch.enable', { patterns: PATTERNS });
 page.on(async (m) => {
@@ -232,6 +252,12 @@ page.on(async (m) => {
         ],
         body: part.toString('base64'),
       }).catch(() => {});
+      return;
+    }
+    if (u.pathname.startsWith('/api/') && u.search.includes(MEMBERS_KEY)) {
+      const answers = { '/api/by-guid': { podcast: MEMBERS }, '/api/feed': { podcast: MEMBERS, episodes: [MEMBERS_ITEM] } };
+      if (answers[u.pathname]) await fulfill(200, json(answers[u.pathname]));
+      else await fulfill(404, json({ error: 'e2e: not in this feed' }));
       return;
     }
     if (u.pathname === '/api/value-splits') {
@@ -343,7 +369,7 @@ const BOOST_EPISODE = `document.querySelector('button[aria-label="Boost this epi
 // through loads with that player state and writes it back as it unloads.
 const PLAY = `[...document.querySelectorAll('button')].find((b) => /^▶ (PLAY|RESUME)/.test(b.textContent.trim()))`;
 
-async function open(url = EPISODE, extra = {}) {
+async function open(url = EPISODE, extra = {}, ready = BOOST_EPISODE) {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear();
@@ -353,7 +379,7 @@ async function open(url = EPISODE, extra = {}) {
     return 1; })()`);
   await send('Page.navigate', { url });
   await until('document.readyState === "complete"');
-  const ok = await until(`!!${BOOST_EPISODE}`, 60000);
+  const ok = await until(`!!${ready}`, 60000);
   await wait(800);
   return ok;
 }
@@ -909,8 +935,34 @@ if (section(10, 'A streaming settle that lost its answer is not sent again')) {
 }
 
 // ---------------------------------------------------------------------------
+if (section(11, 'A feed that was opened by its own address: paid as before, and the address goes to nobody')) {
+  const ROW = `[...document.querySelectorAll('ul > li')].find((li) => li.textContent.includes(${JSON.stringify(MEMBERS_ITEM.title)}))`;
+  t.ok('the show opens by its address', await open(`${APP}/?podcast=${encodeURIComponent(MEMBERS.url)}`, {}, `(${ROW})`));
+  // The title of the row opens the episode's page.
+  await js(`[...(${ROW}).querySelectorAll('button, a, h3, h4')].find((n) => n.textContent.includes(${JSON.stringify(MEMBERS_ITEM.title)}))?.click()`);
+  t.ok('the episode page opens', await until(`!!(${BOOST_EPISODE})`, 20000), String(await js('document.body.innerText.slice(0, 400)')));
+  await js(`${BOOST_EPISODE}.click()`);
+  t.ok('the boost modal opens', await until(`!!(${FIELD})`, 20000));
+  await typeAmount('100');
+  const mark = await js('window.__legs.length');
+  const boxMark = boostbox.length;
+  t.ok('SEND is pressable', await pressSend(SEND), await why());
+  const legs = await legsAfter(mark);
+  const end = Date.now() + 15000;
+  while (Date.now() < end && boostbox.length === boxMark) await wait(250);
+  const records = boostbox.slice(boxMark);
+  t.equal('the node is paid its 50 sats, and the Lightning address has its record of 50', [sumMsat(legs), records.map((r) => r?.value_msat)], [50000, [50000]]);
+  t.ok('both still say what was boosted', legs.length > 0 && records.length > 0 && legs.every((l) => l.b?.podcast === MEMBERS.title && l.b.episode_guid === MEMBERS_ITEM.guid)
+    && records.every((r) => r?.feed_title === MEMBERS.title && r.item_guid === MEMBERS_ITEM.guid), JSON.stringify([legs.map((l) => l.b), records]));
+  t.equal('the address is nowhere in the keysend TLV, nor in the BoostBox record',
+    [legs, records].map((x) => (x.length ? JSON.stringify(x).includes(MEMBERS_KEY) : 'none')), [false, false]);
+  t.equal('...so there is no url, and no link to our page', [...legs.map((l) => l.b), ...records].flatMap((r) => ['url', 'boost_link'].filter((k) => k in (r ?? {}))), []);
+}
+
+// ---------------------------------------------------------------------------
 console.log('\nNothing posted, nothing left the machine');
-t.equal('no /api/nostr/* request (no note, no stamp, no receipt)', nostrAsked, []);
+// The page of a show reads the index (section 11), which takes a GET alone.
+t.equal('no /api/nostr/* request (no note, no stamp, no receipt)', nostrAsked.filter((p) => p !== '/api/nostr/index'), []);
 t.equal('no page exceptions', exceptions, []);
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
