@@ -16,7 +16,7 @@
 //   6. Until 2027-01-02 the address of a feed that was opened by its own address went to each payee, in
 //      the TLV and in the BoostBox record. For a members' feed that address is the key (Chad, 2027-01-02:
 //      "leave it out"). A feed with no title was called by its address, and the title is in both records too.
-//   7. Until 2027-01-02 an id that this app made itself (below 0) went out as `feedID` or `itemID`. It names
+//   7. Until 2027-01-02 an id that this app made itself went out as `feedID` or `itemID`. It names
 //      nothing at Podcast Index: one bot made a dead link of it, and another asked Podcast Index for it.
 //
 // The real modules run here, and `fetch` is a stand-in that keeps the record: nothing is sent. Each caller of
@@ -167,6 +167,8 @@ console.log('\n5. `feedID` and `itemID` are ids of Podcast Index, or absent');
   eq('...also when the copy on the disk keeps the id alone', ids({ ...SHOW, id: -7 }, { ...EP, id: -70, feedId: -7 }), none);
   eq('a new episode of a show that Podcast Index holds, read from RSS', ids(SHOW, { ...EP, id: -70 }), [7, undefined]);
   eq('a playlist that this app serves, and a song on it', ids({ id: -9, isPreview: true, title: 'List', medium: 'musicL', podcastGuid: P }, { ...EP, id: playlistRowId(A, 'song'), feedId: -9 }), none);
+  // `streamToEpisode` (lib/nostr/live-streams.ts): its made id is above 0.
+  eq('a live stream that is on Nostr only', ids({ id: 0, title: 'Stream' }, { id: 7, feedId: 0, guid: '30311:ab:cd', liveHostPubkey: 'ab', title: 'Stream' }), none);
   eq('no id, and ids that are no ids', [ids({ ...SHOW, id: 0 }, { ...EP, id: 0 }), ids({ ...SHOW, id: NaN }, { ...EP, id: NaN })], [none, none]);
   eq('a boost of a show names no episode', ids(SHOW, undefined), [7, undefined]);
 }

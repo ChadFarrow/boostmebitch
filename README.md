@@ -364,7 +364,7 @@ Podcasting 2.0 fields, plus Nostr-aware additions — drops into Helipad / Fount
 | `app_name` | `BRAND.wireName` | `"BoostMeBitch"` or `"BoostMeBuddy"` — the two deploys identify themselves separately on purpose |
 | `app_version` | hard-coded | `"0.1.0"` |
 | `podcast`, `episode` | feed / stream | `episode` omitted on show-level boosts |
-| `feedID`, `itemID` | Podcast Index | its ids, or omitted: when Podcast Index does not hold the feed or the episode. `itemID` is also omitted on show-level boosts |
+| `feedID`, `itemID` | Podcast Index | its ids, or omitted when the app does not know them (a feed or an episode that it read from RSS, a song on a playlist, a Nostr-only live stream). `itemID` is also omitted on show-level boosts |
 | `url` | feed metadata | RSS feed URL (Helipad reads this). Omitted for a feed that was opened by its own address, which can be private |
 | `ts` | playback position | `0` on show-level / live boosts |
 | `value_msat`, `value_msat_total` | per-leg / total | both in millisats |

@@ -7399,11 +7399,12 @@ export function boostFeedId(
 
 /**
  * A boostagram's `itemID`: the episode's Podcast Index id, or absent. An id
- * below 0 is made in this app (an episode read from RSS, a song on a playlist)
- * and names nothing outside it. `episode_guid` names the episode either way.
+ * that this app made names nothing outside it: below 0 (an episode read from
+ * RSS, a song on a playlist), or the one of a live stream that is on Nostr
+ * only. `episode_guid` names the episode either way.
  */
-export function boostItemId(episode?: Pick<Episode, 'id'> | null): number | undefined {
-  return episode && episode.id > 0 ? episode.id : undefined;
+export function boostItemId(episode?: Pick<Episode, 'id' | 'liveHostPubkey'> | null): number | undefined {
+  return episode && episode.id > 0 && !episode.liveHostPubkey ? episode.id : undefined;
 }
 
 /**
