@@ -191,6 +191,12 @@ async function key(page, k, code, vk) {
   await wait(200);
   t.equal('m typed in a field does not mute', (await p.js(audioState)).muted, false);
   await p.js(`document.getElementById('e2e-field').remove()`);
+  // The browser's own buttons (picture-in-picture, a menu) mute the element, not the store.
+  const press = (name) => p.js(`[...document.querySelectorAll('${MINI_BAR} button')].find((b) => b.getAttribute('aria-label') === '${name}').click()`);
+  await p.js(`document.querySelector('audio').muted = true`);
+  await press('Pause'); await wait(500); await press('Play'); await wait(1000);
+  t.equal("a mute of the browser's own buttons stays after pause and play", await p.js(`[document.querySelector('audio').muted, document.querySelector('audio').paused]`), [true, false]);
+  await p.js(`document.querySelector('audio').muted = false`);
 
   console.log('4. The slider sets the volume and bmb:volume; its 0 mutes and keeps the volume');
   await p.js(`document.querySelector(${JSON.stringify(SLIDER)}).focus()`);
