@@ -33,7 +33,7 @@ export const WHATS_NEW: readonly WhatsNewEntry[] = [
     id: '2027-01-02-keep-my-place',
     title: 'Go on where you stopped, on any device',
     lines: [
-      'Start an episode on your phone, and go on at the same place on your computer. Turn it on on both, in Settings, Nostr: "My place in an episode".',
+      'Start an episode on your phone, and go on at the same place on your computer. Both need the switch "My place in an episode" in Settings, Nostr.',
       'It needs a signer that answers by itself, so not Amber. Others can see when you listen, but not what.',
       // Only the newest entry is shown, and the entry below was on the main site for some hours only: its two facts stay.
       'Your theme, speeds, amounts and boost choices can be the same on all of your devices too: My settings, in the same list.',
