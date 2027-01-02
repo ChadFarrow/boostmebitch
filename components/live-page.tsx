@@ -154,6 +154,8 @@ interface LiveShowsResponse {
   podping?: 'ok' | 'off' | 'failed';
   /** Feeds that list added beyond Podcast Index's roster. Diagnostic only. */
   podpingFeeds?: number;
+  /** Of the visitor's own feeds, the ones that Podcast Index could not be asked about. */
+  notAsked?: number[];
 }
 
 /** A row, and when the answer that named it was made. */
@@ -489,6 +491,8 @@ export function LivePage() {
           : [...rest, ...rest].slice(cursorRef.current % rest.length, (cursorRef.current % rest.length) + slots);
       const asked = [...pinned, ...rotating];
       let mineFailed = false;
+      /** Asked for, and the route could not ask Podcast Index about them (`notAsked`). */
+      let unheard = new Set<number>();
       let mineCame = !asked.length;
       const ownFeeds = async () => {
         if (!asked.length) {
@@ -496,9 +500,14 @@ export function LivePage() {
           return;
         }
         try {
-          const { items } = await askLive(`?feeds=${asked.join(',')}&only=feeds`);
+          const { items, notAsked = [] } = await askLive(`?feeds=${asked.join(',')}&only=feeds`);
           if (!wanted()) return;
-          mineRef.current = { feeds: new Set(asked.map(Number)), items };
+          // This answer says nothing about those: what they said last time stays.
+          unheard = new Set(notAsked);
+          mineRef.current = {
+            feeds: new Set(asked.map(Number).filter((id) => !unheard.has(id))),
+            items: [...items, ...mineRef.current.items.filter((s) => unheard.has(s.feedId))],
+          };
           mineCame = true;
           // Advance to the next window for the poll after this one — by the
           // rotating slots actually used, so pinned feeds do not skip anybody.
@@ -509,7 +518,7 @@ export function LivePage() {
         }
       };
       const drawMine = () => {
-        if (wanted()) draw(shared, mineFailed ? [] : asked.map(Number), onAirMaxS);
+        if (wanted()) draw(shared, mineFailed ? [] : asked.map(Number).filter((id) => !unheard.has(id)), onAirMaxS);
       };
       if (first && wasOld) {
         // Side by side, each drawn when it comes: a slow feed of the visitor's own must not
@@ -535,7 +544,7 @@ export function LivePage() {
         drawMine();
       }
       if (!wanted()) return;
-      setState(mineFailed || olderThan(shared, KEPT_ON_AIR_S) ? 'failed' : 'ok');
+      setState(mineFailed || unheard.size || olderThan(shared, KEPT_ON_AIR_S) ? 'failed' : 'ok');
     } catch {
       if (!wanted()) return;
       // Keep whatever we already painted. A retry that fails must not empty a

@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server';
 import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import {
+  askPiForLive,
   getGlobalLiveItemsDetailed,
+  getLiveFeedRecords,
   getLiveItemsFromRssDetailed,
-  getPodcast,
   getShowValueFromRss,
   LIVE_XML_MAX_AGE_MS,
+  readLiveFeedRecord,
 } from '@/lib/pi';
 import { createBoundedCache } from '@/lib/bounded-cache';
 import { fetchPodpingLiveFeeds, podpingConfigured } from '@/lib/podping-live';
@@ -20,7 +22,7 @@ import { feedStations, MAX_OWN_STATIONS, withStations, type OwnStationFeed } fro
 import { readStationsForPage, readStationsNow } from '@/lib/live-stations-store';
 import { requireAdmin } from '@/lib/admin-request';
 import { communityStoreConfigured } from '@/lib/community/store';
-import type { Episode, LiveShow, Podcast } from '@/lib/types';
+import type { Episode, LiveShow } from '@/lib/types';
 
 /**
  * Every `<podcast:liveItem>` on air right now, across every feed — the data
@@ -213,7 +215,7 @@ interface SeenFeed {
   alwaysOn?: boolean;
   /**
    * The show's title and art, kept from the read that remembered it. A feed
-   * read through memory skips the Podcast Index stage, so `getPodcast` never
+   * read through memory skips the Podcast Index stage, so no record of it
    * fills these — and an item PI's roster does not carry (the second station
    * on a Godcaster feed) has no PI row to borrow them from either.
    */
@@ -314,7 +316,7 @@ export async function GET(req: Request) {
       ],
       saved,
     ] = await Promise.all([
-      onlyAsked ? NO_ROSTER : Promise.all([getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds()]),
+      onlyAsked ? NO_ROSTER : Promise.all([askPiForLive(() => getGlobalLiveItemsDetailed()), fetchPodpingLiveFeeds(), readKnownLiveFeeds()]),
       forAdmin ? readStationsNow() : readStationsForPage(),
     ]);
     // `unread`: how many feeds gave no answer, so /admin can say that a station may be missing.
@@ -531,19 +533,21 @@ export async function GET(req: Request) {
     // Only feeds whose URL is not already in hand are asked for. A remembered
     // feed was resolved on an earlier request and kept its URL, so re-reading
     // it costs one RSS fetch and nothing upstream.
+    //
+    // The others come from a memory of an hour (lib/live-feed-record.ts): the page asks each
+    // minute about the same shows, and where a feed is does not change by the minute. Whether
+    // the show is ON AIR, and who it pays, is read from the feed below, each time.
     const needsPi = feedIds.filter((id) => !knownUrl.has(id));
-    let couldNotAskPi = false;
-    const piByFeed = new Map<number, Podcast>();
-    try {
-      const resolved = await mapLimit(needsPi, PI_FANOUT, (id) => getPodcast(id));
-      resolved.forEach((p, i) => { if (p) piByFeed.set(needsPi[i], p); });
-    } catch (e) {
-      // A PI 429/408 means we could not ask, not that there is nothing. With no roster row to
-      // fall back on, the refusal IS the answer: an empty 200 would take a live favorite off
-      // the page.
-      if (onlyAsked || piCouldNotAskStatus(e) === null) throw e;
-      couldNotAskPi = true;
-    }
+    const { records: piByFeed, missing, failure } = await getLiveFeedRecords(
+      needsPi, (ids, one) => mapLimit(ids, PI_FANOUT, one),
+    );
+    // A PI 429/408 means we could not ask, not that there is nothing. What is known is served,
+    // and when that is every show the answer is a whole one.
+    // For the visitor's own feeds there is no roster row to fall back on, so the shows that
+    // nobody could be asked about are named (`notAsked`), and with nothing known at all the
+    // refusal IS the answer: an empty 200 would take a live favorite off the page.
+    if (missing.length && (onlyAsked ? !piByFeed.size : piCouldNotAskStatus(failure) === null)) throw failure;
+    const couldNotAskPi = missing.length > 0;
 
     // Stage 2 (RSS, bounded by FEED_FANOUT — this bound is about OUR heap:
     // every entry is an 8 MB-capped read of a URL that came from feed data).
@@ -557,13 +561,22 @@ export async function GET(req: Request) {
       })
       .filter((f): f is { id: number; url: string; podcastGuid: string | undefined } => f !== null);
 
-    const reads = await mapLimit(readable, FEED_FANOUT, (f) =>
-      getLiveItemsFromRssDetailed(f.url, f.id, f.podcastGuid, {
-        maxAgeMs: LIVE_XML_MAX_AGE_MS,
-      }).catch(() => ({ ok: false, items: [] as Episode[] })),
-    );
+    const reads = await mapLimit(readable, FEED_FANOUT, async (f): Promise<{ ok: boolean; items: Episode[] }> => {
+      try {
+        const record = piByFeed.get(f.id);
+        if (record?.url !== f.url) {
+          return await getLiveItemsFromRssDetailed(f.url, f.id, f.podcastGuid, { maxAgeMs: LIVE_XML_MAX_AGE_MS });
+        }
+        const read = await readLiveFeedRecord({ ...record, url: f.url });
+        piByFeed.set(f.id, read.record);
+        return read;
+      } catch {
+        return { ok: false, items: [] };
+      }
+    });
     const readByFeed = new Map(readable.map((f, i) => [f.id, reads[i]]));
-    const urlByFeed = new Map(readable.map((f) => [f.id, f.url]));
+    // After the reads: a show that moved was read at its new address.
+    const urlByFeed = new Map(readable.map((f) => [f.id, piByFeed.get(f.id)?.url ?? f.url]));
 
     const items: LiveShow[] = [];
     let unverifiedFeeds = 0;
@@ -594,7 +607,7 @@ export async function GET(req: Request) {
       const stationFeed = merged.some(isStation);
       const known = knownUrl.get(id);
       const feedTitle = podcast?.title ?? known?.feedTitle;
-      const feedImage = podcast?.image ?? podcast?.artwork ?? known?.feedImage;
+      const feedImage = podcast?.image ?? known?.feedImage;
       for (const e of merged) {
         if (e.liveStatus !== 'live' && e.liveStatus !== 'pending') continue;
         // Remember the feed the moment we see it actually broadcasting — a
@@ -659,7 +672,7 @@ export async function GET(req: Request) {
       const known = knownUrl.get(id);
       ownRead.set(id, {
         title: podcast?.title ?? known?.feedTitle,
-        image: podcast?.image ?? podcast?.artwork ?? known?.feedImage,
+        image: podcast?.image ?? known?.feedImage,
         // A read that threw is one that did not answer: it costs this station its payee
         // for now, never the page.
         ...(url ? await getShowValueFromRss(url).catch(() => NOT_READ) : NOT_READ),
@@ -672,6 +685,7 @@ export async function GET(req: Request) {
         items: withStations(items, own, ownRead, decisions), unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
         rosterFeeds: rosterIds.length, podping, podpingFeeds: fromPodping.length,
         known, knownFeeds: fromKnown.length, unlistedStations: unlistedStations.length,
+        notAsked: onlyAsked && missing.length ? missing : undefined,
       },
       // A podping list that was configured and did not answer is a thinner
       // answer than the next request may get — never cached, like a PI 429.
