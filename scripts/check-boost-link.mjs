@@ -13,6 +13,9 @@
 //   4. BoostBox's reader falls back to `boost_link` for the FEED when a record has no `url`, and remembers that
 //      address for the show. So a record with no `url` has no `boost_link`.
 //   5. The keysend TLV has no `boost_link`: its bytes ride in the onion (BOOSTAGRAM_MAX).
+//   6. Until 2027-01-02 the address of a feed that was opened by its own address went to each payee, in
+//      the TLV and in the BoostBox record. For a members' feed that address is the key (Chad, 2027-01-02:
+//      "leave it out").
 //
 // The real modules run here, and `fetch` is a stand-in that keeps the record: nothing is sent. Each caller of
 // `sendBoost` must answer `boostLink` (the type asks), and `e2e:valuetotal` reads the records of a real press.
@@ -52,13 +55,15 @@ const SHOW = { id: 7, podcastGuid: A, title: 'Show', url: 'https://feeds.example
 const EP = { id: 70, guid: 'https://show.example/?p=1&x=2', feedId: 7, podcastGuid: A, title: 'Episode 1' };
 const EP_LINK = `${SITE}/?podcast=${A}&episode=https%3A%2F%2Fshow.example%2F%3Fp%3D1%26x%3D2`;
 const at = (podcast, episode, sec = 0, origin = SITE) => boostPageUrl(origin, podcast, episode, sec);
+const HOSTED = 'https://lists.example/feeds/playlists/';
+const feedUrl = (podcast) => boostagramFeedUrl(podcast, HOSTED);
 
 /** The record that leaves for BoostBox when `podcast` (and `episode`) is boosted at `sec`. */
 async function recordOf(podcast, episode, sec = 0, more = {}) {
   let sent = null;
   globalThis.fetch = async (_url, init) => { sent = JSON.parse(init.body); return new Response(JSON.stringify({ id: 'x', desc: 'd', url: 'https://box.example/boost/x' }), { status: 200 }); };
   await storeBoostMetadata({
-    boostagram: { action: 'boost', podcast: podcast.title, url: boostagramFeedUrl(podcast), ts: sec, episode: episode?.title, episode_guid: episode?.guid, ...more },
+    boostagram: { action: 'boost', podcast: podcast.title, url: feedUrl(podcast), ts: sec, episode: episode?.title, episode_guid: episode?.guid, ...more },
     recipient: { name: 'Ada', type: 'lnaddress', address: 'ada@pay.example', split: 1 },
     splitWeight: 1, legMsat: 1000, feedGuid: episode?.podcastGuid ?? podcast.podcastGuid,
     boostLink: at(podcast, episode, sec),
@@ -119,10 +124,22 @@ eq('a live stream that is on Nostr only', at({ id: 0, title: 'Stream' }, { id: 1
   eq('...also when only one of its marks is there', [at(secret, EP), at(SHOW, secretEp), at({ ...secret, isPreview: undefined }, undefined), at({ ...secret, id: 7 }, undefined), at({ ...secret, id: 7 }, EP)], Array(5).fill(undefined));
   eq('...also as a playlist with no guid, whose share link is its address', at({ ...secret, podcastGuid: undefined, medium: 'musicL' }, undefined), undefined);
   eq('a copy that forgot where it came from (a download, a favorite): feed id 0', [at(SHOW, { ...EP, feedId: 0 }), at({ ...SHOW, id: 0 }, { ...EP, feedId: 0 }), at({ ...SHOW, id: 0 }, undefined)], [undefined, undefined, undefined]);
-  eq('the record names a private address once, in `url`, where the boostagram has it', JSON.stringify(await recordOf(secret, secretEp, 620)).split(KEY).length - 1, 1);
+
+  console.log('\n4. The address of a feed that can be private is in no payment record');
+  const record = await recordOf(secret, secretEp, 620);
+  eq('a feed opened by its own address: not in the boostagram, which is the keysend TLV', feedUrl(secret), undefined);
+  eq('...and nowhere in the BoostBox record', [JSON.stringify(record).includes(KEY), ...both(record)], [false, undefined, undefined]);
+  eq('...which still says what was boosted', [record.feed_title, record.item_title, record.item_guid], [secret.title, EP.title, EP.guid]);
+  eq('...also when only one of its marks is there (a record on the disk keeps the id alone)', [feedUrl({ ...secret, isPreview: undefined }), feedUrl({ ...secret, id: 7 })], [undefined, undefined]);
+  eq('...also as a playlist', feedUrl({ ...secret, medium: 'musicL' }), undefined);
+  eq('a copy that forgot where it came from: feed id 0', feedUrl({ ...secret, id: 0, isPreview: undefined }), undefined);
+  const own = { id: -9, isPreview: true, title: 'List', medium: 'musicL', podcastGuid: P, url: `${HOSTED}44444444-4444-4444-8444-444444444444.xml` };
+  eq('a playlist that this app serves has a negative id too, and its address is public', feedUrl(own), own.url);
+  eq('...but not an address that only has ours in it', feedUrl({ ...own, url: `https://feeds.example/?u=${own.url}&key=${KEY}` }), undefined);
+  eq('a feed that Podcast Index holds keeps its address', feedUrl(SHOW), SHOW.url);
 }
 
-console.log('\n4. The share links did not change');
+console.log('\n5. The share links did not change');
 eq('with no window and no origin: no link', showShareUrl(SHOW, EP.guid, 620), null);
 globalThis.window = { location: { origin: 'https://here.example' } };
 eq('with none given: the page\'s own origin', showShareUrl(SHOW), `https://here.example/?podcast=${A}`);

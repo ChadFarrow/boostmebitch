@@ -313,9 +313,10 @@ equal('a Nostr-only playlist writes none', buildPlaylistTemplate({ d: 'x', title
 
 console.log('\n13. boostagram url and the naddr test');
 const NADDR = 'naddr1qvzqqqr4gupzqmjxss3dld622uu8q25gywum9qtg4w4cv4064jmg20xsac2aam5nqq8kzcm0daskc6t4wvhxjmcnl3gch';
-equal('an naddr is no feed url', boostagramFeedUrl({ url: NADDR }), undefined);
-equal('an https feed is itself', boostagramFeedUrl({ url: 'https://feeds.example/x.xml' }), 'https://feeds.example/x.xml');
-equal('no url stays none', boostagramFeedUrl({}), undefined);
+const HOSTED = 'https://lists.example/feeds/playlists/';
+equal('an naddr is no feed url', boostagramFeedUrl({ id: 9, url: NADDR }, HOSTED), undefined);
+equal('an https feed is itself', boostagramFeedUrl({ id: 9, url: 'https://feeds.example/x.xml' }, HOSTED), 'https://feeds.example/x.xml');
+equal('no url stays none', boostagramFeedUrl({ id: 9 }, HOSTED), undefined);
 check('an naddr is a Nostr playlist ref', isNostrPlaylistRef(NADDR));
 check('an npub is not', !isNostrPlaylistRef('npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq'));
 check('a feed url is not', !isNostrPlaylistRef('https://example.com/naddr1qqqqqqqqqqqqqqqqqqqqqqqq'));

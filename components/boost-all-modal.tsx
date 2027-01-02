@@ -15,7 +15,7 @@ import { newestWindows, useAsPlaying } from '@/lib/late-fix';
 import { loadValueSplits } from '@/lib/podcast-meta';
 import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, boostPageUrl, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
-import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
+import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PREFIX } from '@/lib/curated-playlists';
 import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
 import { BoltIcon } from './icons';
 import { AmountInput, MIN_BOOST_SATS, readAmountDefault } from './boost-modal/amount-input';
@@ -150,7 +150,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   // rule 3), and the note adds a Heard-on line for a playlist. The boostagrams
   // never change: `app_name` and `sender_name` name the deploy that paid.
   const ctx = useMemo(
-    () => playlistBoostContext(podcast, episode, COMMUNITY_FEED_ORIGIN + COMMUNITY_FEED_PATH),
+    () => playlistBoostContext(podcast, episode, COMMUNITY_FEED_PREFIX),
     [podcast, episode],
   );
   const noteBrand = noteBrandFor(ctx.hosted, COMMUNITY_FEED_ORIGIN);
@@ -340,7 +340,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         app_version: '0.1.0',
         podcast: podcast.title,
         feedID: boostFeedId(podcast, episode),
-        url: boostagramFeedUrl(podcast),
+        url: boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX),
         episode: episode.title,
         itemID: episode.id,
         episode_guid: episode.guid,
@@ -425,7 +425,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           app_version: '0.1.0',
           podcast: podcast.title,
           feedID: boostFeedId(podcast, episode),
-          url: boostagramFeedUrl(podcast),
+          url: boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX),
           episode: episode.title,
           itemID: episode.id,
           episode_guid: episode.guid,
@@ -515,7 +515,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       app_version: '0.1.0',
       podcast: podcast.title,
       feedID: boostFeedId(podcast, episode),
-      url: boostagramFeedUrl(podcast),
+      url: boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX),
       episode: episode.title,
       itemID: episode.id,
       episode_guid: episode.guid,
