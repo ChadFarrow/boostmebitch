@@ -14,7 +14,7 @@
 
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { LIVE_RECORD_CACHE, LIVE_RECHECK_MS, LIVE_RECORD_MS, createLiveFeedRecords } from '../lib/live-feed-record.ts';
+import { LIVE_ON_AIR_MS, LIVE_RECORD_CACHE, LIVE_RECHECK_MS, LIVE_RECORD_MS, createLiveFeedRecords } from '../lib/live-feed-record.ts';
 import { createBoundedCache } from '../lib/bounded-cache.ts';
 import { PiHttpError, piRefusedForMs } from '../lib/pi-error.ts';
 import { PI_FANOUT, mapLimit } from '../lib/util.ts';
@@ -89,6 +89,9 @@ console.log('\nNobody is paid from it');
   for (const f of ['feed', 'item-value', 'value-splits', 'live-value']) {
     check(/getPodcast\(/.test(readFileSync(`app/api/${f}/route.ts`, 'utf8')), `/api/${f} still calls it`);
   }
+  // The feed at the remembered address names the payee of a show on air.
+  const payeeMaxS = readFileSync('components/live-page.tsx', 'utf8').match(/^const PAYEE_MAX_S = (\d+) \* 60;/m)?.[1];
+  equal('the address of a show on air is no older than a row may name a payee', LIVE_ON_AIR_MS, Number(payeeMaxS) * MIN);
 }
 
 console.log('\nA refusal is not "no such show"');

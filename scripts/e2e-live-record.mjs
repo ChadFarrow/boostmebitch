@@ -138,6 +138,18 @@ if (runs('api')) {
   t.equal('the next poll has the new address', live(await mine(M, D)), [M]);
   t.equal('...and asks nothing, while the other host is still down', await world(), []);
 
+  // The feed at the remembered address names the payee, so that address may not get old on air.
+  const P = 990012;
+  await world({ docs: { [urlOf(P)]: rss(P, 'live') } });
+  await mine(P);
+  await world({ later: 10 * MIN, moved: { [P]: urlOf(P, 'new') }, docs: { [urlOf(P, 'new')]: rss(P, 'live', node('e')) } });
+  t.equal('a show on air moves, and its old feed still answers: for 15 minutes nothing is asked', [live(await mine(P)), await world({ later: 6 * MIN })], [[P], []]);
+  const paid = await mine(P);
+  t.equal('...then the feed of today names the payee', [live(paid), payee(paid, P)], [[P], node('e')]);
+  t.equal('...for one call', await world({ later: MIN }), [P]);
+  await mine(P);
+  t.equal('...and none a minute later', await world(), []);
+
   console.log('\n3. Podcast Index refuses');
   const N = 990020;
   await world({ refuse: '90', docs: { [urlOf(N)]: rss(N, 'live') } });

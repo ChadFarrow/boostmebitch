@@ -119,8 +119,8 @@ const RSS_TABS = [
  * short. A library of 227 favorites would otherwise build a query string of
  * every id, which the server would truncate anyway.
  *
- * A slice rather than the whole list, because each feed costs the route a
- * Podcast Index lookup and an 8 MB-capped RSS read, and one request must not
+ * A slice rather than the whole list, because each feed costs the route an
+ * 8 MB-capped RSS read (and now and then a Podcast Index lookup), and one request must not
  * turn a big library into a hundred of those. Which slice is the interesting
  * part — see `favIds`.
  */
@@ -471,7 +471,7 @@ export function LivePage() {
       }
 
       // The visitor's own feeds, less those a new shared list just described: asking for these
-      // again would cost Podcast Index a lookup each. An old list describes nobody.
+      // again would read each feed twice. An old list describes nobody.
       const described = new Set(
         olderThan(shared, FRESH_S) ? [] : shared.items.map((s) => String(s.feedId)),
       );
@@ -531,10 +531,13 @@ export function LivePage() {
             if (!wanted()) return;
             setRenewing(false);
             onAirMaxS = KEPT_ON_AIR_S;
-            // What the old copy said of the feeds that still have to answer stays until they do.
-            if (!mineCame && !mineRef.current.items.length) {
-              const feeds = new Set(asked.map(Number));
-              mineRef.current = { feeds: new Set(), items: oldRows.filter((s) => s.guid && feeds.has(s.feedId)) };
+            // What the old copy said of the feeds that still have to answer stays until they do,
+            // and so does what it said of a feed that nobody could ask about.
+            const { feeds, items } = mineRef.current;
+            if (mineCame || !items.length) {
+              const waiting = mineCame ? unheard : new Set(asked.map(Number));
+              const kept = oldRows.filter((s) => s.guid && waiting.has(s.feedId) && !items.some((i) => i.feedId === s.feedId));
+              mineRef.current = { feeds: mineCame ? feeds : new Set(), items: [...items, ...kept] };
             }
             draw(shared, [], onAirMaxS);
           }),

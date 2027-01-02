@@ -1,7 +1,7 @@
 // Server-side Podcast Index client. Never import from a client component.
 import crypto from 'node:crypto';
 import { PiHttpError, isPiMiss, piRefusedForMs } from './pi-error';
-import { LIVE_RECHECK_MS, LIVE_RECORD_CACHE, createLiveFeedRecords, type LiveFeedRecord } from './live-feed-record';
+import { LIVE_ON_AIR_MS, LIVE_RECHECK_MS, LIVE_RECORD_CACHE, createLiveFeedRecords, type LiveFeedRecord } from './live-feed-record';
 import type { ItemPayment, MovedAnswer, Podcast, Episode, ValueBlock, ValueRecipient, ValueTimeSplit, ValueTimeSplitRemoteItem, SocialInteract, PodrollItem, FundingLink, AlternateEnclosure, FeedNpub } from './types';
 import {
   readAttr,
@@ -1302,7 +1302,8 @@ export const { get: getLiveFeedRecord, many: getLiveFeedRecords, ask: askPiForLi
 /**
  * The live items of a show, read from its feed at the remembered address. When the host does
  * not answer there, the show may have moved: Podcast Index is asked again (at most each
- * `LIVE_RECHECK_MS`), and a new address is read at once. `record` is the one that was used.
+ * `LIVE_RECHECK_MS`), and a new address is read at once. A show on air is asked about each
+ * `LIVE_ON_AIR_MS`, because this feed names who is paid. `record` is the one that was used.
  */
 export async function readLiveFeedRecord(
   record: LiveFeedRecord & { url: string },
@@ -1310,8 +1311,9 @@ export async function readLiveFeedRecord(
   const read = (r: LiveFeedRecord & { url: string }) =>
     getLiveItemsFromRssDetailed(r.url, r.id, r.podcastGuid, { maxAgeMs: LIVE_XML_MAX_AGE_MS });
   const first = await read(record);
-  if (first.ok && !first.silent) return { ...first, record };
-  const today = await getLiveFeedRecord(record.id, LIVE_RECHECK_MS).catch(() => null);
+  const answered = first.ok && !first.silent;
+  if (answered && !first.items.some((e) => e.liveStatus === 'live')) return { ...first, record };
+  const today = await getLiveFeedRecord(record.id, answered ? LIVE_ON_AIR_MS : LIVE_RECHECK_MS).catch(() => null);
   if (!today?.url || today.url === record.url) return { ...first, record };
   const moved = await read({ ...today, url: today.url });
   return moved.ok ? { ...moved, record: today } : { ...first, record };

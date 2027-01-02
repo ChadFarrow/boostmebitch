@@ -234,6 +234,14 @@ try {
   t.equal('...which were asked about the favorite that the old copy named', asked[1], '?feeds=51&only=feeds');
   go();
   t.ok('...and it is on air by its own feed, though the new list does not name it', await until(`/Live\\s*\\(1\\)/.test(document.querySelector('main').textContent)`, 10000));
+  await open({ shared: [{ age: 200, items: [FAV_LIVE, ...SOON] }, { items: SOON }], mine: [], notAsked: [51] }, [FAV_LIVE]);
+  await until(`/Live\\s*\\(1\\)/.test(document.querySelector('main').textContent)`, 30000);
+  await until(banner, 10000);
+  await skip(5_100);
+  await until(`!/Checking/i.test(document.querySelector('main').textContent)`, 5000);
+  await wait(500);
+  t.equal('a favorite that nobody could ask about keeps the row of the old copy, and the page says so', await js(`[/Live\\s*\\(1\\)/.test(document.querySelector('main').textContent), ${banner}]`), [true, true]);
+  world.notAsked = undefined;
 
   console.log('\n7. No new list comes');
   await open({ shared: [{ age: 600, items: [ended, ...SOON] }], direct: { fails: true } });

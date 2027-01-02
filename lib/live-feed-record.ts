@@ -7,7 +7,10 @@
  *
  * **Nobody is paid from this memory.** `LiveFeedRecord` has no field for a payee, and
  * `recordOf` copies field by field, so what Podcast Index says of a show's value cannot come
- * along. `getPodcast` (lib/pi.ts) keeps no copy, because the payment routes call it.
+ * along. `getPodcast` (lib/pi.ts) keeps no copy, because the payment routes call it. What is
+ * remembered is WHERE the feed is, and the feed names the payee. So while a show is on air its
+ * address is asked for again after `LIVE_ON_AIR_MS`: a show that moved may have left its old
+ * feed, with its old payee, in place.
  *
  * It is the memory of one server instance, like `seenLiveCache` in the live route.
  *
@@ -27,6 +30,9 @@ export const LIVE_RECORD_MS = 60 * 60 * 1000;
  *  have moved. It also bounds how often a host that stays down costs a call, and how long
  *  "Podcast Index holds no such show" is believed. */
 export const LIVE_RECHECK_MS = 5 * 60 * 1000;
+/** The same for a show that is on air, whose row names a payee: as long as the Live page lets
+ *  a row name one (`PAYEE_MAX_S`, components/live-page.tsx). */
+export const LIVE_ON_AIR_MS = 15 * 60 * 1000;
 
 /** The cache of it (`createBoundedCache`). The day is for when Podcast Index does not answer:
  *  an old address is better than none, and the feed behind it is read anyway. */
