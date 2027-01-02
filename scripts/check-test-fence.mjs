@@ -185,6 +185,7 @@ for (const [label, name, src, n] of [
   ['no fence at all, and an app server', 'e2e-x.mjs', "const APP = process.env.APP_URL;\nawait fetch(APP);", 2],
   ['a probe that signs', 'probe-x.mjs', "const e = finalizeEvent(t, sk);\nws.send(JSON.stringify(['EVENT', e]));", 1],
   ['a pool before the fence', 'e2e-x.mjs', "import { SimplePool } from 'nostr-tools';\nimport { wait } from './cdp.mjs';", 1],
+  ['a simulated phone', 'ios-x.mjs', "import { MINI_BAR } from './cdp.mjs';\nawait run('xcrun', ['simctl', 'launch', udid]);", 1],
   ['the usual script', 'e2e-x.mjs', "import { launchChrome } from './cdp.mjs';\nconst APP = process.env.APP_URL;\nawait launchChrome({});", 0],
 ]) same(`the scan on ${label}`, faults(name, src).length, n);
 

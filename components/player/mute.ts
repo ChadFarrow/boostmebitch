@@ -28,11 +28,13 @@ const running = new WeakSet<HTMLMediaElement>();
 const watched = new WeakSet<HTMLMediaElement>();
 const clocks = new WeakMap<HTMLMediaElement, { at: number; ms: number; moved: number; timer: ReturnType<typeof setInterval> }>();
 
+const isPicture = (el: HTMLMediaElement) => el instanceof HTMLVideoElement && el.videoWidth > 0;
+
 /** From `playing` on: looks until the clock has moved by itself, not by a jump. A hidden page
  *  runs a timer once a second, so a step is measured against the time that passed, and each
  *  `timeupdate` looks too: that one is not slowed there. */
 function watchClock(el: HTMLMediaElement): void {
-  if (!isWebKit() || running.has(el) || clocks.has(el)) return;
+  if (!isWebKit() || isPicture(el) || running.has(el) || clocks.has(el)) return;
   clocks.set(el, { at: el.currentTime, ms: performance.now(), moved: 0, timer: setInterval(() => look(el), LOOK_MS) });
 }
 function look(el: HTMLMediaElement): void {
@@ -60,14 +62,15 @@ export function applyMute(el: HTMLMediaElement): void {
     watched.add(el);
     el.addEventListener('playing', () => watchClock(el));
     el.addEventListener('timeupdate', () => look(el));
-    el.addEventListener('loadedmetadata', () => applyMute(el)); // `picture` is known
-    const stops = () => { stopClock(el); running.delete(el); applyMute(el); };
+    // A mute made on the browser's own buttons (picture-in-picture, an iPhone's full screen) is not
+    // in the store, so nothing is written where the rule of WebKit has nothing to change.
+    el.addEventListener('loadedmetadata', () => { if (isWebKit() && useApp.getState().muted) applyMute(el); });
+    const stops = () => { stopClock(el); running.delete(el); if (isWebKit() && !isPicture(el)) applyMute(el); };
     for (const ev of ['pause', 'ended', 'emptied']) el.addEventListener(ev, stops);
     // Out of data, a muted sound never starts again. A jump while it runs does, muted.
     el.addEventListener('waiting', () => { if (!el.seeking) stops(); });
   }
-  const picture = el instanceof HTMLVideoElement && el.videoWidth > 0;
-  const on = behind.has(el) || ((useApp.getState().muted || silent.has(el)) && (!isWebKit() || picture || running.has(el)));
+  const on = behind.has(el) || ((useApp.getState().muted || silent.has(el)) && (!isWebKit() || isPicture(el) || running.has(el)));
   if (el.muted !== on) el.muted = on;
 }
 
@@ -85,6 +88,8 @@ export function setBehind(el: HTMLMediaElement, on: boolean): void {
  */
 export function silence(el: HTMLMediaElement, on: boolean, runs = false): void {
   if (on && document.visibilityState === 'hidden') return;
+  // Not silent, or muted on the browser's own buttons (`applyMute`): nothing to change.
+  if (!silent.has(el) && (!on || (el.muted && !useApp.getState().muted && !behind.has(el)))) return;
   if (runs) running.add(el);
   if (on) silent.add(el); else silent.delete(el);
   applyMute(el);
