@@ -455,6 +455,7 @@ const SECTIONS = {
     await hearAndPay(4);
     const all = records();
     t.equal('a private feed, boosts on None: each payment says "do not post this", the song\'s too', silent(), true);
+    t.equal('...and no payment holds the address of that feed, which can be the listener\'s key', [legs.some((l) => l.b.podcast === 'Members Only'), /key-abc/.test(JSON.stringify(legs))], [true, false]);
     t.ok('a private feed is paid and gets no record, but a song in it does', payments().length > all.length && all.length > 0, `${payments().length} payments, ${all.length} records`);
     t.equal('...which says nothing of where it was heard', [all.every((e) => ids(e)[0].startsWith(`guid:${uuid(21)}`) || ids(e)[0].startsWith(`guid:${uuid(22)}`)), /Members|key-abc|item 8/.test(JSON.stringify(all)), JSON.stringify(all).includes(SECRET.podcastGuid)], [true, false, false]);
 

@@ -59,7 +59,7 @@ import { canSignUnattended } from '@/lib/nostr/signer';
 import { resolvePublishRelays } from '@/lib/nostr/relays';
 import { BY_SITE, keepQuietRecord, recordBy, startQuietRecords } from '@/lib/nostr/quiet-record-run';
 import { queueSummaryUpdate } from '@/lib/nostr/value-playback';
-import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
+import { COMMUNITY_FEED_PREFIX } from '@/lib/curated-playlists';
 import { sendBoost, payerOf, pickRail, paidAny, type Rail } from './boost';
 import { subscribeNwc } from './nwc-state';
 import { subscribeSpark } from './spark';
@@ -1320,7 +1320,7 @@ function buildBoostagram(c: StreamContext, run: Pick<SettleRun, 'bucket' | 'sats
     app_version: '0.1.0',
     podcast: podcast.title,
     feedID: boostFeedId(podcast, episode),
-    url: boostagramFeedUrl(podcast),
+    url: boostagramFeedUrl(podcast, COMMUNITY_FEED_PREFIX),
     ts: Math.max(0, Math.floor(atPositionSec)),
     value_msat_total: sats * 1000,
     action: actionFor(c, bucket),
@@ -1507,7 +1507,7 @@ function recordFor(c: StreamContext, run: SettleRun, as: StreamName) {
   if (self ? run.heard.by !== by || as !== 'name' : run.heard.by !== BY_SITE && run.heard.by !== npub) return null;
   const split = splitOf(c, run.bucket);
   if (split && !hasValueRecipients(split.value)) return null;
-  const place = paidPlaces(c, paymentIds(c, run.bucket), split, COMMUNITY_FEED_ORIGIN + COMMUNITY_FEED_PATH);
+  const place = paidPlaces(c, paymentIds(c, run.bucket), split, COMMUNITY_FEED_PREFIX);
   return place && { self, place, feedTitle: split?.feedTitle ?? c.podcast.title };
 }
 
