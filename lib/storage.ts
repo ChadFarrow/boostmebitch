@@ -43,6 +43,7 @@ import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
+import { STREAM_RECEIPTS_OFFERED } from './stream-receipts-flag';
 // An import-free leaf (`check:sitesettings`).
 import { readRecord, type SiteRecord } from './nostr/site-settings';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
@@ -1138,8 +1139,7 @@ function collapsedKeys(key: string) {
  *
  * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
  * was: the switches on the settings page (Nostr, and Wallet and payments),
- * and the publishing behind them. Written as the literal
- * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
+ * and the publishing behind them. It is read in `lib/stream-receipts-flag.ts`.
  * This is the ONE switch: nothing else needs to change.
  *
  * While parked, `streamReceipts.get()` and `streamSummaries.get()` answer
@@ -1151,7 +1151,7 @@ function collapsedKeys(key: string) {
  * reads ignore them (Chad, 2026-12-12: "keep the stored choices, remove the
  * clean-up"). A build that offers the feature again reads them back as stored.
  */
-export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+export { STREAM_RECEIPTS_OFFERED };
 
 /**
  * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
