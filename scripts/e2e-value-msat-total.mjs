@@ -204,7 +204,7 @@ const PATTERNS = [
   { urlPattern: '*/api/lightning/boostbox*', requestStage: 'Request' },
   { urlPattern: '*/api/feed*', requestStage: 'Response' },
   { urlPattern: '*/api/value-splits*', requestStage: 'Request' },
-  { urlPattern: `*${MEMBERS_KEY}*`, requestStage: 'Request' },
+  { urlPattern: `*/api/*${MEMBERS_KEY}*`, requestStage: 'Request' },
 ];
 await send('Fetch.enable', { patterns: PATTERNS });
 page.on(async (m) => {
@@ -254,7 +254,7 @@ page.on(async (m) => {
       }).catch(() => {});
       return;
     }
-    if (u.search.includes(MEMBERS_KEY)) {
+    if (u.pathname.startsWith('/api/') && u.search.includes(MEMBERS_KEY)) {
       const answers = { '/api/by-guid': { podcast: MEMBERS }, '/api/feed': { podcast: MEMBERS, episodes: [MEMBERS_ITEM] } };
       if (answers[u.pathname]) await fulfill(200, json(answers[u.pathname]));
       else await fulfill(404, json({ error: 'e2e: not in this feed' }));
@@ -952,16 +952,17 @@ if (section(11, 'A feed that was opened by its own address: paid as before, and 
   while (Date.now() < end && boostbox.length === boxMark) await wait(250);
   const records = boostbox.slice(boxMark);
   t.equal('the node is paid its 50 sats, and the Lightning address has its record of 50', [sumMsat(legs), records.map((r) => r?.value_msat)], [50000, [50000]]);
-  t.ok('both still say what was boosted', legs.every((l) => l.b?.podcast === MEMBERS.title && l.b.episode_guid === MEMBERS_ITEM.guid)
+  t.ok('both still say what was boosted', legs.length > 0 && records.length > 0 && legs.every((l) => l.b?.podcast === MEMBERS.title && l.b.episode_guid === MEMBERS_ITEM.guid)
     && records.every((r) => r?.feed_title === MEMBERS.title && r.item_guid === MEMBERS_ITEM.guid), JSON.stringify([legs.map((l) => l.b), records]));
   t.equal('the address is nowhere in the keysend TLV, nor in the BoostBox record',
-    [legs, records].map((x) => JSON.stringify(x).includes(MEMBERS_KEY)), [false, false]);
+    [legs, records].map((x) => (x.length ? JSON.stringify(x).includes(MEMBERS_KEY) : 'none')), [false, false]);
   t.equal('...so there is no url, and no link to our page', [...legs.map((l) => l.b), ...records].flatMap((r) => ['url', 'boost_link'].filter((k) => k in (r ?? {}))), []);
 }
 
 // ---------------------------------------------------------------------------
 console.log('\nNothing posted, nothing left the machine');
-t.equal('no /api/nostr/* request (no note, no stamp, no receipt)', nostrAsked, []);
+// The page of a show reads the index (section 11), which takes a GET alone.
+t.equal('no /api/nostr/* request (no note, no stamp, no receipt)', nostrAsked.filter((p) => p !== '/api/nostr/index'), []);
 t.equal('no page exceptions', exceptions, []);
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
